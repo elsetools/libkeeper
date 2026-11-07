@@ -10,29 +10,41 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets Sql Test)
+find_package(ZLIB REQUIRED)
 
 qt_standard_project_setup()
 include(CTest)
 
+# Core library code shared by the app and the tests (no widgets).
+add_library(fb2lib_core STATIC
+    src/archive_scanner.cpp
+    src/book_database.cpp
+    src/book_table_model.cpp
+    src/genre_catalog.cpp
+    src/inpx_catalog.cpp
+    src/library_updater.cpp
+    src/scan_distribution.cpp
+    src/scan_worker.cpp
+    src/text_catalog.cpp
+    src/zip_reader.cpp
+)
+target_include_directories(fb2lib_core PUBLIC src)
+target_link_libraries(fb2lib_core PUBLIC Qt6::Core Qt6::Sql ZLIB::ZLIB)
+
 qt_add_executable(fb2lib
     src/main.cpp
     src/appsettings.cpp
-    src/archive_scanner.cpp
-    src/book_database.cpp
-    src/books_filter_proxy_model.cpp
-    src/book_table_model.cpp
-    src/database_load_worker.cpp
+    src/cli.cpp
     src/create_db_dialog.cpp
+    src/database_load_worker.cpp
     src/main_window.cpp
-    src/scan_worker.cpp
     src/settings_dialog.cpp
-    src/text_catalog.cpp
-    src/scan_distribution.cpp
 )
 
 target_include_directories(fb2lib PRIVATE src)
 
 target_link_libraries(fb2lib PRIVATE
+    fb2lib_core
     Qt6::Widgets
     Qt6::Sql
 )
@@ -41,13 +53,11 @@ enable_testing()
 
 qt_add_executable(fb2lib_tests
     tests/tst_scan_distribution.cpp
-    src/scan_distribution.cpp
-    src/books_filter_proxy_model.cpp
 )
 
 target_link_libraries(fb2lib_tests PRIVATE
+    fb2lib_core
     Qt6::Test
-    Qt6::Widgets
 )
 
 target_include_directories(fb2lib_tests PRIVATE src)
@@ -56,15 +66,27 @@ add_test(NAME fb2lib_tests COMMAND $<TARGET_FILE:fb2lib_tests>)
 
 qt_add_executable(fb2lib_library_tests
     tests/tst_library_update.cpp
-    src/archive_scanner.cpp
-    src/book_database.cpp
-    src/book_table_model.cpp
 )
 
 target_link_libraries(fb2lib_library_tests PRIVATE
+    fb2lib_core
     Qt6::Test
     Qt6::Sql
 )
+
+qt_add_executable(fb2lib_zip_inpx_tests
+    tests/tst_zip_inpx.cpp
+)
+
+target_link_libraries(fb2lib_zip_inpx_tests PRIVATE
+    fb2lib_core
+    Qt6::Test
+)
+
+target_include_directories(fb2lib_zip_inpx_tests PRIVATE src)
+target_compile_definitions(fb2lib_zip_inpx_tests PRIVATE FB2LIB_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+
+add_test(NAME fb2lib_zip_inpx_tests COMMAND $<TARGET_FILE:fb2lib_zip_inpx_tests>)
 
 target_include_directories(fb2lib_library_tests PRIVATE src)
 

@@ -23,13 +23,13 @@ void DatabaseLoadWorker::start()
         if (database.needsMigration()) {
             QElapsedTimer timer;
             timer.start();
-            bool first = true;
-            const bool ok = database.migrate(&errorMessage, [&](int processed, int total) {
-                // Progress at most once per second (plus the first and last update).
-                if (first || processed >= total || timer.hasExpired(1000)) {
-                    emit progressUpdated(processed, total);
+            QString lastStage;
+            const bool ok = database.migrate(&errorMessage, [&](const QString &stage, int processed, int total) {
+                // At most once per second, plus every stage change.
+                if (stage != lastStage || processed >= total || timer.hasExpired(1000)) {
+                    emit progressUpdated(stage, processed, total);
                     timer.restart();
-                    first = false;
+                    lastStage = stage;
                 }
             });
             if (!ok) {

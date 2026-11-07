@@ -2,6 +2,7 @@
 
 #include <QString>
 #include <QList>
+#include <QStringList>
 #include <QMetaType>
 
 struct BookRecord {
@@ -15,6 +16,17 @@ struct BookRecord {
     QString language;
     QString archivePath;
     QString entryPath;
+
+    // Extended metadata (schema v3)
+    QStringList authors;      // individual authors; `author` is these joined with ", "
+    QStringList genres;       // individual genre codes; `genre` is these joined with ", "
+    int seriesNumber = 0;
+    QString annotation;       // plain text, <= 4000 chars
+    qint64 bookSize = 0;      // uncompressed .fb2 bytes
+    QString docId;            // <document-info><id>
+    QString libId;            // Librusec id (numeric file name / INPX LIBID)
+    QString libDate;          // YYYY-MM-DD (INPX)
+    QString keywords;
 };
 
 // One scanned source file (a .zip archive or a plain .fb2 file).
@@ -56,9 +68,14 @@ struct BookFilter {
     int publicationYearTo = 0;
     int addedYearFrom = 0;
     int addedYearTo = 0;
+    QStringList genreCodes;      // exact FB2 codes from the drop-down (OR between codes)
+    QStringList genreTextCodes;  // codes whose translated name matches `genre` text (UI fills it)
+    bool hideDuplicates = false;
 
     bool operator==(const BookFilter &other) const = default;
 };
 
 Q_DECLARE_METATYPE(BookRecord)
 Q_DECLARE_METATYPE(QList<BookRecord>)
+Q_DECLARE_METATYPE(ScannedArchiveRecord)
+Q_DECLARE_METATYPE(BookFilter)

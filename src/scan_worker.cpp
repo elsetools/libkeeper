@@ -5,7 +5,6 @@ ScanWorker::ScanWorker(int threadIndex, const QString &archiveFolder, const QStr
     , m_threadIndex(threadIndex)
     , m_archiveFolder(archiveFolder)
     , m_filesToScan(filesToScan)
-    , m_mode(ScanMode::None)
 {
 }
 
@@ -16,40 +15,24 @@ int ScanWorker::threadIndex() const
 
 void ScanWorker::requestStop()
 {
-    m_mode.store(ScanMode::Stop);
+    m_interrupt.store(true);
 }
 
 void ScanWorker::requestCancel()
 {
-    m_mode.store(ScanMode::Cancel);
+    m_interrupt.store(true);
 }
 
 void ScanWorker::start()
 {
-    auto onProgress = [this](int processedFiles, int totalFiles, const QString &currentFile) -> bool {
-        const ScanMode mode = m_mode.load();
+    const auto onProgress = [this](int processedFiles, int totalFiles, const QString &currentFile) {
         emit progressUpdated(m_threadIndex, processedFiles, totalFiles, currentFile);
-        if (mode == ScanMode::Cancel) {
-            return false;
-        }
-        if (mode == ScanMode::Stop) {
-            return false;
-        }
-        return true;
+        return !m_interrupt.load();
     };
-
-    const ScanResult result = ArchiveScanner::scanFiles(m_archiveFolder, m_filesToScan, onProgress);
-    const ScanMode mode = m_mode.load();
-
-    if (mode == ScanMode::Cancel) {
-        emit canceled();
-        return;
-    }
-
-    if (mode == ScanMode::Stop) {
-        emit stopped(result);
-        return;
-    }
-
-    emit finished(result);
+    const auto onFile = [this](const ScannedArchiveRecord &file, const QList<BookRecord> &books,
+                               const QStringList &warnings) {
+        emit fileScanned(m_threadIndex, file, books, warnings);
+    };
+    ArchiveScanner::scanFiles(m_archiveFolder, m_filesToScan, onProgress, onFile);
+    emit done(m_threadIndex, m_interrupt.load());
 }

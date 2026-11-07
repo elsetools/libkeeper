@@ -5,10 +5,8 @@
 #include <QTemporaryFile>
 #include <QFile>
 #include <QDir>
-#include <QStandardItemModel>
 
 #include "scan_distribution.h"
-#include "books_filter_proxy_model.h"
 
 class TestScanDistribution : public QObject {
     Q_OBJECT
@@ -16,7 +14,6 @@ class TestScanDistribution : public QObject {
 private slots:
     void normalizeAndUniqueFiles_usesCanonicalPath();
     void splitFilesByThread_distributesWithoutOverlap();
-    void languageFilter_filtersByLanguageColumn();
 
 private:
     static QString writeTempFile(const QString &path)
@@ -80,37 +77,6 @@ void TestScanDistribution::splitFilesByThread_distributesWithoutOverlap()
     QCOMPARE(totalAssigned, unique.size());
     QCOMPARE(assignedSet.size(), unique.size());
     QCOMPARE(assigned.size(), 3);
-}
-
-void TestScanDistribution::languageFilter_filtersByLanguageColumn()
-{
-    QStandardItemModel model;
-    model.setColumnCount(8);
-    model.appendRow(
-        {new QStandardItem(QStringLiteral("")),
-         new QStandardItem(QStringLiteral("Book A")),
-         new QStandardItem(QStringLiteral("Author A")),
-         new QStandardItem(QStringLiteral("Fantasy")),
-         new QStandardItem(QStringLiteral("2024")),
-         new QStandardItem(QStringLiteral("2024")),
-         new QStandardItem(QStringLiteral("Русский")),
-         new QStandardItem(QStringLiteral("book_a.fb2"))});
-    model.appendRow(
-        {new QStandardItem(QStringLiteral("")),
-         new QStandardItem(QStringLiteral("Book B")),
-         new QStandardItem(QStringLiteral("Author B")),
-         new QStandardItem(QStringLiteral("Sci-Fi")),
-         new QStandardItem(QStringLiteral("2023")),
-         new QStandardItem(QStringLiteral("2023")),
-         new QStandardItem(QStringLiteral("English")),
-         new QStandardItem(QStringLiteral("book_b.fb2"))});
-
-    BooksFilterProxyModel proxy;
-    proxy.setSourceModel(&model);
-    proxy.setLanguageFilter(QStringLiteral("ру"));
-
-    QCOMPARE(proxy.rowCount(), 1);
-    QCOMPARE(proxy.index(0, 6).data().toString(), QStringLiteral("Русский"));
 }
 
 QTEST_APPLESS_MAIN(TestScanDistribution)

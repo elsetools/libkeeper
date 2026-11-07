@@ -3,6 +3,35 @@
 #include "archive_scanner.h"
 #include "book_database.h"
 
+#include <QElapsedTimer>
+#include <QThread>
+
+// Lives in its own thread; owns a separate SQLite connection (WAL allows concurrent reads).
+class BookQueryWorker : public QObject {
+    Q_OBJECT
+public slots:
+    void run(quint64 generation, const QString &databasePath, const BookFilter &filter, int sortColumn,
+             Qt::SortOrder order)
+    {
+        QElapsedTimer timer;
+        timer.start();
+        QString error;
+        if (m_database.databasePath() != databasePath && !m_database.open(databasePath, &error)) {
+            emit done(generation, {}, error, timer.elapsed());
+            return;
+        }
+        const QVector<int> ids = m_database.queryBookIds(filter, sortColumn, order, &error);
+        emit done(generation, ids, error, timer.elapsed());
+    }
+    void closeDatabase() { m_database.close(); }
+
+signals:
+    void done(quint64 generation, const QVector<int> &ids, const QString &error, qint64 elapsedMs);
+
+private:
+    BookDatabase m_database;
+};
+
 namespace {
 
 QString yearText(int value)
@@ -23,6 +52,62 @@ QString locationText(const BookRecord &book)
 BookTableModel::BookTableModel(QObject *parent)
     : QAbstractTableModel(parent)
 {
+    qRegisterMetaType<BookFilter>();
+    qRegisterMetaType<QVector<int>>();
+}
+
+BookTableModel::~BookTableModel()
+{
+    if (m_queryThread) {
+        QMetaObject::invokeMethod(m_queryWorker, &BookQueryWorker::closeDatabase, Qt::BlockingQueuedConnection);
+        m_queryThread->quit();
+        m_queryThread->wait();
+    }
+}
+
+void BookTableModel::setAsyncDatabasePath(const QString &databasePath)
+{
+    m_asyncPath = databasePath;
+    if (!databasePath.isEmpty() && !m_queryThread) {
+        m_queryThread = new QThread(this);
+        m_queryWorker = new BookQueryWorker;
+        m_queryWorker->moveToThread(m_queryThread);
+        connect(m_queryThread, &QThread::finished, m_queryWorker, &QObject::deleteLater);
+        connect(this, &BookTableModel::requestQuery, m_queryWorker, &BookQueryWorker::run);
+        connect(m_queryWorker, &BookQueryWorker::done, this, &BookTableModel::applyQueryResult);
+        m_queryThread->start();
+    }
+}
+
+void BookTableModel::setGenreFormatter(std::function<QString(const QString &)> formatter)
+{
+    m_genreFormatter = std::move(formatter);
+    if (!m_ids.isEmpty()) {
+        emit dataChanged(index(0, BookDatabase::GenreColumn), index(int(m_ids.size()) - 1, BookDatabase::GenreColumn));
+    }
+}
+
+void BookTableModel::startQuery()
+{
+    ++m_pendingGeneration;
+    emit queryStarted();
+    emit requestQuery(m_pendingGeneration, m_database->databasePath(), m_filter, m_sortColumn, m_sortOrder);
+}
+
+void BookTableModel::applyQueryResult(quint64 generation, const QVector<int> &ids, const QString &error,
+                                      qint64 elapsedMs)
+{
+    if (generation != m_pendingGeneration) {
+        return;  // a newer query is already running
+    }
+    beginResetModel();
+    m_appliedGeneration = generation;
+    m_ids = ids;
+    m_lastError = error;
+    m_pages.clear();
+    m_pageLru.clear();
+    endResetModel();
+    emit queryFinished(int(m_ids.size()), elapsedMs);
 }
 
 void BookTableModel::setDatabase(const BookDatabase *database)
@@ -55,6 +140,14 @@ void BookTableModel::setHeaderLabels(const QStringList &labels)
 
 void BookTableModel::refresh()
 {
+    if (!m_asyncPath.isEmpty() && m_database && m_database->isOpen()) {
+        startQuery();
+        return;
+    }
+    if (!m_asyncPath.isEmpty()) {
+        ++m_pendingGeneration;  // invalidate in-flight results for the old database
+        m_appliedGeneration = m_pendingGeneration;
+    }
     beginResetModel();
     m_pages.clear();
     m_pageLru.clear();
@@ -64,6 +157,7 @@ void BookTableModel::refresh()
         m_ids = m_database->queryBookIds(m_filter, m_sortColumn, m_sortOrder, &m_lastError);
     }
     endResetModel();
+    emit queryFinished(int(m_ids.size()), 0);
 }
 
 int BookTableModel::rowCount(const QModelIndex &parent) const
@@ -107,14 +201,22 @@ QVariant BookTableModel::data(const QModelIndex &index, int role) const
 
     switch (index.column()) {
     case BookDatabase::TitleColumn:
-        if (role == Qt::ToolTipRole && !book->series.isEmpty()) {
-            return QStringLiteral("%1\n[%2]").arg(book->title, book->series);
+        if (role == Qt::ToolTipRole) {
+            QStringList lines{book->title};
+            if (!book->series.isEmpty()) {
+                lines << (book->seriesNumber > 0 ? QStringLiteral("[%1 #%2]").arg(book->series).arg(book->seriesNumber)
+                                                 : QStringLiteral("[%1]").arg(book->series));
+            }
+            if (!book->annotation.isEmpty()) {
+                lines << QString() << book->annotation.left(800);
+            }
+            return lines.join(QLatin1Char('\n'));
         }
         return book->title;
     case BookDatabase::AuthorColumn:
         return book->author;
     case BookDatabase::GenreColumn:
-        return book->genre;
+        return m_genreFormatter ? m_genreFormatter(book->genre) : book->genre;
     case BookDatabase::YearPublicationColumn:
         return yearText(book->yearOfPublication);
     case BookDatabase::YearAddedColumn:
@@ -162,21 +264,12 @@ void BookTableModel::sort(int column, Qt::SortOrder order)
     if (column == BookDatabase::SelectColumn) {
         column = BookDatabase::AuthorColumn;
     }
-    if (column == m_sortColumn && order == m_sortOrder && !m_ids.isEmpty()) {
+    if (column == m_sortColumn && order == m_sortOrder) {
         return;
     }
-    emit layoutAboutToBeChanged({}, QAbstractItemModel::VerticalSortHint);
     m_sortColumn = column;
     m_sortOrder = order;
-    m_pages.clear();
-    m_pageLru.clear();
-    if (m_database && m_database->isOpen()) {
-        m_ids = m_database->queryBookIds(m_filter, m_sortColumn, m_sortOrder, &m_lastError);
-    }
-    // Rows are identified by position only, so persistent indexes can't be remapped.
-    const QModelIndexList persistent = persistentIndexList();
-    changePersistentIndexList(persistent, QModelIndexList(persistent.size()));
-    emit layoutChanged({}, QAbstractItemModel::VerticalSortHint);
+    refresh();
 }
 
 int BookTableModel::bookIdAt(int row) const
@@ -324,3 +417,5 @@ void BookTableModel::notifyCheckColumnChanged()
     }
     emit checkedCountChanged(m_checked.size());
 }
+
+#include "book_table_model.moc"

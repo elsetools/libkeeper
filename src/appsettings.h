@@ -29,6 +29,13 @@ public:
     AppTheme theme() const;
     void setTheme(AppTheme theme);
 
+    bool exportAsZip() const;
+    void setExportAsZip(bool value);
+
+    // Window/table state (geometry, column widths, sort, filters) under the "ui/" group.
+    QVariant uiValue(const QString &key, const QVariant &defaultValue = {}) const;
+    void setUiValue(const QString &key, const QVariant &value);
+
     void applyTheme(QApplication &app) const;
 
 private:

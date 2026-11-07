@@ -11,7 +11,7 @@ Goal
 Required Technology
 - Qt 6 Widgets + SQL (`QSqlDatabase`/`QSQLITE`).
 - CMake build system.
-- `unzip` command line utility for archive operations.
+- zlib (archives are read in-process by `src/zip_reader.*`; no external `unzip`).
 
 Required Source Files
 1. `src/main.cpp`
@@ -19,7 +19,7 @@ Required Source Files
 3. `src/appsettings.h`, `src/appsettings.cpp`
 4. `src/book_database.h`, `src/book_database.cpp`
 5. `src/archive_scanner.h`, `src/archive_scanner.cpp`
-6. `src/books_filter_proxy_model.h`, `src/books_filter_proxy_model.cpp`
+6. `src/book_table_model.h`, `src/book_table_model.cpp` (windowed SQL model; replaces the former BooksFilterProxyModel)
 7. `src/settings_dialog.h`, `src/settings_dialog.cpp`
 8. `src/create_db_dialog.h`, `src/create_db_dialog.cpp`
 9. `src/scan_worker.h`, `src/scan_worker.cpp`
@@ -136,12 +136,11 @@ Store in `QSettings` (file `sttings.ini`):
   - creates output directories and resolves file name collisions
 
 6. Filtering
-- `BooksFilterProxyModel` provides independent setters:
-  - title, author, genre
-  - language
-  - publication year from/to
-  - added year from/to
-- all filters are case-insensitive, live-updated on each edit.
+- `BookFilter` (src/book_types.h) holds title, author, series, genre (text or exact codes),
+  language, publication year from/to, added year from/to, hide duplicates.
+- Filtering and sorting run in SQLite (FTS5 trigram index + *_lc search columns) on a background
+  thread; `BookTableModel` keeps only the ordered id list in memory and pages rows on demand.
+- all filters are case-insensitive (Unicode, ё==е), applied 250 ms after typing stops.
 
 7. Localization / I18N
 - Support Russian / Belarusian / English text.
@@ -184,3 +183,14 @@ add
 Genres now some enum values - make more language apropriate and translate theme
 
 
+
+
+Implemented extensions (see docs/TASKS.md, docs/schema.md)
+- Update DB: incremental scan of new/changed files, optional retry of failed files and removal of missing ones.
+- Schema v3: authors/genres link tables, FTS5 full-text index, duplicate detection, extra metadata
+  (series number, annotation, size, document id, Librusec id/date).
+- INPX: create a DB from an INPX catalog; verify a DB against INPX and rescan affected archives.
+- Headless CLI: --update, --rebuild, --import-inpx, --verify-inpx, --vacuum, --genres-json.
+- Export as .fb2.zip, placeholders %authors %seqnum %lang %id; export runs in a background thread.
+- Genre names translated (en/ru/be) via src/genre_catalog.*; UI state (columns, sort, filters) remembered.
+- Read-only web server + OPDS catalog in web/ (Rust).

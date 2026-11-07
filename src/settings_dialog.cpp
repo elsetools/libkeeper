@@ -21,6 +21,9 @@ SettingsDialog::SettingsDialog(const AppSettings &settings, QWidget *parent)
     m_exportTemplateEdit = new QLineEdit(this);
     m_exportTemplateEdit->setText(settings.exportPathTemplate());
 
+    m_exportZipCheck = new QCheckBox(this);
+    m_exportZipCheck->setChecked(settings.exportAsZip());
+
     m_collectionNameEdit = new QLineEdit(this);
     m_collectionNameEdit->setText(settings.collectionName());
 
@@ -57,6 +60,7 @@ SettingsDialog::SettingsDialog(const AppSettings &settings, QWidget *parent)
     auto *formLayout = new QFormLayout;
     formLayout->addRow(m_exportFolderLabel, pathLayout);
     formLayout->addRow(m_exportTemplateLabel, templateLayout);
+    formLayout->addRow(QString(), m_exportZipCheck);
     formLayout->addRow(m_collectionLabel, m_collectionNameEdit);
     formLayout->addRow(m_sqlitePathLabel, sqliteLayout);
     formLayout->addRow(m_themeLabel, m_themeCombo);
@@ -99,6 +103,11 @@ QString SettingsDialog::collectionName() const
 QString SettingsDialog::sqlitePath() const
 {
     return m_sqlitePathEdit->text().trimmed();
+}
+
+bool SettingsDialog::exportAsZip() const
+{
+    return m_exportZipCheck->isChecked();
 }
 
 AppTheme SettingsDialog::theme() const
@@ -187,6 +196,7 @@ void SettingsDialog::retranslateUi()
     m_browseButton->setText(Strings::text(QStringLiteral("settings.browse"), m_uiLanguage));
     m_sqliteBrowseButton->setText(Strings::text(QStringLiteral("settings.browse"), m_uiLanguage));
     m_exportTemplateHintLabel->setText(Strings::text(QStringLiteral("settings.export_sample"), m_uiLanguage));
+    m_exportZipCheck->setText(Strings::text(QStringLiteral("settings.export_zip"), m_uiLanguage));
     m_okButton->setText(Strings::text(QStringLiteral("settings.ok"), m_uiLanguage));
     m_cancelButton->setText(Strings::text(QStringLiteral("settings.cancel"), m_uiLanguage));
 

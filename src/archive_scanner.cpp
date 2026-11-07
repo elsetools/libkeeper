@@ -1,19 +1,21 @@
 #include "archive_scanner.h"
 
+#include "zip_reader.h"
+
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
-#include <QProcess>
 #include <QRegularExpression>
 #include <QSet>
-#include <QTemporaryFile>
 #include <QXmlStreamReader>
 
 namespace {
 
 const QChar kNestedArchiveSeparator(0x1f);
+const int kMaxAnnotationLength = 4000;
+const int kMaxNestingDepth = 4;
 
 QString normalizeWhitespace(const QString &value)
 {
@@ -24,10 +26,13 @@ QString normalizeWhitespace(const QString &value)
 
 int parseYear(const QString &text)
 {
-    const QRegularExpression yearRegexp(QStringLiteral("\\d{4}"));
+    static const QRegularExpression yearRegexp(QStringLiteral("(?<!\\d)(\\d{4})(?!\\d)"));
     const QRegularExpressionMatch match = yearRegexp.match(text);
     if (match.hasMatch()) {
-        return match.captured(0).toInt();
+        const int year = match.captured(1).toInt();
+        if (year >= 1 && year <= 2200) {
+            return year;
+        }
     }
     return 0;
 }
@@ -40,8 +45,11 @@ QString uniqueDestination(const QString &destinationPath)
 
     const QFileInfo info(destinationPath);
     const QString directory = info.absolutePath();
-    const QString baseName = info.completeBaseName();
-    const QString suffix = info.completeSuffix();
+    // "name.fb2.zip" → base "name", suffix "fb2.zip"
+    const QString fileName = info.fileName();
+    const qsizetype dot = fileName.indexOf(QLatin1Char('.'));
+    const QString baseName = dot > 0 ? fileName.left(dot) : fileName;
+    const QString suffix = dot > 0 ? fileName.mid(dot + 1) : QString();
 
     for (int index = 1; index < 10000; ++index) {
         const QString candidateName = suffix.isEmpty()
@@ -52,55 +60,7 @@ QString uniqueDestination(const QString &destinationPath)
             return candidatePath;
         }
     }
-
     return destinationPath;
-}
-
-QString uniqueSubPath(const QString &destinationPath)
-{
-    return uniqueDestination(destinationPath);
-}
-
-QStringList splitEntryChain(const QString &entryPath)
-{
-    if (entryPath.isEmpty()) {
-        return {};
-    }
-    return entryPath.split(kNestedArchiveSeparator, Qt::SkipEmptyParts);
-}
-
-QString joinEntryChain(const QStringList &entries)
-{
-    return entries.join(kNestedArchiveSeparator);
-}
-
-QString displayEntryChain(const QString &entryPath)
-{
-    return splitEntryChain(entryPath).join(QStringLiteral(" :: "));
-}
-
-QString leafEntryFromChain(const QString &entryPath)
-{
-    const QStringList entries = splitEntryChain(entryPath);
-    return entries.isEmpty() ? QString() : entries.constLast();
-}
-
-// unzip prints multi-line diagnostics; keep a single readable line.
-QString compactProcessError(const QString &stderrText)
-{
-    QStringList kept;
-    for (const QString &line : stderrText.split(QChar::LineFeed, Qt::SkipEmptyParts)) {
-        const QString trimmed = line.trimmed();
-        if (!trimmed.isEmpty() && !trimmed.startsWith(QLatin1Char('['))) {
-            kept << trimmed;
-        }
-    }
-    const QString joined = kept.join(QLatin1Char(' ')).simplified();
-    const int sentenceEnd = joined.indexOf(QStringLiteral(". "));
-    if (sentenceEnd > 0 && sentenceEnd < 300) {
-        return joined.left(sentenceEnd + 1);
-    }
-    return joined.left(300);
 }
 
 ScannedArchiveRecord fileRecord(const QString &absolutePath, const QString &relativePath)
@@ -123,219 +83,100 @@ QString canonicalScannablePath(const QString &path)
 
 bool shouldScanArchive(const QString &relativePath, const QStringList &archivesToScan)
 {
-    if (archivesToScan.isEmpty()) {
-        return true;
-    }
-    return archivesToScan.contains(relativePath);
+    return archivesToScan.isEmpty() || archivesToScan.contains(relativePath);
 }
 
-bool writeTempArchive(const QByteArray &archiveData, QTemporaryFile &temporaryFile, QString *errorMessage)
+// "81280.fb2" → "81280" (Librusec/Flibusta ids are numeric file names)
+QString libIdFromEntry(const QString &entryOrPath)
 {
-    if (!temporaryFile.open()) {
-        if (errorMessage) {
-            *errorMessage = temporaryFile.errorString();
-        }
-        return false;
-    }
-
-    if (temporaryFile.write(archiveData) == -1) {
-        if (errorMessage) {
-            *errorMessage = temporaryFile.errorString();
-        }
-        return false;
-    }
-
-    temporaryFile.flush();
-    return true;
+    const QString leaf = QFileInfo(entryOrPath.section(kNestedArchiveSeparator, -1)).completeBaseName();
+    static const QRegularExpression digits(QStringLiteral("^\\d+$"));
+    return digits.match(leaf).hasMatch() ? leaf : QString();
 }
 
-QByteArray readNestedBookBytes(const QString &archivePath, const QStringList &entryChain, QString *errorMessage)
+struct ArchiveScanContext {
+    QString relativePath;
+    QString absolutePath;
+    int yearAdded = 0;
+    bool fullyScanned = true;
+    QList<BookRecord> books;
+    QStringList warnings;
+};
+
+void scanZip(ZipReader &zip, const QStringList &chain, ArchiveScanContext &context)
 {
-    if (entryChain.isEmpty()) {
-        return ArchiveScanner::readBookBytes(archivePath, QString(), errorMessage);
+    if (zip.salvaged()) {
+        context.warnings << QStringLiteral("%1 (%2): central directory damaged, recovered %3 entries from local headers")
+                                .arg(context.relativePath,
+                                     chain.isEmpty() ? QStringLiteral("/") : chain.join(QStringLiteral(" :: ")))
+                                .arg(zip.entries().size());
     }
 
-    QString localError;
-    QByteArray currentPayload = ArchiveScanner::readBookBytes(archivePath, entryChain.first(), &localError);
-    if (!localError.isEmpty()) {
-        if (errorMessage) {
-            *errorMessage = localError;
-        }
-        return {};
-    }
-
-    for (int index = 1; index < entryChain.size(); ++index) {
-        QTemporaryFile tempFile(QDir::temp().filePath(QStringLiteral("fb2lib-export-XXXXXX.zip")));
-        tempFile.setAutoRemove(true);
-        if (!writeTempArchive(currentPayload, tempFile, &localError)) {
-            if (errorMessage) {
-                *errorMessage = localError;
-            }
-            return {};
-        }
-
-        if (!tempFile.seek(0)) {
-            if (errorMessage) {
-                *errorMessage = tempFile.errorString();
-            }
-            return {};
-        }
-
-        currentPayload = ArchiveScanner::readBookBytes(tempFile.fileName(), entryChain.at(index), &localError);
-        if (!localError.isEmpty()) {
-            if (errorMessage) {
-                *errorMessage = localError;
-            }
-            return {};
-        }
-    }
-
-    return currentPayload;
-}
-
-void collectArchiveEntries(const QString &archivePath,
-                          const QString &archiveRelativePath,
-                          const QString &archiveAbsolutePath,
-                          bool *fullyScanned,
-                          ScanResult *result,
-                          int *totalBooks,
-                          int *yearAdded);
-
-void collectArchiveBytes(const QByteArray &archiveData,
-                        const QString &rootArchiveRelativePath,
-                        const QString &rootArchiveAbsolutePath,
-                        const QStringList &currentEntries,
-                        ScanResult *result,
-                        int *totalBooks,
-                        bool *fullyScanned,
-                        int yearAdded)
-{
-    QTemporaryFile tempFile(QDir::temp().filePath(QStringLiteral("fb2lib-nested-XXXXXX.zip")));
-    tempFile.setAutoRemove(true);
-    QString errorMessage;
-    if (!writeTempArchive(archiveData, tempFile, &errorMessage)) {
-        if (fullyScanned) {
-            *fullyScanned = false;
-        }
-        result->warnings << QStringLiteral("%1 (%2): %3")
-                            .arg(rootArchiveRelativePath, currentEntries.join(QStringLiteral(" :: ")), errorMessage);
-        return;
-    }
-
-    if (!tempFile.seek(0)) {
-        if (fullyScanned) {
-            *fullyScanned = false;
-        }
-        result->warnings << QStringLiteral("%1 (%2): %3")
-                            .arg(rootArchiveRelativePath, currentEntries.join(QStringLiteral(" :: ")), tempFile.errorString());
-        return;
-    }
-
-    const QStringList entries = ArchiveScanner::listArchiveEntries(tempFile.fileName(), &errorMessage);
-    if (!errorMessage.isEmpty()) {
-        if (fullyScanned) {
-            *fullyScanned = false;
-        }
-        errorMessage.replace(tempFile.fileName() + QStringLiteral(": "), QString());
-        errorMessage.replace(tempFile.fileName(), QStringLiteral("<nested archive>"));
-        result->warnings << QStringLiteral("%1 (%2): %3")
-                            .arg(rootArchiveRelativePath, currentEntries.join(QStringLiteral(" :: ")), errorMessage);
-        return;
-    }
-
-    for (const QString &entry : entries) {
-        if (!ArchiveScanner::isFb2File(entry) && !ArchiveScanner::isArchiveFile(entry)) {
+    for (const ZipEntry &entry : zip.entries()) {
+        const bool isBook = ArchiveScanner::isFb2File(entry.name);
+        const bool isArchive = ArchiveScanner::isArchiveFile(entry.name);
+        if (entry.isDirectory() || (!isBook && !isArchive)) {
             continue;
         }
+
+        QStringList entryChain = chain;
+        entryChain << entry.name;
 
         QString readError;
-        const QByteArray payload = ArchiveScanner::readBookBytes(tempFile.fileName(), entry, &readError);
-        if (!readError.isEmpty()) {
-            if (fullyScanned) {
-                *fullyScanned = false;
-            }
-            QStringList chain = currentEntries;
-            chain << entry;
-            result->warnings << QStringLiteral("%1 (%2): %3")
-                                        .arg(rootArchiveRelativePath, chain.join(QStringLiteral(" :: ")), readError);
+        const QByteArray payload = zip.read(entry, &readError);
+        if (payload.isNull()) {
+            context.fullyScanned = false;
+            context.warnings << QStringLiteral("%1 (%2): %3")
+                                    .arg(context.relativePath, entryChain.join(QStringLiteral(" :: ")), readError);
             continue;
         }
 
-        if (ArchiveScanner::isFb2File(entry)) {
-            QStringList chain = currentEntries;
-            chain << entry;
-            BookRecord record = ArchiveScanner::parseFb2(payload, rootArchiveAbsolutePath, joinEntryChain(chain));
-            if (!record.title.isEmpty() || !record.author.isEmpty()) {
-                record.archivePath = rootArchiveAbsolutePath;
-                record.entryPath = joinEntryChain(chain);
-                record.yearAddedToLibrary = yearAdded;
-                result->books << record;
-                ++(*totalBooks);
-            }
+        if (isBook) {
+            const QString entryPath = ArchiveScanner::joinEntryPath(entryChain);
+            BookRecord record = ArchiveScanner::parseFb2(payload, context.absolutePath, entryPath);
+            record.archivePath = context.absolutePath;
+            record.entryPath = entryPath;
+            record.yearAddedToLibrary = context.yearAdded;
+            context.books << record;
             continue;
         }
 
-        QStringList nestedChain = currentEntries;
-        nestedChain << entry;
-        collectArchiveBytes(payload, rootArchiveRelativePath, rootArchiveAbsolutePath, nestedChain, result, totalBooks, fullyScanned, yearAdded);
+        if (entryChain.size() > kMaxNestingDepth) {
+            context.fullyScanned = false;
+            context.warnings << QStringLiteral("%1 (%2): nesting too deep")
+                                    .arg(context.relativePath, entryChain.join(QStringLiteral(" :: ")));
+            continue;
+        }
+
+        ZipReader nested;
+        QString nestedError;
+        if (!nested.openData(payload, &nestedError)) {
+            context.fullyScanned = false;
+            context.warnings << QStringLiteral("%1 (%2): %3")
+                                    .arg(context.relativePath, entryChain.join(QStringLiteral(" :: ")), nestedError);
+            continue;
+        }
+        scanZip(nested, entryChain, context);
     }
 }
 
-void collectArchiveEntries(const QString &archivePath,
-                          const QString &archiveRelativePath,
-                          const QString &archiveAbsolutePath,
-                          bool *fullyScanned,
-                          ScanResult *result,
-                          int *totalBooks,
-                          int *yearAdded)
+QString elementText(QXmlStreamReader &xml)
 {
-    QString errorMessage;
-    const QStringList entries = ArchiveScanner::listArchiveEntries(archivePath, &errorMessage);
-    if (!errorMessage.isEmpty()) {
-        if (fullyScanned) {
-            *fullyScanned = false;
-        }
-        result->warnings << errorMessage;
-        return;
-    }
-
-    for (const QString &entry : entries) {
-        if (!ArchiveScanner::isFb2File(entry) && !ArchiveScanner::isArchiveFile(entry)) {
-            continue;
-        }
-
-        const QStringList entryChain;
-        QString readError;
-        const QByteArray payload = ArchiveScanner::readBookBytes(archivePath, entry, &readError);
-        if (!readError.isEmpty()) {
-            if (fullyScanned) {
-                *fullyScanned = false;
-            }
-            result->warnings << QStringLiteral("%1 (%2): %3").arg(archiveRelativePath, entry, readError);
-            continue;
-        }
-
-        if (ArchiveScanner::isFb2File(entry)) {
-            BookRecord record = ArchiveScanner::parseFb2(payload, archiveAbsolutePath, entry);
-            if (!record.title.isEmpty() || !record.author.isEmpty()) {
-                record.archivePath = archivePath;
-                record.entryPath = entry;
-                record.yearAddedToLibrary = *yearAdded;
-                result->books << record;
-                ++(*totalBooks);
-            }
-            continue;
-        }
-
-        collectArchiveBytes(payload, archiveRelativePath, archiveAbsolutePath, {entry}, result, totalBooks, fullyScanned, *yearAdded);
-    }
+    return normalizeWhitespace(xml.readElementText(QXmlStreamReader::IncludeChildElements));
 }
 
 } // namespace
 
 ScanResult ArchiveScanner::scanDirectory(const QString &directoryPath, const QStringList &archivesToScan)
 {
-    return ArchiveScanner::scanDirectoryWithProgress(directoryPath, archivesToScan, {});
+    return scanDirectoryWithProgress(directoryPath, archivesToScan, {});
+}
+
+ScanResult ArchiveScanner::scanDirectoryWithProgress(const QString &directoryPath,
+                                                    const QStringList &archivesToScan,
+                                                    const ProgressCallback &progressCallback)
+{
+    return scanFiles(directoryPath, listScannableFiles(directoryPath, archivesToScan), progressCallback);
 }
 
 QStringList ArchiveScanner::listScannableFiles(const QString &directoryPath, const QStringList &archivesToScan)
@@ -348,6 +189,9 @@ QStringList ArchiveScanner::listScannableFiles(const QString &directoryPath, con
     QDirIterator it(directoryPath, QDir::Files, QDirIterator::Subdirectories);
     while (it.hasNext()) {
         const QString filePath = it.next();
+        if (!isFb2File(filePath) && !isArchiveFile(filePath)) {
+            continue;
+        }
         const QString normalizedPath = canonicalScannablePath(filePath);
         if (normalizedPath.isEmpty() || seenFiles.contains(normalizedPath)) {
             continue;
@@ -360,80 +204,13 @@ QStringList ArchiveScanner::listScannableFiles(const QString &directoryPath, con
             }
             continue;
         }
-
-        if (!isArchiveFile(filePath)) {
-            continue;
-        }
-
-        const QString relativeArchive = rootDirectory.relativeFilePath(filePath);
-        if (shouldScanArchive(relativeArchive, archivesToScan)) {
+        if (shouldScanArchive(rootDirectory.relativeFilePath(filePath), archivesToScan)) {
             filesToScan << normalizedPath;
         }
     }
 
     filesToScan.sort();
     return filesToScan;
-}
-
-ScanResult ArchiveScanner::scanFiles(const QString &directoryPath,
-                                    const QStringList &filesToScan,
-                                    const std::function<bool(int, int, const QString &)> &progressCallback)
-{
-    ScanResult result;
-    const bool canUseUnzip = unzipAvailable();
-    int currentYear = QDateTime::currentDateTime().date().year();
-    const QDir rootDirectory(canonicalDirectory(directoryPath));
-
-    const int totalFiles = filesToScan.size();
-    int processedFiles = 0;
-    for (const QString &filePath : filesToScan) {
-        ++processedFiles;
-        if (progressCallback && !progressCallback(processedFiles, totalFiles, filePath)) {
-            return result;
-        }
-
-        ScannedArchiveRecord fileState = fileRecord(filePath, rootDirectory.relativeFilePath(filePath));
-
-        if (isFb2File(filePath)) {
-            QFile file(filePath);
-            if (!file.open(QIODevice::ReadOnly)) {
-                result.warnings << QStringLiteral("%1: %2").arg(filePath, file.errorString());
-                fileState.fullyScanned = false;
-                result.scannedArchives << fileState;
-                continue;
-            }
-
-            BookRecord record = parseFb2(file.readAll(), filePath, QString());
-            record.yearAddedToLibrary = currentYear;
-            if (!record.title.isEmpty() || !record.author.isEmpty()) {
-                record.archivePath = filePath;
-                record.entryPath.clear();
-                result.books << record;
-                fileState.booksCount = 1;
-            }
-            fileState.fullyScanned = true;
-            result.scannedArchives << fileState;
-            continue;
-        }
-
-        if (!isArchiveFile(filePath)) {
-            continue;
-        }
-
-        if (!canUseUnzip) {
-            result.warnings << QStringLiteral("%1: unzip is not available").arg(filePath);
-            continue;
-        }
-
-        int booksCount = 0;
-        bool fullyScanned = true;
-        collectArchiveEntries(filePath, fileState.pathToArchive, filePath, &fullyScanned, &result, &booksCount, &currentYear);
-        fileState.booksCount = booksCount;
-        fileState.fullyScanned = fullyScanned;
-        result.scannedArchives << fileState;
-    }
-
-    return result;
 }
 
 QString ArchiveScanner::canonicalDirectory(const QString &directoryPath)
@@ -492,73 +269,155 @@ IncrementalScanPlan ArchiveScanner::planIncrementalScan(const QString &directory
     return plan;
 }
 
-ScanResult ArchiveScanner::scanDirectoryWithProgress(const QString &directoryPath,
-                                                    const QStringList &archivesToScan,
-                                                    const std::function<bool(int, int, const QString &)> &progressCallback)
+ScanResult ArchiveScanner::scanFiles(const QString &directoryPath,
+                                    const QStringList &filesToScan,
+                                    const ProgressCallback &progressCallback,
+                                    const FileCallback &fileCallback)
 {
-    const QStringList filesToScan = listScannableFiles(directoryPath, archivesToScan);
-    return scanFiles(directoryPath, filesToScan, progressCallback);
+    ScanResult result;
+    const int currentYear = QDateTime::currentDateTime().date().year();
+    const QDir rootDirectory(canonicalDirectory(directoryPath));
+
+    const int totalFiles = int(filesToScan.size());
+    int processedFiles = 0;
+    for (const QString &filePath : filesToScan) {
+        if (progressCallback && !progressCallback(processedFiles, totalFiles, filePath)) {
+            return result;
+        }
+        ++processedFiles;
+
+        ScannedArchiveRecord fileState = fileRecord(filePath, rootDirectory.relativeFilePath(filePath));
+        QList<BookRecord> books;
+        QStringList warnings;
+
+        if (isFb2File(filePath)) {
+            QFile file(filePath);
+            if (!file.open(QIODevice::ReadOnly)) {
+                warnings << QStringLiteral("%1: %2").arg(filePath, file.errorString());
+                fileState.fullyScanned = false;
+            } else {
+                BookRecord record = parseFb2(file.readAll(), filePath, QString());
+                record.yearAddedToLibrary = currentYear;
+                record.archivePath = filePath;
+                record.entryPath.clear();
+                books << record;
+                fileState.fullyScanned = true;
+            }
+        } else if (isArchiveFile(filePath)) {
+            ArchiveScanContext context;
+            context.relativePath = fileState.pathToArchive;
+            context.absolutePath = filePath;
+            context.yearAdded = currentYear;
+
+            ZipReader zip;
+            QString openError;
+            if (!zip.openFile(filePath, &openError)) {
+                context.fullyScanned = false;
+                context.warnings << openError;
+            } else {
+                scanZip(zip, {}, context);
+            }
+            books = context.books;
+            warnings = context.warnings;
+            fileState.fullyScanned = context.fullyScanned;
+        } else {
+            continue;
+        }
+
+        fileState.booksCount = int(books.size());
+        result.warnings << warnings;
+        if (fileCallback) {
+            fileCallback(fileState, books, warnings);
+        } else {
+            result.books << books;
+            result.scannedArchives << fileState;
+        }
+    }
+
+    if (progressCallback) {
+        progressCallback(processedFiles, totalFiles, QString());
+    }
+    return result;
 }
 
-bool ArchiveScanner::exportBook(const BookRecord &record, const QString &destinationPath, QString *errorMessage)
+QByteArray ArchiveScanner::readBook(const BookRecord &record, QString *errorMessage)
 {
-    const QString finalPath = uniqueSubPath(destinationPath);
-
     if (record.entryPath.isEmpty()) {
-        QDir().mkpath(QFileInfo(finalPath).absolutePath());
-        QFile source(record.archivePath);
-        if (!source.copy(finalPath)) {
+        QFile file(record.archivePath);
+        if (!file.open(QIODevice::ReadOnly)) {
             if (errorMessage) {
-                *errorMessage = QStringLiteral("%1: %2").arg(record.archivePath, source.errorString());
+                *errorMessage = QStringLiteral("%1: %2").arg(record.archivePath, file.errorString());
             }
-            return false;
+            return {};
         }
-        return true;
+        return file.readAll();
     }
+    return ZipReader::readEntryChain(record.archivePath, splitEntryPath(record.entryPath), errorMessage);
+}
 
-    if (!unzipAvailable()) {
-        if (errorMessage) {
-            *errorMessage = QStringLiteral("unzip is not available");
-        }
-        return false;
-    }
-
+bool ArchiveScanner::exportBook(const BookRecord &record, const QString &destinationPath, QString *errorMessage,
+                                bool asZip, QString *finalPathOut)
+{
     QString readError;
-    const QByteArray payload = readNestedBookBytes(record.archivePath, splitEntryChain(record.entryPath), &readError);
-    if (!readError.isEmpty()) {
+    const QByteArray payload = readBook(record, &readError);
+    if (payload.isNull()) {
         if (errorMessage) {
             *errorMessage = readError;
         }
         return false;
     }
 
+    QByteArray output = payload;
+    QString target = destinationPath;
+    if (asZip) {
+        const QString innerName = QFileInfo(destinationPath).fileName();
+        output = ZipWriter::singleEntryZip(innerName, payload, &readError);
+        if (output.isEmpty()) {
+            if (errorMessage) {
+                *errorMessage = readError;
+            }
+            return false;
+        }
+        target += QStringLiteral(".zip");
+    }
+
+    const QString finalPath = uniqueDestination(target);
     QDir().mkpath(QFileInfo(finalPath).absolutePath());
-    QFile output(finalPath);
-    if (!output.open(QIODevice::WriteOnly)) {
+    QFile file(finalPath);
+    if (!file.open(QIODevice::WriteOnly) || file.write(output) != output.size()) {
         if (errorMessage) {
-            *errorMessage = output.errorString();
+            *errorMessage = QStringLiteral("%1: %2").arg(finalPath, file.errorString());
         }
         return false;
     }
-
-    if (output.write(payload) == -1) {
-        if (errorMessage) {
-            *errorMessage = output.errorString();
-        }
-        return false;
+    if (finalPathOut) {
+        *finalPathOut = finalPath;
     }
-
     return true;
 }
 
 QString ArchiveScanner::displayEntryPath(const QString &entryPath)
 {
-    return displayEntryChain(entryPath);
+    return splitEntryPath(entryPath).join(QStringLiteral(" :: "));
 }
 
 QString ArchiveScanner::leafEntryName(const QString &entryPath)
 {
-    return leafEntryFromChain(entryPath);
+    const QStringList entries = splitEntryPath(entryPath);
+    return entries.isEmpty() ? QString() : entries.constLast();
+}
+
+QStringList ArchiveScanner::splitEntryPath(const QString &entryPath)
+{
+    if (entryPath.isEmpty()) {
+        return {};
+    }
+    return entryPath.split(kNestedArchiveSeparator, Qt::SkipEmptyParts);
+}
+
+QString ArchiveScanner::joinEntryPath(const QStringList &segments)
+{
+    return segments.join(kNestedArchiveSeparator);
 }
 
 bool ArchiveScanner::isArchiveFile(const QString &filePath)
@@ -571,173 +430,163 @@ bool ArchiveScanner::isFb2File(const QString &filePath)
     return filePath.endsWith(QStringLiteral(".fb2"), Qt::CaseInsensitive);
 }
 
-bool ArchiveScanner::unzipAvailable()
-{
-    return QProcess::execute(QStringLiteral("unzip"), {QStringLiteral("-v")}) == 0;
-}
-
-QStringList ArchiveScanner::listArchiveEntries(const QString &archivePath, QString *errorMessage)
-{
-    QProcess process;
-    process.start(QStringLiteral("unzip"), {QStringLiteral("-Z1"), archivePath});
-    process.waitForFinished();
-
-    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
-        if (errorMessage) {
-            *errorMessage = QStringLiteral("%1: %2")
-                .arg(archivePath, compactProcessError(QString::fromLocal8Bit(process.readAllStandardError())));
-        }
-        return {};
-    }
-
-    const QString output = QString::fromUtf8(process.readAllStandardOutput());
-    return output.split(QChar::LineFeed, Qt::SkipEmptyParts);
-}
-
-QByteArray ArchiveScanner::readBookBytes(const QString &archivePath, const QString &entryPath, QString *errorMessage)
-{
-    if (entryPath.isEmpty()) {
-        QFile file(archivePath);
-        if (!file.open(QIODevice::ReadOnly)) {
-            if (errorMessage) {
-                *errorMessage = QStringLiteral("%1: %2").arg(archivePath, file.errorString());
-            }
-            return {};
-        }
-        return file.readAll();
-    }
-
-    QProcess process;
-    process.start(QStringLiteral("unzip"), {QStringLiteral("-p"), archivePath, entryPath});
-    process.waitForFinished();
-
-    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
-        if (errorMessage) {
-            *errorMessage = QStringLiteral("%1 (%2): %3")
-                .arg(archivePath, entryPath, compactProcessError(QString::fromLocal8Bit(process.readAllStandardError())));
-        }
-        return {};
-    }
-
-    return process.readAllStandardOutput();
-}
-
 BookRecord ArchiveScanner::parseFb2(const QByteArray &data, const QString &archivePath, const QString &entryPath)
 {
     BookRecord record;
     record.archivePath = archivePath;
     record.entryPath = entryPath;
+    record.bookSize = data.size();
+    record.libId = libIdFromEntry(entryPath.isEmpty() ? archivePath : entryPath);
+
+    enum class Section { None, TitleInfo, DocumentInfo, PublishInfo };
+    Section section = Section::None;
+    bool inAuthor = false;
+    bool sequenceSeen = false;
+    QString firstName, middleName, lastName, nickname;
+    int publishYear = 0;
 
     QXmlStreamReader xml(data);
-    bool inTitleInfo = false;
-    bool inPublishInfo = false;
-    bool inAuthor = false;
-    QString firstName;
-    QString middleName;
-    QString lastName;
-    QStringList authors;
-    QStringList genres;
-
     while (!xml.atEnd()) {
         xml.readNext();
 
         if (xml.isStartElement()) {
             const auto name = xml.name();
-            if (name == QStringLiteral("title-info")) {
-                inTitleInfo = true;
+            if (name == u"title-info") {
+                section = Section::TitleInfo;
+                continue;
+            }
+            if (name == u"document-info") {
+                section = Section::DocumentInfo;
+                continue;
+            }
+            if (name == u"publish-info") {
+                section = Section::PublishInfo;
+                continue;
+            }
+            if (name == u"body" || name == u"binary") {
+                break;  // metadata is complete; do not parse the whole book
+            }
+
+            if (section == Section::DocumentInfo) {
+                if (name == u"id" && record.docId.isEmpty()) {
+                    record.docId = elementText(xml);
+                }
                 continue;
             }
 
-            if (name == QStringLiteral("publish-info")) {
-                inPublishInfo = true;
+            if (section == Section::PublishInfo) {
+                if (name == u"year") {
+                    publishYear = parseYear(elementText(xml));
+                }
                 continue;
             }
 
-            if (!inTitleInfo && !inPublishInfo) {
+            if (section != Section::TitleInfo) {
                 continue;
             }
 
-            if (name == QStringLiteral("author")) {
+            if (name == u"author") {
                 inAuthor = true;
                 firstName.clear();
                 middleName.clear();
                 lastName.clear();
+                nickname.clear();
                 continue;
             }
-
-            if (!inAuthor && name == QStringLiteral("book-title")) {
-                record.title = normalizeWhitespace(xml.readElementText(QXmlStreamReader::SkipChildElements));
-                continue;
-            }
-
-            if (!inAuthor && name == QStringLiteral("genre")) {
-                const QString genre = normalizeWhitespace(xml.readElementText(QXmlStreamReader::SkipChildElements));
-                if (!genre.isEmpty() && !genres.contains(genre)) {
-                    genres << genre;
+            if (inAuthor) {
+                if (name == u"first-name") {
+                    firstName = elementText(xml);
+                } else if (name == u"middle-name") {
+                    middleName = elementText(xml);
+                } else if (name == u"last-name") {
+                    lastName = elementText(xml);
+                } else if (name == u"nickname") {
+                    nickname = elementText(xml);
                 }
                 continue;
             }
 
-            if (!inAuthor && name == QStringLiteral("lang")) {
-                record.language = normalizeWhitespace(xml.readElementText(QXmlStreamReader::SkipChildElements));
-                continue;
-            }
-
-            if (!inAuthor && name == QStringLiteral("date")) {
+            if (name == u"book-title") {
+                record.title = elementText(xml);
+            } else if (name == u"genre") {
+                const QString genre = elementText(xml);
+                if (!genre.isEmpty() && !record.genres.contains(genre)) {
+                    record.genres << genre;
+                }
+            } else if (name == u"lang") {
+                record.language = elementText(xml);
+            } else if (name == u"date") {
+                const QString value = xml.attributes().value(QStringLiteral("value")).toString();
+                const int year = parseYear(value.isEmpty() ? elementText(xml) : value);
                 if (record.yearOfPublication == 0) {
-                    record.yearOfPublication = parseYear(xml.readElementText(QXmlStreamReader::SkipChildElements));
+                    record.yearOfPublication = year;
                 }
-                continue;
+            } else if (name == u"sequence" && !sequenceSeen) {
+                sequenceSeen = true;
+                record.series = normalizeWhitespace(xml.attributes().value(QStringLiteral("name")).toString());
+                record.seriesNumber = xml.attributes().value(QStringLiteral("number")).toInt();
+            } else if (name == u"annotation") {
+                QStringList paragraphs;
+                int depth = 1;
+                QString current;
+                while (!xml.atEnd() && depth > 0) {
+                    xml.readNext();
+                    if (xml.isStartElement()) {
+                        ++depth;
+                    } else if (xml.isEndElement()) {
+                        --depth;
+                        if (xml.name() == u"p" || xml.name() == u"subtitle" || depth == 0) {
+                            const QString text = normalizeWhitespace(current);
+                            if (!text.isEmpty()) {
+                                paragraphs << text;
+                            }
+                            current.clear();
+                        }
+                    } else if (xml.isCharacters()) {
+                        current += xml.text();
+                    }
+                }
+                record.annotation = paragraphs.join(QLatin1Char('\n')).left(kMaxAnnotationLength);
+            } else if (name == u"keywords") {
+                record.keywords = elementText(xml);
             }
-
-            if (name == QStringLiteral("sequence")) {
-                record.series = xml.attributes().value(QStringLiteral("name")).toString();
-                continue;
-            }
-
-            if (inAuthor && name == QStringLiteral("first-name")) {
-                firstName = normalizeWhitespace(xml.readElementText(QXmlStreamReader::SkipChildElements));
-                continue;
-            }
-
-            if (inAuthor && name == QStringLiteral("middle-name")) {
-                middleName = normalizeWhitespace(xml.readElementText(QXmlStreamReader::SkipChildElements));
-                continue;
-            }
-
-            if (inAuthor && name == QStringLiteral("last-name")) {
-                lastName = normalizeWhitespace(xml.readElementText(QXmlStreamReader::SkipChildElements));
-                continue;
-            }
-        }
-
-        if (xml.isEndElement()) {
+        } else if (xml.isEndElement()) {
             const auto name = xml.name();
-            if (name == QStringLiteral("author") && inAuthor) {
+            if (name == u"author" && inAuthor) {
                 inAuthor = false;
-                const QString fullName = normalizeWhitespace(QStringLiteral("%1 %2 %3").arg(firstName, middleName, lastName));
-                if (!fullName.isEmpty() && !authors.contains(fullName)) {
-                    authors << fullName;
+                QString fullName = normalizeWhitespace(QStringLiteral("%1 %2 %3").arg(firstName, middleName, lastName));
+                if (fullName.isEmpty()) {
+                    fullName = nickname;
                 }
-                continue;
-            }
-
-            if (name == QStringLiteral("title-info")) {
-                inTitleInfo = false;
-            }
-
-            if (name == QStringLiteral("publish-info")) {
-                inPublishInfo = false;
+                if (!fullName.isEmpty() && !record.authors.contains(fullName)) {
+                    record.authors << fullName;
+                }
+            } else if (name == u"title-info" || name == u"document-info" || name == u"publish-info") {
+                section = Section::None;
+            } else if (name == u"description") {
+                break;
             }
         }
     }
 
-    record.author = authors.join(QStringLiteral(", "));
-    record.genre = genres.join(QStringLiteral(", "));
+    // Malformed XML (bad entities, broken encoding): fall back to a regex for the title.
+    if (record.title.isEmpty() && xml.hasError()) {
+        static const QRegularExpression titleRegexp(QStringLiteral("<book-title>([^<]{1,500})</book-title>"));
+        const QRegularExpressionMatch match = titleRegexp.match(QString::fromUtf8(data.left(64 * 1024)));
+        if (match.hasMatch()) {
+            record.title = normalizeWhitespace(match.captured(1));
+        }
+    }
+
+    if (record.yearOfPublication == 0) {
+        record.yearOfPublication = publishYear;
+    }
+    record.author = record.authors.join(QStringLiteral(", "));
+    record.genre = record.genres.join(QStringLiteral(", "));
 
     if (record.title.isEmpty()) {
-        record.title = entryPath.isEmpty() ? QFileInfo(archivePath).completeBaseName() : QFileInfo(entryPath).completeBaseName();
+        const QString leaf = entryPath.isEmpty() ? archivePath : leafEntryName(entryPath);
+        record.title = QFileInfo(leaf).completeBaseName();
     }
-
     return record;
 }

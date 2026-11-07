@@ -2,6 +2,7 @@
 
 #include "appsettings.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QLineEdit>
@@ -21,6 +22,7 @@ public:
     QString sqlitePath() const;
     AppTheme theme() const;
     AppLanguage language() const;
+    bool exportAsZip() const;
     void setLanguageContext(AppLanguage language);
 
 private slots:
@@ -37,6 +39,7 @@ private:
     QLineEdit *m_exportTemplateEdit = nullptr;
     QLineEdit *m_collectionNameEdit = nullptr;
     QLineEdit *m_sqlitePathEdit = nullptr;
+    QCheckBox *m_exportZipCheck = nullptr;
     QComboBox *m_themeCombo = nullptr;
     QComboBox *m_languageCombo = nullptr;
     QLabel *m_exportFolderLabel = nullptr;

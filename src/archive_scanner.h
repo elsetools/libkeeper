@@ -16,10 +16,16 @@ struct ScanResult {
 
 class ArchiveScanner {
 public:
+    // progress(processedFiles, totalFiles, currentFile) → return false to stop.
+    using ProgressCallback = std::function<bool(int, int, const QString &)>;
+    // Called once per finished source file. When set, books/files are NOT accumulated in the
+    // returned ScanResult (only warnings are), so memory stays bounded during huge scans.
+    using FileCallback = std::function<void(const ScannedArchiveRecord &, const QList<BookRecord> &, const QStringList &)>;
+
     static ScanResult scanDirectory(const QString &directoryPath, const QStringList &archivesToScan = {});
     static ScanResult scanDirectoryWithProgress(const QString &directoryPath,
                                                const QStringList &archivesToScan,
-                                               const std::function<bool(int, int, const QString &)> &progressCallback = {});
+                                               const ProgressCallback &progressCallback = {});
     static QStringList listScannableFiles(const QString &directoryPath,
                                          const QStringList &archivesToScan = {});
     // Compares the folder with the files the database knows (keyed by relative path)
@@ -30,16 +36,22 @@ public:
     static QString canonicalDirectory(const QString &directoryPath);
     static ScanResult scanFiles(const QString &directoryPath,
                                const QStringList &filesToScan,
-                               const std::function<bool(int, int, const QString &)> &progressCallback = {});
-    static bool exportBook(const BookRecord &record, const QString &destinationPath, QString *errorMessage);
+                               const ProgressCallback &progressCallback = {},
+                               const FileCallback &fileCallback = {});
+
+    // Raw .fb2 bytes of a book (plain file or zip member chain).
+    static QByteArray readBook(const BookRecord &record, QString *errorMessage);
+    // Writes the book to destinationPath (unique name if taken). asZip → destination gets
+    // ".zip" appended and contains the .fb2 deflated. Returns the final path in *finalPath.
+    static bool exportBook(const BookRecord &record, const QString &destinationPath, QString *errorMessage,
+                           bool asZip = false, QString *finalPath = nullptr);
+
     static QString displayEntryPath(const QString &entryPath);
     static QString leafEntryName(const QString &entryPath);
+    static QStringList splitEntryPath(const QString &entryPath);
+    static QString joinEntryPath(const QStringList &segments);
 
-public:
     static bool isArchiveFile(const QString &filePath);
     static bool isFb2File(const QString &filePath);
-    static bool unzipAvailable();
-    static QStringList listArchiveEntries(const QString &archivePath, QString *errorMessage);
-    static QByteArray readBookBytes(const QString &archivePath, const QString &entryPath, QString *errorMessage);
     static BookRecord parseFb2(const QByteArray &data, const QString &archivePath, const QString &entryPath);
 };

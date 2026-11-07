@@ -1,0 +1,203 @@
+# fb2lib-web — read-only web interface and OPDS catalog
+
+`web/` is a Rust (axum + tokio + rusqlite) server that browses an fb2lib database and serves
+books from the library folder. The desktop app stays the only writer; the server opens the
+database read-only (`file:...?mode=ro`, `SQLITE_OPEN_READ_ONLY`, `PRAGMA query_only=1`) and
+follows the contract in [`schema.md`](schema.md). It refuses to start unless
+`settings.schemaVersion` is `3`.
+
+## Build and run
+
+```sh
+cd web
+cargo build --release
+./target/release/fb2lib-web --db ~/fb2lib.sqlite                # http://127.0.0.1:8080
+./target/release/fb2lib-web --config deploy/fb2lib-web.example.toml
+```
+
+| option | env | TOML | default |
+| --- | --- | --- | --- |
+| `--db PATH` | `FB2LIB_DB` | `db` | required |
+| `--bind IP:PORT` | `FB2LIB_BIND` | `bind` | `127.0.0.1:8080` |
+| `--password PW` | `FB2LIB_PASSWORD` | `password` | none |
+| `--password-file F` | `FB2LIB_PASSWORD_FILE` | `password_file` | none |
+| `--library-root DIR` | `FB2LIB_LIBRARY_ROOT` | `library_root` | `settings.absoluteLibraryPath` |
+| `--fb2lib-bin PATH` | `FB2LIB_BIN` | `fb2lib_bin` | none (update disabled) |
+| `--immutable` | `FB2LIB_IMMUTABLE` | `immutable` | false |
+| `--pool-size N` | `FB2LIB_POOL_SIZE` | `pool_size` | 8 |
+| `--config FILE` | `FB2LIB_CONFIG` | | none |
+
+CLI/env values override the TOML file. Logging: `RUST_LOG=debug`.
+
+* Binding to anything other than a loopback address **requires a password**; the server
+  refuses to start otherwise.
+* `library_root` maps `archive_path` values: the `absoluteLibraryPath` prefix is replaced by
+  this folder (for containers or a NAS that mounts the library elsewhere).
+* WAL and read-only media: a read-only SQLite connection to a WAL database needs the `-shm`
+  file to exist or be creatable. Either give the server write access to the **folder** of the
+  DB (it still never writes the DB), or set `immutable` when the DB lives on read-only media and
+  does not change while the server runs (the server then does not see desktop updates until it
+  restarts).
+
+## Endpoints
+
+| path | description |
+| --- | --- |
+| `GET /health` | `{"status":"ok","books":N,"schemaVersion":3}` (no auth) |
+| `GET /api/books` | filtered, sorted, keyset-paginated list (see below) |
+| `GET /api/books/{id}` | details: annotation, authors (ids), genre codes, location |
+| `GET /api/books/{id}/download[?format=zip]` | the `.fb2` (byte-identical to the archive member) or an `.fb2.zip` built on the fly |
+| `POST /api/download` | form `ids=1&ids=2…` (max 100) → one zip; unreadable books are listed in `errors.txt` |
+| `GET /api/genres`, `/api/languages` | facet counts (`book_genres`, `language_lc`); cached until `lastScan` changes (max 10 min) |
+| `GET /api/authors?prefix=&limit=` | authors by `name_lc` prefix, with book counts |
+| `GET /api/series?prefix=&limit=` | series by prefix, with book counts |
+| `GET /api/update`, `POST /api/update` | update status / start `fb2lib --update` (see W10) |
+| `GET /opds` … | OPDS 1.2 catalog (below) |
+| `GET /`, `/rows`, `/book/{id}`, `/login`, `/update`, `/lang/{en,ru,be}` | HTML UI |
+
+### `/api/books` parameters
+
+| param | meaning |
+| --- | --- |
+| `q` | substring of title **or** author **or** series |
+| `title`, `author`, `series`, `genre`, `language` | substring of the folded column (`*_lc`) |
+| `genre_code` | exact FB2 genre code via `book_genres` |
+| `lang` | exact `language_lc` |
+| `author_id` | books of one author via `book_authors` |
+| `series_exact` | exact series (`series_lc = searchKey(x)`) |
+| `year_from`, `year_to` | `year_of_publication` range; unknown years (0/NULL) never match a range |
+| `added_from`, `added_to` | `year_added_to_library` range (same rule) |
+| `hide_dups=1` | `duplicate_of IS NULL` |
+| `sort` | `title`, `author` (default), `genre`, `year`, `added`, `language`, `location`; also `id` and `series` (`series_number, title_lc, id`) for OPDS |
+| `order` | `asc` (default) / `desc`; applies to every column, including the final `id` |
+| `limit` | 1–200, default 50 |
+| `after` | opaque cursor from the previous response's `next` |
+| `total=1` | also return `total` (COUNT of matches) |
+
+Response: `{"books":[…], "next": "<cursor>"|null, "total": N?}`.
+
+Text needles are folded with `searchKey()`. A needle of 3+ characters without `%`, `_` or `\`
+uses `books_fts` (`id IN (SELECT rowid FROM books_fts WHERE col LIKE ?)`) when
+`settings.ftsValid` = `1`; otherwise `col LIKE '%…%' ESCAPE '\'` on the `*_lc` column. Both
+paths give the same results (tested).
+
+Query plan: with FTS/genre conditions the server first tries the index-ordered scan with row
+predicates (`LIKE` on `*_lc`, per-row `book_genres` probe) under a 15 ms budget (SQLite
+progress handler). That is fastest when many rows match. If the budget runs out (few
+matches), it re-runs with the set form (`id IN (SELECT rowid FROM books_fts …)`). Both plans
+return identical pages (tested). The UI loads the total count lazily (`/count`).
+
+Measured on a synthetic 471k-book DB (`tests/perf.rs`, release build, 100 rows/page): plain
+sorts and keyset pages 0–1 ms; dense or sparse FTS needles 0–19 ms; a 3-column `q` with a
+mid-frequency needle about 34 ms. Worst case is about 90 ms: a filter that matches many
+rows (78k) but none at the start of the sort order. The scan budget runs out and the set
+plan has to materialize every match. `/api/genres` takes about 70 ms uncached.
+
+Keyset pagination: the cursor stores the sort-column values and `id` of the last row.
+The next-page condition is generated to match SQLite's `ORDER BY` exactly, including NULL
+sort keys (NULLs first in ASC, last in DESC). For ascending sorts a leading `col >= ?` lets
+SQLite seek in the index.
+
+## OPDS 1.2
+
+| path | feed |
+| --- | --- |
+| `/opds` | navigation root |
+| `/opds/opensearch.xml` | OpenSearch description (absolute URL from `Host` / `X-Forwarded-Proto`) |
+| `/opds/search?q=` | acquisition: title/author/series search |
+| `/opds/new` | acquisition: newest first (`id DESC`) |
+| `/opds/authors[?prefix=]` | navigation: prefix drill-down (≤100 entries per level), then authors |
+| `/opds/author/{id}` | acquisition: books of the author |
+| `/opds/genres`, `/opds/genre/{code}` | genre list with counts / books of a genre |
+| `/opds/series[?prefix=]`, `/opds/series/books?name=` | series drill-down / books by `series_number` |
+
+Acquisition feeds hide duplicates, have 50 entries and a `rel="next"` link. Each entry has
+`fb2` (`application/fb2+xml`) and `fb2.zip` (`application/fb2+zip`) open-access links, authors
+with links to their feeds, `dc:language`, `dc:issued`, genre categories and the annotation.
+With a password set, OPDS readers use HTTP Basic auth (any user name).
+
+## Security
+
+* Optional single password: HTTP Basic (OPDS/API clients) or `/login` form → `HttpOnly`,
+  `SameSite=Strict` session cookie (sessions are in memory; a restart logs everyone out).
+* 10 failed attempts per minute per client IP → `429` for that IP, also for correct passwords.
+* Headers: CSP (`default-src 'self'`, no inline scripts), `X-Content-Type-Options: nosniff`,
+  `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`. Cross-site `POST`s (by
+  `Sec-Fetch-Site`/`Origin`) are rejected.
+* Downloads: `archive_path` must be absolute, contain no `..`, and its canonical path must be
+  inside the canonical library root (symlinks out of the library are rejected). Archive
+  members are limited to 256 MiB decompressed.
+* Static files are compiled into the binary; there is no directory listing.
+
+## Update from the browser (W10)
+
+Configure `fb2lib_bin` **and** a password. `/update` (or `POST /api/update` with form fields
+`retry_failed=1`, `remove_missing=1`) runs `fb2lib --update <db> [--retry-failed]
+[--remove-missing]`. Only one run at a time (`409` otherwise). `GET /api/update` returns
+`phase` (`idle|running|done|failed`), `processed`/`total` from `PROGRESS`, the `DONE`
+summary, `WARNING` lines (first 200, plus a count), other output lines and the exit code; the
+HTML page polls it every second.
+
+## UI
+
+Server-rendered HTML (maud) + vendored htmx 2.0.4 (no build step): debounced live filter,
+infinite scroll, checkbox selection and "download selected as zip", book page, en/ru/be
+(cookie `ui_lang`, else `Accept-Language`). Strings shared with the desktop app are copied
+from `src/text_catalog.cpp` into `web/src/i18n.rs`. `tests/contract.rs` fails if any shared key's wording
+drifts from the catalog. Genre names and categories come from `docs/genres.json` (output of
+`fb2lib --genres-json`), embedded at compile time. They appear in the genre column, the book
+page, the grouped genre drop-down, OPDS genre feeds and entry categories, and `/api/genres`,
+which returns `code`, `name`, `category` and `count`, localized via `?lang=` or cookie/Accept-Language.
+Unknown codes and free-text genres are shown unchanged. Layout adapts to phone width.
+
+## Packaging
+
+* systemd: [`web/deploy/fb2lib-web.service`](../web/deploy/fb2lib-web.service) with
+  [`fb2lib-web.example.toml`](../web/deploy/fb2lib-web.example.toml).
+* Docker (DB and library mounted read-only):
+
+  ```sh
+  docker build -f web/Dockerfile -t fb2lib-web .   # repo root: needs docs/genres.json
+  docker run -d -p 8080:8080 \
+    -v /var/lib/fb2lib:/data:ro -v /media/library:/library:ro \
+    -e FB2LIB_DB=/data/fb2lib.sqlite -e FB2LIB_PASSWORD=change-me -e FB2LIB_IMMUTABLE=1 \
+    fb2lib-web
+  ```
+
+  The image listens on `0.0.0.0:8080`, so a password is mandatory. `FB2LIB_LIBRARY_ROOT`
+  defaults to `/library`. With `:ro` on `/data`, use `FB2LIB_IMMUTABLE=1` (restart the
+  container after desktop updates) or mount `/data` read-write.
+
+### ARM64 (Raspberry Pi, NAS)
+
+rusqlite's `bundled` feature compiles SQLite from C, so cross builds need a C cross compiler:
+
+```sh
+rustup target add aarch64-unknown-linux-gnu
+sudo apt install gcc-aarch64-linux-gnu
+export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
+cargo build --release --target aarch64-unknown-linux-gnu
+```
+
+Alternatives: `cargo install cross && cross build --release --target aarch64-unknown-linux-gnu`
+(Docker-based, no local toolchain), a static binary with `--target aarch64-unknown-linux-musl`
+via `cross`, or a multi-arch image with
+`docker buildx build --platform linux/amd64,linux/arm64 -f web/Dockerfile -t fb2lib-web .`. For CI, a
+matrix job running `cross build` for `aarch64-unknown-linux-gnu` covers W8.
+
+## Tests
+
+```sh
+cd web
+cargo test                       # unit + contract + integration tests
+cargo test --release --test perf -- --ignored --nocapture   # 471k-row timing run
+```
+
+* `tests/contract.rs` checks `searchKey` against `docs/search_key_vectors.json`.
+* `tests/web.rs` builds a fixture DB with the DDL from `schema.md` (plus FTS triggers), Cyrillic
+  titles/authors, NULL sort keys, duplicates, and a library with `fb2-….zip` containing a nested
+  `1006.zip` → `1006.fb2`, then drives the router with `tower::ServiceExt::oneshot`: every sort ×
+  order × page size against a plain `ORDER BY`, filters with FTS on and off, byte-identical
+  downloads, path traversal/symlink rejection, OPDS well-formedness, auth, rate limit, CSRF,
+  i18n, and the update runner with a fake `fb2lib` script.

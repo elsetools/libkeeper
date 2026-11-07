@@ -7,6 +7,26 @@ AppSettings::AppSettings()
 {
 }
 
+bool AppSettings::exportAsZip() const
+{
+    return m_settings.value(QStringLiteral("exportAsZip"), false).toBool();
+}
+
+void AppSettings::setExportAsZip(bool value)
+{
+    m_settings.setValue(QStringLiteral("exportAsZip"), value);
+}
+
+QVariant AppSettings::uiValue(const QString &key, const QVariant &defaultValue) const
+{
+    return m_settings.value(QStringLiteral("ui/") + key, defaultValue);
+}
+
+void AppSettings::setUiValue(const QString &key, const QVariant &value)
+{
+    m_settings.setValue(QStringLiteral("ui/") + key, value);
+}
+
 QString AppSettings::exportFolder() const
 {
     return m_settings.value(QStringLiteral("exportFolder")).toString();

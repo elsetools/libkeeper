@@ -1,0 +1,309 @@
+#include "cli.h"
+
+#include "archive_scanner.h"
+#include "genre_catalog.h"
+#include "book_database.h"
+#include "inpx_catalog.h"
+#include "library_updater.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFileInfo>
+#include <QTextStream>
+#include <QThread>
+#include <cstdio>
+
+namespace {
+
+const QStringList kCommands{QStringLiteral("--update"), QStringLiteral("--rebuild"), QStringLiteral("--import-inpx"),
+                            QStringLiteral("--verify-inpx"), QStringLiteral("--vacuum"), QStringLiteral("--genres-json"),
+                            QStringLiteral("--help")};
+
+QTextStream &out()
+{
+    static QTextStream stream(stdout);
+    return stream;
+}
+
+QTextStream &err()
+{
+    static QTextStream stream(stderr);
+    return stream;
+}
+
+int usage()
+{
+    err() << "Usage:\n"
+             "  fb2lib --update <db.sqlite> [--threads N] [--retry-failed] [--remove-missing]\n"
+             "  fb2lib --rebuild <db.sqlite> <library-folder> [--threads N]\n"
+             "  fb2lib --import-inpx <db.sqlite> <file.inpx> <library-folder>\n"
+             "  fb2lib --verify-inpx <db.sqlite> <file.inpx> [--mark-rescan]\n"
+             "  fb2lib --vacuum <db.sqlite>\n"
+             "  fb2lib --genres-json            (genre names en/ru/be as JSON, for the web UI)\n"
+             "Output: PROGRESS <done> <total>, STAGE <name> <done> <total>, WARNING <text>,\n"
+             "        DONE books=<n> files=<n> removed=<n> warnings=<n>\n";
+    err().flush();
+    return 2;
+}
+
+int fail(const QString &message)
+{
+    err() << "ERROR " << message << "\n";
+    err().flush();
+    return 1;
+}
+
+int optionValue(const QStringList &args, const QString &name, int defaultValue)
+{
+    const qsizetype index = args.indexOf(name);
+    if (index >= 0 && index + 1 < args.size()) {
+        bool ok = false;
+        const int value = args.at(index + 1).toInt(&ok);
+        if (ok && value > 0) {
+            return value;
+        }
+    }
+    return defaultValue;
+}
+
+// Positional arguments after the command (options and their values removed).
+QStringList positional(const QStringList &args)
+{
+    QStringList result;
+    for (qsizetype i = 2; i < args.size(); ++i) {
+        const QString &arg = args.at(i);
+        if (arg == QStringLiteral("--threads")) {
+            ++i;
+            continue;
+        }
+        if (arg.startsWith(QStringLiteral("--"))) {
+            continue;
+        }
+        result << arg;
+    }
+    return result;
+}
+
+int runUpdater(BookDatabase &database, const LibraryUpdater::Job &job)
+{
+    LibraryUpdater updater(&database);
+    QEventLoop loop;
+    LibraryUpdater::Summary summary;
+    QElapsedTimer throttle;
+    throttle.start();
+
+    QObject::connect(&updater, &LibraryUpdater::progress, [&](int done, int total) {
+        if (throttle.hasExpired(1000) || done >= total) {
+            out() << "PROGRESS " << done << ' ' << total << '\n';
+            out().flush();
+            throttle.restart();
+        }
+    });
+    QObject::connect(&updater, &LibraryUpdater::stage, [&](const QString &name, int done, int total) {
+        out() << "STAGE " << name << ' ' << done << ' ' << total << '\n';
+        out().flush();
+    });
+    QObject::connect(&updater, &LibraryUpdater::finished, [&](const LibraryUpdater::Summary &result) {
+        summary = result;
+        loop.quit();
+    });
+
+    QString errorMessage;
+    if (!updater.start(job, &errorMessage)) {
+        return fail(errorMessage);
+    }
+    out() << "PROGRESS 0 " << job.files.size() << '\n';
+    out().flush();
+    loop.exec();
+
+    for (const QString &warning : std::as_const(summary.warnings)) {
+        err() << "WARNING " << warning << '\n';
+    }
+    err().flush();
+    if (!summary.error.isEmpty()) {
+        return fail(summary.error);
+    }
+    if (summary.canceled) {
+        return fail(QStringLiteral("canceled"));
+    }
+    out() << "DONE books=" << summary.books << " files=" << summary.files << " removed=" << summary.removed
+          << " warnings=" << summary.warnings.size() << '\n';
+    out().flush();
+    return 0;
+}
+
+int migrateWithOutput(BookDatabase &database)
+{
+    QString errorMessage;
+    if (!database.migrate(&errorMessage, [](const QString &name, int done, int total) {
+            out() << "STAGE " << name << ' ' << done << ' ' << total << '\n';
+            out().flush();
+        })) {
+        return fail(errorMessage);
+    }
+    return 0;
+}
+
+} // namespace
+
+bool Cli::isCliInvocation(int argc, char *argv[])
+{
+    // Any "--option" is ours (Qt's own GUI options use a single dash), so a typo prints
+    // usage instead of silently opening the GUI.
+    return argc > 1 && QString::fromLocal8Bit(argv[1]).startsWith(QStringLiteral("--"));
+}
+
+int Cli::run(const QStringList &args)
+{
+    const QString command = args.value(1);
+    const QStringList params = positional(args);
+
+    if (command == QStringLiteral("--genres-json")) {
+        // Single source of truth for genre names: the web server embeds this file.
+        out() << "{\n";
+        const QStringList codes = GenreCatalog::knownCodes();
+        for (qsizetype i = 0; i < codes.size(); ++i) {
+            const QString &code = codes.at(i);
+            const auto json = [](QString value) {
+                value.replace(QLatin1Char('\\'), QStringLiteral("\\\\")).replace(QLatin1Char('"'), QStringLiteral("\\\""));
+                return QLatin1Char('"') + value + QLatin1Char('"');
+            };
+            out() << "  " << json(code) << ": {\"en\": " << json(GenreCatalog::displayName(code, AppLanguage::English))
+                  << ", \"ru\": " << json(GenreCatalog::displayName(code, AppLanguage::Russian))
+                  << ", \"be\": " << json(GenreCatalog::displayName(code, AppLanguage::Belarusian))
+                  << ", \"category\": {\"en\": " << json(GenreCatalog::categoryName(code, AppLanguage::English))
+                  << ", \"ru\": " << json(GenreCatalog::categoryName(code, AppLanguage::Russian))
+                  << ", \"be\": " << json(GenreCatalog::categoryName(code, AppLanguage::Belarusian)) << "}}"
+                  << (i + 1 < codes.size() ? ",\n" : "\n");
+        }
+        out() << "}\n";
+        out().flush();
+        return 0;
+    }
+    const int threads = optionValue(args, QStringLiteral("--threads"), qMax(1, QThread::idealThreadCount()));
+    if (!kCommands.contains(command) || command == QStringLiteral("--help") || params.isEmpty()) {
+        return usage();
+    }
+
+    const QString dbPath = params.at(0);
+    if (command != QStringLiteral("--rebuild") && command != QStringLiteral("--import-inpx")
+        && !QFileInfo::exists(dbPath)) {
+        return fail(QStringLiteral("database not found: %1").arg(dbPath));
+    }
+
+    BookDatabase database;
+    QString errorMessage;
+    if (!database.open(dbPath, &errorMessage)) {
+        return fail(errorMessage);
+    }
+    if (database.needsMigration() && migrateWithOutput(database) != 0) {
+        return 1;
+    }
+
+    if (command == QStringLiteral("--vacuum")) {
+        const qint64 before = QFileInfo(dbPath).size();
+        if (!database.vacuum(&errorMessage)) {
+            return fail(errorMessage);
+        }
+        out() << "DONE size_before=" << before << " size_after=" << QFileInfo(dbPath).size() << '\n';
+        return 0;
+    }
+
+    if (command == QStringLiteral("--update")) {
+        const QString library = database.databaseSetting(QStringLiteral("absoluteLibraryPath"));
+        if (library.isEmpty() || !QDir(library).exists()) {
+            return fail(QStringLiteral("library folder not available: %1").arg(library));
+        }
+        const IncrementalScanPlan plan = LibraryUpdater::plan(database, library);
+        out() << "PLAN new=" << plan.newFiles.size() << " changed=" << plan.changedFiles.size()
+              << " retry=" << plan.retryFiles.size() << " missing=" << plan.missingFiles.size()
+              << " unchanged=" << plan.unchangedCount << '\n';
+        LibraryUpdater::Job job;
+        job.libraryPath = ArchiveScanner::canonicalDirectory(library);
+        job.files = plan.newFiles + plan.changedFiles;
+        if (args.contains(QStringLiteral("--retry-failed"))) {
+            job.files << plan.retryFiles;
+        }
+        if (args.contains(QStringLiteral("--remove-missing"))) {
+            // Same safety rule as the GUI: refuse to wipe most of the DB (unmounted drive?).
+            const int known = plan.unchangedCount + int(plan.changedFiles.size() + plan.retryFiles.size()
+                                                        + plan.missingFiles.size());
+            if (plan.missingFiles.size() * 2 > known) {
+                return fail(QStringLiteral("more than half of the known files are missing; not removing"));
+            }
+            job.removedRelativePaths = plan.missingFiles;
+        }
+        job.threadCount = threads;
+        if (job.files.isEmpty() && job.removedRelativePaths.isEmpty()) {
+            out() << "DONE books=0 files=0 removed=0 warnings=0\n";
+            return 0;
+        }
+        return runUpdater(database, job);
+    }
+
+    if (command == QStringLiteral("--rebuild")) {
+        if (params.size() < 2 || !QDir(params.at(1)).exists()) {
+            return usage();
+        }
+        LibraryUpdater::Job job;
+        job.libraryPath = ArchiveScanner::canonicalDirectory(params.at(1));
+        job.files = ArchiveScanner::listScannableFiles(job.libraryPath);
+        job.threadCount = threads;
+        job.fullRebuild = true;
+        return runUpdater(database, job);
+    }
+
+    if (command == QStringLiteral("--import-inpx") || command == QStringLiteral("--verify-inpx")) {
+        if (params.size() < 2) {
+            return usage();
+        }
+        InpxCatalog catalog;
+        if (!catalog.load(params.at(1), &errorMessage)) {
+            return fail(errorMessage);
+        }
+        out() << "CATALOG " << catalog.collectionName() << " records=" << catalog.recordCount()
+              << " deleted=" << catalog.deletedCount() << '\n';
+        out().flush();
+        const auto progress = [](int done, int total) {
+            if (done % 200 == 0 || done == total) {
+                out() << "PROGRESS " << done << ' ' << total << '\n';
+                out().flush();
+            }
+        };
+
+        if (command == QStringLiteral("--import-inpx")) {
+            if (params.size() < 3 || !QDir(params.at(2)).exists()) {
+                return usage();
+            }
+            int imported = 0;
+            if (!Inpx::importToDatabase(catalog, database, params.at(2), &imported, &errorMessage, progress)) {
+                return fail(errorMessage);
+            }
+            if (migrateWithOutput(database) != 0) {
+                return 1;
+            }
+            out() << "DONE books=" << imported << " files=0 removed=0 warnings=0\n";
+            return 0;
+        }
+
+        const QString library = database.databaseSetting(QStringLiteral("absoluteLibraryPath"));
+        if (library.isEmpty() || !QDir(library).exists()) {
+            return fail(QStringLiteral("library folder not available: %1").arg(library));
+        }
+        const InpxVerifyReport report = Inpx::verify(catalog, database, library, progress);
+        out() << report.toText() << '\n';
+        if (args.contains(QStringLiteral("--mark-rescan"))) {
+            const QStringList archives = report.archivesToRescan();
+            if (!database.markFilesForRetry(archives, &errorMessage)) {
+                return fail(errorMessage);
+            }
+            out() << "MARKED " << archives.size() << " archives for rescan (run --update --retry-failed)\n";
+        }
+        out().flush();
+        return report.missingInDb > 0 || report.staleInDb > 0 ? 3 : 0;
+    }
+
+    return usage();
+}

@@ -109,6 +109,20 @@ void TestLibraryUpdate::incrementalUpdate_addsOnlyNewChangedAndRemovesMissing()
     plan = ArchiveScanner::planIncrementalScan(library2, db.knownFiles(library2));
     QVERIFY(plan.filesToScan().isEmpty());
     QVERIFY(plan.missingFiles.isEmpty());
+
+    // Plain files are stored with entry_path '' (schema contract), never NULL.
+    QSqlDatabase raw = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("raw-check"));
+    raw.setDatabaseName(tmp.filePath("test.sqlite"));
+    QVERIFY(raw.open());
+    QSqlQuery check(raw);
+    QVERIFY(check.exec(QStringLiteral("SELECT COUNT(*) FROM books WHERE entry_path IS NULL")) && check.next());
+    QCOMPARE(check.value(0).toInt(), 0);
+    QVERIFY(check.exec(QStringLiteral("SELECT COUNT(*) FROM books WHERE entry_path = ''")) && check.next());
+    QCOMPARE(check.value(0).toInt(), 2);
+    check.finish();
+    raw.close();
+    raw = QSqlDatabase();
+    QSqlDatabase::removeDatabase(QStringLiteral("raw-check"));
 }
 
 void TestLibraryUpdate::incrementalUpdate_retryOnlyForFailedFiles()

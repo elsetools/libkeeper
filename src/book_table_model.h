@@ -8,6 +8,10 @@
 #include <QSet>
 #include <QStringList>
 #include <QVector>
+#include <functional>
+
+class QThread;
+class BookQueryWorker;
 
 class BookDatabase;
 
@@ -30,6 +34,13 @@ public:
     BookFilter filter() const;
     void setHeaderLabels(const QStringList &labels);
     void refresh();  // re-runs the id query, keeps check marks
+
+    // Run filter/sort queries on a background thread with its own connection to
+    // `databasePath` (empty = synchronous on the caller's connection, used by tests).
+    void setAsyncDatabasePath(const QString &databasePath);
+    bool isQueryRunning() const { return m_pendingGeneration != m_appliedGeneration; }
+    // Formats the stored genre string (codes) for display, e.g. translated names.
+    void setGenreFormatter(std::function<QString(const QString &)> formatter);
 
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     int columnCount(const QModelIndex &parent = QModelIndex()) const override;
@@ -55,8 +66,14 @@ public:
 
 signals:
     void checkedCountChanged(int count);
+    void queryStarted();
+    void queryFinished(int rowCount, qint64 elapsedMs);
+    void requestQuery(quint64 generation, const QString &databasePath, const BookFilter &filter, int sortColumn,
+                      Qt::SortOrder order);
 
 private:
+    void startQuery();
+    void applyQueryResult(quint64 generation, const QVector<int> &ids, const QString &error, qint64 elapsedMs);
     const BookRecord *recordAt(int row) const;
     void loadPage(int page) const;
     void touchPage(int page) const;
@@ -73,4 +90,14 @@ private:
     mutable QHash<int, QVector<BookRecord>> m_pages;
     mutable QList<int> m_pageLru;  // most recent at the back
     mutable QString m_lastError;
+
+    QString m_asyncPath;
+    QThread *m_queryThread = nullptr;
+    BookQueryWorker *m_queryWorker = nullptr;
+    quint64 m_pendingGeneration = 0;
+    quint64 m_appliedGeneration = 0;
+    std::function<QString(const QString &)> m_genreFormatter;
+
+public:
+    ~BookTableModel() override;
 };
