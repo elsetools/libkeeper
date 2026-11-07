@@ -73,17 +73,19 @@ CREATE TABLE scanned_archives (
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
 ```
 
-Indexes (names are stable):
+Indexes (names are stable). Layout version is stored in `settings.browseIndexLayout` (currently 2):
+every sort index ends with `id` and the year columns, so year filters are evaluated inside
+the index while it is scanned in sort order.
 
 | index | columns | used for |
 |---|---|---|
-| `idx_books_author` | `author_lc, title_lc` | sort by author |
-| `idx_books_title` | `title_lc, author_lc` | sort by title |
-| `idx_books_genre` | `genre_lc, author_lc, title_lc` | sort by genre |
-| `idx_books_language` | `language_lc, author_lc, title_lc` | sort/filter by language |
+| `idx_books_author` | `author_lc, title_lc, id, year_of_publication, year_added_to_library` | sort by author |
+| `idx_books_title` | `title_lc, author_lc, id, year_of_publication, year_added_to_library` | sort by title |
+| `idx_books_genre` | `genre_lc, author_lc, title_lc, id, year_of_publication, year_added_to_library` | sort by genre |
+| `idx_books_language` | `language_lc, author_lc, title_lc, id, year_of_publication, year_added_to_library` | sort/filter by language |
 | `idx_books_series` | `series_lc, series_number` | series listing |
-| `idx_books_year_publication` | `year_of_publication, author_lc, title_lc` | sort by year |
-| `idx_books_year_added` | `year_added_to_library, author_lc, title_lc` | sort by added |
+| `idx_books_year_publication` | `year_of_publication, author_lc, title_lc, id, year_added_to_library` | sort/filter by year |
+| `idx_books_year_added` | `year_added_to_library, author_lc, title_lc, id, year_of_publication` | sort/filter by added |
 | `idx_books_dup_key` | `dup_key` | duplicate detection |
 | `idx_books_duplicate_of` | `duplicate_of` | "hide duplicates" filter |
 | `idx_book_authors_author` | `book_authors(author_id)` | books by author |

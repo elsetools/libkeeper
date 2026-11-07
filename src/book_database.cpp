@@ -14,6 +14,8 @@ namespace {
 const QString kSchemaVersionKey = QStringLiteral("schemaVersion");
 const QString kFtsValidKey = QStringLiteral("ftsValid");
 const QString kDuplicatesValidKey = QStringLiteral("dupsValid");
+const QString kBrowseIndexLayoutKey = QStringLiteral("browseIndexLayout");
+const int kBrowseIndexLayout = 2;
 const int kIdChunkSize = 500;
 const int kMinFtsNeedle = 3;  // trigram tokenizer needs >= 3 characters
 
@@ -335,19 +337,39 @@ bool BookDatabase::dropFtsTriggers(QString *errorMessage)
     return true;
 }
 
-bool BookDatabase::ensureBrowseIndexes(QString *errorMessage)
+bool BookDatabase::ensureBrowseIndexes(QString *errorMessage, bool *rebuilt)
 {
+    // Layout 2: every sort index ends with id (the ORDER BY tie-breaker) and the two year
+    // columns, so a year filter is checked inside the index while it is scanned in sort
+    // order. Without them an open range ("from 2015") made SQLite walk the author index
+    // and look up ~470k table rows: 800 ms -> 60 ms on Librusec.
+    if (databaseSetting(kBrowseIndexLayoutKey).toInt() < kBrowseIndexLayout) {
+        for (const char *name : {"idx_books_author", "idx_books_title", "idx_books_genre", "idx_books_language",
+                                 "idx_books_year_publication", "idx_books_year_added"}) {
+            if (!exec(QStringLiteral("DROP INDEX IF EXISTS %1").arg(QLatin1String(name)), errorMessage)) {
+                return false;
+            }
+        }
+        if (rebuilt) {
+            *rebuilt = true;
+        }
+    }
     const QStringList statements{
         // Replaced by the per-column indexes below (NOCASE only folds ASCII).
         QStringLiteral("DROP INDEX IF EXISTS idx_books_author_title_genre_years"),
-        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_author ON books(author_lc, title_lc)"),
-        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_title ON books(title_lc, author_lc)"),
-        // Sort indexes include the tie-breaker columns so ORDER BY needs no temp b-tree.
-        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_genre ON books(genre_lc, author_lc, title_lc)"),
-        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_language ON books(language_lc, author_lc, title_lc)"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_author ON books"
+                       "(author_lc, title_lc, id, year_of_publication, year_added_to_library)"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_title ON books"
+                       "(title_lc, author_lc, id, year_of_publication, year_added_to_library)"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_genre ON books"
+                       "(genre_lc, author_lc, title_lc, id, year_of_publication, year_added_to_library)"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_language ON books"
+                       "(language_lc, author_lc, title_lc, id, year_of_publication, year_added_to_library)"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_series ON books(series_lc, series_number)"),
-        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_year_publication ON books(year_of_publication, author_lc, title_lc)"),
-        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_year_added ON books(year_added_to_library, author_lc, title_lc)"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_year_publication ON books"
+                       "(year_of_publication, author_lc, title_lc, id, year_added_to_library)"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_year_added ON books"
+                       "(year_added_to_library, author_lc, title_lc, id, year_of_publication)"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_dup_key ON books(dup_key)"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_duplicate_of ON books(duplicate_of)"),
     };
@@ -356,7 +378,7 @@ bool BookDatabase::ensureBrowseIndexes(QString *errorMessage)
             return false;
         }
     }
-    return true;
+    return setDatabaseSetting(kBrowseIndexLayoutKey, QString::number(kBrowseIndexLayout), errorMessage);
 }
 
 bool BookDatabase::dropBrowseIndexes(QString *errorMessage)
@@ -376,7 +398,8 @@ bool BookDatabase::needsMigration() const
     }
     if (databaseSetting(kSchemaVersionKey).toInt() < kSchemaVersion
         || databaseSetting(kFtsValidKey) != QStringLiteral("1")
-        || databaseSetting(kDuplicatesValidKey) != QStringLiteral("1")) {
+        || databaseSetting(kDuplicatesValidKey) != QStringLiteral("1")
+        || databaseSetting(kBrowseIndexLayoutKey).toInt() < kBrowseIndexLayout) {
         return true;
     }
     QSqlQuery query(m_database);
@@ -419,7 +442,7 @@ bool BookDatabase::migrate(QString *errorMessage, const StageCallback &progress)
     if (progress) {
         progress(QStringLiteral("indexes"), 0, 0);
     }
-    if (!ensureBrowseIndexes(errorMessage)) {
+    if (!ensureBrowseIndexes(errorMessage, &changed)) {
         return false;
     }
 
@@ -1104,6 +1127,21 @@ QVector<int> BookDatabase::queryBookIds(const BookFilter &filter,
     const auto addBound = [&](const char *column, const char *op, int value) {
         if (value <= 0) {
             return;
+        }
+        // A bound that excludes nothing ("added from 2026" when every book was added in
+        // 2026) would still make SQLite pick the year index and sort every row in a temp
+        // b-tree (~460 ms on Librusec) instead of walking the sort index (~150 ms).
+        // MIN/MAX and the NULL probe are single index seeks.
+        const bool lower = op[0] == '>';
+        QSqlQuery range(m_database);
+        if (range.exec(QStringLiteral("SELECT (SELECT %2(%1) FROM books), "
+                                      "EXISTS(SELECT 1 FROM books WHERE %1 IS NULL)")
+                           .arg(QLatin1String(column), lower ? QStringLiteral("MIN") : QStringLiteral("MAX")))
+            && range.next() && !range.value(0).isNull() && !range.value(1).toBool()) {
+            const int edge = range.value(0).toInt();
+            if (lower ? value <= edge : value >= edge) {
+                return;
+            }
         }
         conditions << QStringLiteral("%1 %2 ?").arg(QLatin1String(column), QLatin1String(op));
         values << value;

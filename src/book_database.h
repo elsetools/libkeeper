@@ -91,7 +91,7 @@ public:
 
 private:
     bool ensureSchema(QString *errorMessage);
-    bool ensureBrowseIndexes(QString *errorMessage);
+    bool ensureBrowseIndexes(QString *errorMessage, bool *rebuilt = nullptr);
     bool dropBrowseIndexes(QString *errorMessage);
     bool createFtsTriggers(QString *errorMessage);
     bool dropFtsTriggers(QString *errorMessage);

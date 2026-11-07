@@ -57,6 +57,7 @@ private slots:
     void incrementalUpdate_retryOnlyForFailedFiles();
     void model_keepsOnlyAFewPagesInMemory();
     void filter_isUnicodeCaseInsensitive();
+    void filter_yearBounds();
     void legacyDatabase_isMigrated();
 };
 
@@ -238,6 +239,51 @@ void TestLibraryUpdate::filter_isUnicodeCaseInsensitive()
     filter = {};
     filter.title = QStringLiteral("100%");  // LIKE wildcards are escaped
     QCOMPARE(db.queryBookIds(filter, 1, Qt::AscendingOrder, &error).size(), 0);
+}
+
+void TestLibraryUpdate::filter_yearBounds()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    BookDatabase db;
+    QString error;
+    QVERIFY(db.open(tmp.filePath("test.sqlite"), &error));
+
+    QVector<BookRecord> books;
+    const int years[] = {0, 1990, 2010};  // 0 = unknown publication year
+    for (int i = 0; i < 3; ++i) {
+        BookRecord book;
+        book.title = QStringLiteral("Book %1").arg(i);
+        book.author = QStringLiteral("Author");
+        book.yearOfPublication = years[i];
+        book.yearAddedToLibrary = 2026;
+        book.archivePath = QStringLiteral("/lib/%1.fb2").arg(i);
+        books << book;
+    }
+    QVERIFY(db.applyScanResult(books, {}, true, {}, QStringLiteral("/lib"), &error));
+    QVERIFY(db.migrate(&error));
+
+    const auto count = [&](const BookFilter &filter) {
+        return db.queryBookIds(filter, BookDatabase::AuthorColumn, Qt::AscendingOrder, &error).size();
+    };
+    BookFilter filter;
+    // Bounds that exclude nothing are dropped from the SQL; the result must not change.
+    filter.addedYearFrom = 2026;
+    filter.addedYearTo = 2026;
+    QCOMPARE(count(filter), 3);
+    filter.addedYearFrom = 2027;
+    QCOMPARE(count(filter), 0);
+
+    filter = {};
+    filter.publicationYearFrom = 1;  // excludes the unknown year, so it is not a no-op
+    QCOMPARE(count(filter), 2);
+    filter.publicationYearFrom = 2000;
+    QCOMPARE(count(filter), 1);
+    filter = {};
+    filter.publicationYearTo = 2010;
+    QCOMPARE(count(filter), 3);
+    filter.publicationYearTo = 2000;
+    QCOMPARE(count(filter), 2);
 }
 
 void TestLibraryUpdate::legacyDatabase_isMigrated()

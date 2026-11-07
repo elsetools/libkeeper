@@ -22,6 +22,7 @@ Measurements: real Librusec/Libruks library (3,797 archives, 471,258 books, torr
 | S11 | Remember UI state | done | geometry, columns, sort, filters |
 | S12 | Remove `BooksFilterProxyModel` | done | PROMPT.txt updated |
 | — | INPX import / verify | done | verify found exactly 1 missing book (81280) in the existing DB |
+| — | Year filters use the sort indexes | done | sort indexes carry `id` + both year columns (layout 2, rebuilt once in ≈ 12 s, size unchanged): "published from 2015" 806 → 56 ms, genre sort + year 746 ms → index scan; bounds that exclude nothing are skipped ("added 2026" 460 → 150 ms) |
 
 Notes
 - First open of an existing database migrates it to schema v3 (≈ 1–1.5 min for 471k books,
