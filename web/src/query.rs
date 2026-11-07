@@ -1,0 +1,578 @@
+//! Filter -> SQL, ordering and keyset pagination (docs/schema.md "Ordering").
+
+use anyhow::{bail, Result};
+use base64::Engine;
+use rusqlite::types::{Value, ValueRef};
+use rusqlite::{params_from_iter, Connection};
+use serde::{Deserialize, Serialize};
+
+use crate::search_key::{contains_pattern, search_key};
+
+pub const DEFAULT_LIMIT: usize = 50;
+pub const MAX_LIMIT: usize = 200;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Sort {
+    Title,
+    #[default]
+    Author,
+    Genre,
+    Year,
+    Added,
+    Language,
+    Location,
+    /// `id` only (OPDS "new arrivals", newest first with `desc`).
+    Id,
+    /// `series_number, title_lc, id` (books of one series).
+    Series,
+}
+
+impl Sort {
+    pub fn parse(s: &str) -> Option<Sort> {
+        Some(match s {
+            "title" => Sort::Title,
+            "author" => Sort::Author,
+            "genre" => Sort::Genre,
+            "year" => Sort::Year,
+            "added" => Sort::Added,
+            "language" => Sort::Language,
+            "location" => Sort::Location,
+            "id" => Sort::Id,
+            "series" => Sort::Series,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Sort::Title => "title",
+            Sort::Author => "author",
+            Sort::Genre => "genre",
+            Sort::Year => "year",
+            Sort::Added => "added",
+            Sort::Language => "language",
+            Sort::Location => "location",
+            Sort::Id => "id",
+            Sort::Series => "series",
+        }
+    }
+
+    /// Columns of the ORDER BY before the final `id`.
+    pub fn columns(self) -> &'static [&'static str] {
+        match self {
+            Sort::Title => &["title_lc", "author_lc"],
+            Sort::Author => &["author_lc", "title_lc"],
+            Sort::Genre => &["genre_lc", "author_lc", "title_lc"],
+            Sort::Year => &["year_of_publication", "author_lc", "title_lc"],
+            Sort::Added => &["year_added_to_library", "author_lc", "title_lc"],
+            Sort::Language => &["language_lc", "author_lc", "title_lc"],
+            Sort::Location => &["archive_path", "entry_path"],
+            Sort::Id => &[],
+            Sort::Series => &["series_number", "title_lc"],
+        }
+    }
+}
+
+/// Raw query-string parameters (all optional strings so that empty HTML form fields work).
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct BookParams {
+    /// Search title, author and series at once.
+    pub q: Option<String>,
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub series: Option<String>,
+    /// Substring of the genre string.
+    pub genre: Option<String>,
+    /// Exact FB2 genre code (via book_genres).
+    pub genre_code: Option<String>,
+    /// Substring of the language.
+    pub language: Option<String>,
+    /// Exact language (language_lc = searchKey(lang)).
+    pub lang: Option<String>,
+    pub author_id: Option<String>,
+    /// Exact series name.
+    pub series_exact: Option<String>,
+    pub year_from: Option<String>,
+    pub year_to: Option<String>,
+    pub added_from: Option<String>,
+    pub added_to: Option<String>,
+    pub hide_dups: Option<String>,
+    pub sort: Option<String>,
+    pub order: Option<String>,
+    pub after: Option<String>,
+    pub limit: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Filter {
+    pub q: Option<String>,
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub series: Option<String>,
+    pub genre: Option<String>,
+    pub genre_code: Option<String>,
+    pub language: Option<String>,
+    pub lang: Option<String>,
+    pub author_id: Option<i64>,
+    pub series_exact: Option<String>,
+    pub year_from: Option<i64>,
+    pub year_to: Option<i64>,
+    pub added_from: Option<i64>,
+    pub added_to: Option<i64>,
+    pub hide_dups: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Page {
+    pub filter: Filter,
+    pub sort: Sort,
+    pub desc: bool,
+    pub after: Option<Cursor>,
+    pub limit: usize,
+}
+
+fn nonempty(s: &Option<String>) -> Option<String> {
+    s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+fn int(name: &str, s: &Option<String>) -> Result<Option<i64>> {
+    match nonempty(s) {
+        None => Ok(None),
+        Some(v) => match v.parse() {
+            Ok(n) => Ok(Some(n)),
+            Err(_) => bail!("parameter {name} must be an integer"),
+        },
+    }
+}
+
+impl BookParams {
+    pub fn to_page(&self) -> Result<Page> {
+        let filter = Filter {
+            q: nonempty(&self.q),
+            title: nonempty(&self.title),
+            author: nonempty(&self.author),
+            series: nonempty(&self.series),
+            genre: nonempty(&self.genre),
+            genre_code: nonempty(&self.genre_code),
+            language: nonempty(&self.language),
+            lang: nonempty(&self.lang),
+            author_id: int("author_id", &self.author_id)?,
+            series_exact: nonempty(&self.series_exact),
+            year_from: int("year_from", &self.year_from)?,
+            year_to: int("year_to", &self.year_to)?,
+            added_from: int("added_from", &self.added_from)?,
+            added_to: int("added_to", &self.added_to)?,
+            hide_dups: matches!(nonempty(&self.hide_dups).as_deref(), Some("1" | "on" | "true" | "yes")),
+        };
+        let sort = match nonempty(&self.sort) {
+            None => Sort::default(),
+            Some(s) => match Sort::parse(&s) {
+                Some(s) => s,
+                None => bail!("unknown sort {s:?}"),
+            },
+        };
+        let desc = match nonempty(&self.order).as_deref() {
+            None | Some("asc") => false,
+            Some("desc") => true,
+            Some(o) => bail!("unknown order {o:?} (asc|desc)"),
+        };
+        let limit = match int("limit", &self.limit)? {
+            None => DEFAULT_LIMIT,
+            Some(n) if n >= 1 => (n as usize).min(MAX_LIMIT),
+            Some(_) => bail!("limit must be >= 1"),
+        };
+        let after = match nonempty(&self.after) {
+            None => None,
+            Some(s) => Some(Cursor::decode(&s, sort)?),
+        };
+        Ok(Page { filter, sort, desc, after, limit })
+    }
+}
+
+/// Keyset cursor: the sort-column values and id of the last row of the previous page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cursor {
+    pub values: Vec<Value>,
+    pub id: i64,
+}
+
+impl Cursor {
+    pub fn encode(&self) -> String {
+        let mut arr: Vec<serde_json::Value> = self
+            .values
+            .iter()
+            .map(|v| match v {
+                Value::Null => serde_json::Value::Null,
+                Value::Integer(i) => (*i).into(),
+                Value::Real(f) => (*f).into(),
+                Value::Text(s) => s.clone().into(),
+                Value::Blob(_) => serde_json::Value::Null,
+            })
+            .collect();
+        arr.push(self.id.into());
+        let json = serde_json::to_vec(&arr).expect("cursor serializes");
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json)
+    }
+
+    pub fn decode(s: &str, sort: Sort) -> Result<Cursor> {
+        let bad = || anyhow::anyhow!("invalid 'after' cursor");
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(s).map_err(|_| bad())?;
+        let arr: Vec<serde_json::Value> = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+        if arr.len() != sort.columns().len() + 1 {
+            return Err(bad());
+        }
+        let (last, rest) = arr.split_last().ok_or_else(bad)?;
+        let id = last.as_i64().ok_or_else(bad)?;
+        let values = rest
+            .iter()
+            .map(|v| match v {
+                serde_json::Value::Null => Ok(Value::Null),
+                serde_json::Value::String(s) => Ok(Value::Text(s.clone())),
+                serde_json::Value::Number(n) => n
+                    .as_i64()
+                    .map(Value::Integer)
+                    .or_else(|| n.as_f64().map(Value::Real))
+                    .ok_or_else(bad),
+                _ => Err(bad()),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Cursor { values, id })
+    }
+}
+
+/// SQL fragment + parameters.
+#[derive(Default)]
+struct Sql {
+    conds: Vec<String>,
+    params: Vec<Value>,
+}
+
+impl Sql {
+    fn cond(&mut self, sql: impl Into<String>, params: impl IntoIterator<Item = Value>) {
+        self.conds.push(sql.into());
+        self.params.extend(params);
+    }
+
+    fn where_clause(&self) -> String {
+        if self.conds.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", self.conds.join(" AND "))
+        }
+    }
+}
+
+/// How set-like conditions (FTS needles, genre codes) are expressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Plan {
+    /// Row predicates (LIKE on `*_lc`, correlated EXISTS): SQLite walks the sort index and
+    /// stops after `limit` rows. Fast when many rows match.
+    Scan,
+    /// `id IN (subquery)` using `books_fts` / `book_genres`. Fast when few rows match.
+    Set,
+}
+
+/// Time the Scan plan may take before falling back to the Set plan.
+pub const SCAN_BUDGET: std::time::Duration = std::time::Duration::from_millis(15);
+
+fn fts_usable(key: &str, fts_valid: bool) -> bool {
+    fts_valid && key.chars().count() >= 3 && !key.contains(['%', '_', '\\'])
+}
+
+/// Substring match on a folded column, using the trigram FTS index when allowed.
+fn text_cond(sql: &mut Sql, column: &str, needle: &str, fts_valid: bool, plan: Plan) {
+    let key = search_key(needle);
+    if key.is_empty() {
+        return;
+    }
+    let in_fts = matches!(column, "title_lc" | "author_lc" | "series_lc");
+    if plan == Plan::Set && in_fts && fts_usable(&key, fts_valid) {
+        sql.cond(
+            format!("b.id IN (SELECT rowid FROM books_fts WHERE {column} LIKE ?)"),
+            [Value::Text(format!("%{key}%"))],
+        );
+    } else {
+        sql.cond(format!("b.{column} LIKE ? ESCAPE '\\'"), [Value::Text(contains_pattern(&key))]);
+    }
+}
+
+/// Whether the Scan and Set plans differ for this filter.
+fn has_set_conds(f: &Filter, fts_valid: bool) -> bool {
+    let fts = |o: &Option<String>| o.as_deref().is_some_and(|v| fts_usable(&search_key(v), fts_valid));
+    f.genre_code.is_some() || fts(&f.q) || fts(&f.title) || fts(&f.author) || fts(&f.series)
+}
+
+fn filter_sql(f: &Filter, fts_valid: bool, plan: Plan) -> Sql {
+    let mut sql = Sql::default();
+    if let Some(q) = &f.q {
+        let key = search_key(q);
+        if !key.is_empty() {
+            if plan == Plan::Set && fts_usable(&key, fts_valid) {
+                let p = Value::Text(format!("%{key}%"));
+                sql.cond(
+                    "b.id IN (SELECT rowid FROM books_fts WHERE title_lc LIKE ? \
+                     UNION SELECT rowid FROM books_fts WHERE author_lc LIKE ? \
+                     UNION SELECT rowid FROM books_fts WHERE series_lc LIKE ?)",
+                    [p.clone(), p.clone(), p],
+                );
+            } else {
+                let p = Value::Text(contains_pattern(&key));
+                sql.cond(
+                    "(b.title_lc LIKE ? ESCAPE '\\' OR b.author_lc LIKE ? ESCAPE '\\' \
+                     OR b.series_lc LIKE ? ESCAPE '\\')",
+                    [p.clone(), p.clone(), p],
+                );
+            }
+        }
+    }
+    if let Some(v) = &f.title {
+        text_cond(&mut sql, "title_lc", v, fts_valid, plan);
+    }
+    if let Some(v) = &f.author {
+        text_cond(&mut sql, "author_lc", v, fts_valid, plan);
+    }
+    if let Some(v) = &f.series {
+        text_cond(&mut sql, "series_lc", v, fts_valid, plan);
+    }
+    if let Some(v) = &f.genre {
+        text_cond(&mut sql, "genre_lc", v, fts_valid, plan);
+    }
+    if let Some(v) = &f.language {
+        text_cond(&mut sql, "language_lc", v, fts_valid, plan);
+    }
+    if let Some(v) = &f.lang {
+        sql.cond("b.language_lc = ?", [Value::Text(search_key(v))]);
+    }
+    if let Some(v) = &f.genre_code {
+        let cond = match plan {
+            Plan::Set => "b.id IN (SELECT book_id FROM book_genres WHERE genre = ?)",
+            // Scalar subquery (not EXISTS) so SQLite keeps it as a per-row probe in index order.
+            Plan::Scan => "(SELECT 1 FROM book_genres g WHERE g.book_id = b.id AND g.genre = ? LIMIT 1) IS NOT NULL",
+        };
+        sql.cond(cond, [Value::Text(v.clone())]);
+    }
+    // An author has few books: always the set form.
+    if let Some(v) = f.author_id {
+        sql.cond("b.id IN (SELECT book_id FROM book_authors WHERE author_id = ?)", [Value::Integer(v)]);
+    }
+    if let Some(v) = &f.series_exact {
+        sql.cond("b.series_lc = ?", [Value::Text(search_key(v))]);
+    }
+    // Year 0/NULL means "unknown" and never matches a year range.
+    if f.year_from.is_some() || f.year_to.is_some() {
+        sql.cond("b.year_of_publication > 0", []);
+    }
+    if let Some(v) = f.year_from {
+        sql.cond("b.year_of_publication >= ?", [Value::Integer(v)]);
+    }
+    if let Some(v) = f.year_to {
+        sql.cond("b.year_of_publication <= ?", [Value::Integer(v)]);
+    }
+    if f.added_from.is_some() || f.added_to.is_some() {
+        sql.cond("b.year_added_to_library > 0", []);
+    }
+    if let Some(v) = f.added_from {
+        sql.cond("b.year_added_to_library >= ?", [Value::Integer(v)]);
+    }
+    if let Some(v) = f.added_to {
+        sql.cond("b.year_added_to_library <= ?", [Value::Integer(v)]);
+    }
+    if f.hide_dups {
+        sql.cond("b.duplicate_of IS NULL", []);
+    }
+    sql
+}
+
+/// "Row comes strictly after the cursor" under SQLite ordering (NULLs first in ASC, last in
+/// DESC). Built recursively so NULL sort keys paginate exactly like ORDER BY.
+fn keyset_cond(cols: &[&str], values: &[Value], id: i64, desc: bool, params: &mut Vec<Value>) -> String {
+    let Some((col, rest_cols)) = cols.split_first() else {
+        params.push(Value::Integer(id));
+        return if desc { "b.id < ?".into() } else { "b.id > ?".into() };
+    };
+    let (val, rest_vals) = values.split_first().expect("cursor arity checked");
+    let col = format!("b.{col}");
+    let is_null = matches!(val, Value::Null);
+    match (desc, is_null) {
+        (false, true) => {
+            let rest = keyset_cond(rest_cols, rest_vals, id, desc, params);
+            format!("({col} IS NOT NULL OR ({col} IS NULL AND {rest}))")
+        }
+        (false, false) => {
+            // The leading `>=` lets SQLite seek in the index.
+            params.extend([val.clone(), val.clone(), val.clone()]);
+            let rest = keyset_cond(rest_cols, rest_vals, id, desc, params);
+            format!("({col} >= ? AND ({col} > ? OR ({col} = ? AND {rest})))")
+        }
+        (true, true) => {
+            let rest = keyset_cond(rest_cols, rest_vals, id, desc, params);
+            format!("({col} IS NULL AND {rest})")
+        }
+        (true, false) => {
+            params.push(val.clone());
+            params.push(val.clone());
+            let rest = keyset_cond(rest_cols, rest_vals, id, desc, params);
+            format!("({col} < ? OR {col} IS NULL OR ({col} = ? AND {rest}))")
+        }
+    }
+}
+
+fn order_by(sort: Sort, desc: bool) -> String {
+    let dir = if desc { " DESC" } else { "" };
+    let mut parts: Vec<String> = sort.columns().iter().map(|c| format!("b.{c}{dir}")).collect();
+    parts.push(format!("b.id{dir}"));
+    parts.join(", ")
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BookRow {
+    pub id: i64,
+    pub title: String,
+    pub author: Option<String>,
+    pub genre: Option<String>,
+    pub series: Option<String>,
+    pub series_number: Option<i64>,
+    pub year: Option<i64>,
+    pub year_added: Option<i64>,
+    pub language: Option<String>,
+    pub size: Option<i64>,
+    pub lib_date: Option<String>,
+    pub duplicate_of: Option<i64>,
+}
+
+pub const BOOK_COLUMNS: &str = "b.id, b.title, b.author, b.genre, b.series, b.series_number, \
+    b.year_of_publication, b.year_added_to_library, b.language, b.book_size, b.lib_date, b.duplicate_of";
+
+pub fn book_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<BookRow> {
+    let zero_none = |v: Option<i64>| v.filter(|n| *n != 0);
+    Ok(BookRow {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        author: r.get(2)?,
+        genre: r.get(3)?,
+        series: r.get(4)?,
+        series_number: zero_none(r.get(5)?),
+        year: zero_none(r.get(6)?),
+        year_added: zero_none(r.get(7)?),
+        language: r.get(8)?,
+        size: r.get(9)?,
+        lib_date: r.get(10)?,
+        duplicate_of: r.get(11)?,
+    })
+}
+
+const BOOK_COLUMN_COUNT: usize = 12;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BookPage {
+    pub books: Vec<BookRow>,
+    /// Cursor for the next page (`after=`), `None` on the last page.
+    pub next: Option<String>,
+    /// Total matching rows (only computed when requested).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<i64>,
+}
+
+fn to_owned_value(v: ValueRef<'_>) -> Value {
+    match v {
+        ValueRef::Null => Value::Null,
+        ValueRef::Integer(i) => Value::Integer(i),
+        ValueRef::Real(f) => Value::Real(f),
+        ValueRef::Text(t) => Value::Text(String::from_utf8_lossy(t).into_owned()),
+        ValueRef::Blob(b) => Value::Blob(b.to_vec()),
+    }
+}
+
+fn is_interrupt(e: &rusqlite::Error) -> bool {
+    matches!(e, rusqlite::Error::SqliteFailure(err, _) if err.code == rusqlite::ErrorCode::OperationInterrupted)
+}
+
+/// Run a page query. `with_total` adds a COUNT(*) of all matching rows.
+///
+/// When the filter has FTS/genre conditions, the index-ordered Scan plan is tried first under
+/// [`SCAN_BUDGET`]; if it runs out (few matches), the Set plan is used instead. Both plans
+/// return identical rows.
+pub fn query_books(conn: &Connection, page: &Page, fts_valid: bool, with_total: bool) -> Result<BookPage> {
+    let mut result = if has_set_conds(&page.filter, fts_valid) {
+        let deadline = std::time::Instant::now() + SCAN_BUDGET;
+        conn.progress_handler(1000, Some(move || std::time::Instant::now() > deadline));
+        let first = run_page(conn, page, fts_valid, Plan::Scan);
+        conn.progress_handler(0, None::<fn() -> bool>);
+        match first {
+            Err(e) if is_interrupt(&e) => run_page(conn, page, fts_valid, Plan::Set)?,
+            other => other?,
+        }
+    } else {
+        run_page(conn, page, fts_valid, Plan::Scan)?
+    };
+    if with_total {
+        result.total = Some(count_books(conn, &page.filter, fts_valid)?);
+    }
+    Ok(result)
+}
+
+/// COUNT(*) of all rows matching the filter (Set plan: cost proportional to matches).
+pub fn count_books(conn: &Connection, filter: &Filter, fts_valid: bool) -> Result<i64> {
+    let sql = filter_sql(filter, fts_valid, Plan::Set);
+    let text = format!("SELECT count(*) FROM books b{}", sql.where_clause());
+    Ok(conn.query_row(&text, params_from_iter(sql.params.iter()), |r| r.get(0))?)
+}
+
+fn run_page(conn: &Connection, page: &Page, fts_valid: bool, plan: Plan) -> rusqlite::Result<BookPage> {
+    let mut sql = filter_sql(&page.filter, fts_valid, plan);
+    if let Some(c) = &page.after {
+        let mut p = Vec::new();
+        let cond = keyset_cond(page.sort.columns(), &c.values, c.id, page.desc, &mut p);
+        sql.cond(cond, p);
+    }
+    let sort_cols: String = page.sort.columns().iter().map(|c| format!(", b.{c}")).collect();
+    let text = format!(
+        "SELECT {BOOK_COLUMNS}{sort_cols} FROM books b{} ORDER BY {} LIMIT {}",
+        sql.where_clause(),
+        order_by(page.sort, page.desc),
+        page.limit + 1
+    );
+    let mut stmt = conn.prepare_cached(&text)?;
+    let mut rows = stmt.query(params_from_iter(sql.params.iter()))?;
+    let mut books = Vec::with_capacity(page.limit);
+    let mut last_keys: Vec<Value> = Vec::new();
+    let mut has_more = false;
+    while let Some(row) = rows.next()? {
+        if books.len() == page.limit {
+            has_more = true;
+            break;
+        }
+        books.push(book_row(row)?);
+        last_keys = (0..page.sort.columns().len())
+            .map(|i| row.get_ref(BOOK_COLUMN_COUNT + i).map(to_owned_value))
+            .collect::<rusqlite::Result<_>>()?;
+    }
+    let next = if has_more {
+        books.last().map(|b| Cursor { values: last_keys, id: b.id }.encode())
+    } else {
+        None
+    };
+    Ok(BookPage { books, next, total: None })
+}
+
+/// Test hook: run one specific plan.
+#[doc(hidden)]
+pub fn query_books_with_plan(conn: &Connection, page: &Page, fts_valid: bool, plan: Plan) -> Result<BookPage> {
+    Ok(run_page(conn, page, fts_valid, plan)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_roundtrip() {
+        let c = Cursor { values: vec![Value::Text("лем".into()), Value::Null], id: 42 };
+        let s = c.encode();
+        assert_eq!(Cursor::decode(&s, Sort::Author).unwrap(), c);
+        assert!(Cursor::decode(&s, Sort::Genre).is_err());
+        assert!(Cursor::decode("!!!", Sort::Author).is_err());
+    }
+}

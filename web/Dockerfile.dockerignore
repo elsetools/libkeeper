@@ -1,0 +1,7 @@
+# Used by BuildKit for `docker build -f web/Dockerfile .` (context = repo root).
+*
+!docs/genres.json
+!web/Cargo.toml
+!web/Cargo.lock
+!web/src
+!web/static

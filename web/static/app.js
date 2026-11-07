@@ -1,0 +1,29 @@
+// fb2lib-web: selection counter and "select all". No inline scripts (CSP: script-src 'self').
+(function () {
+  "use strict";
+  function boxes() { return document.querySelectorAll('#rows input[name="ids"]'); }
+  function update() {
+    var label = document.getElementById("selcount");
+    var btn = document.getElementById("dlsel");
+    if (!label) return;
+    var n = 0;
+    boxes().forEach(function (b) { if (b.checked) n++; });
+    var max = parseInt(label.getAttribute("data-max") || "100", 10);
+    label.textContent = n > max ? label.getAttribute("data-too-many")
+                                : label.getAttribute("data-template").replace("%1", String(n));
+    label.classList.toggle("error", n > max);
+    if (btn) btn.disabled = n === 0 || n > max;
+  }
+  document.addEventListener("change", function (e) {
+    var t = e.target;
+    if (t && t.id === "selall") {
+      boxes().forEach(function (b) { b.checked = t.checked; });
+      update();
+    } else if (t && t.name === "ids") {
+      update();
+    }
+  });
+  // Selection lives inside #results; filter changes must not submit it.
+  document.addEventListener("htmx:afterSwap", update);
+  document.addEventListener("DOMContentLoaded", update);
+})();

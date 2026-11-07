@@ -1,0 +1,590 @@
+//! Server-rendered HTML UI (maud) with htmx for live filtering and infinite scroll.
+
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use maud::{html, Markup, DOCTYPE};
+use serde::Deserialize;
+
+use crate::api::{self, BookDetail, MAX_SELECTED};
+use crate::auth;
+use crate::error::{AppError, AppResult};
+use crate::facets::Facets;
+use crate::genres;
+use crate::i18n::Lang;
+use crate::query::{BookPage, BookParams, BookRow};
+use crate::update::{Phase, UpdateStatus};
+use crate::AppState;
+
+const HTMX_FILE: &str = "htmx-2.0.4.min.js";
+
+struct PageCtx {
+    lang: Lang,
+    title: String,
+    auth: bool,
+    update: bool,
+}
+
+async fn page_ctx(state: &AppState, headers: &HeaderMap) -> AppResult<PageCtx> {
+    let s = state.pool.run(crate::db::library_settings).await?;
+    Ok(PageCtx {
+        lang: Lang::from_headers(headers),
+        title: s.collection_name.unwrap_or_else(|| "fb2lib".into()),
+        auth: state.auth.enabled(),
+        update: state.update_enabled(),
+    })
+}
+
+fn is_htmx(headers: &HeaderMap) -> bool {
+    headers.contains_key("hx-request")
+}
+
+fn layout(ctx: &PageCtx, page_title: &str, current: &str, body: Markup) -> Markup {
+    let l = ctx.lang;
+    html! {
+        (DOCTYPE)
+        html lang=(l.code()) {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                meta name="htmx-config" content=r#"{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false}"#;
+                title { (page_title) }
+                link rel="stylesheet" href="/static/app.css";
+                link rel="search" type="application/opensearchdescription+xml" href="/opds/opensearch.xml" title=(ctx.title);
+                script src={ "/static/" (HTMX_FILE) } defer {}
+                script src="/static/app.js" defer {}
+            }
+            body {
+                header.top {
+                    a.brand href="/" { (ctx.title) }
+                    nav {
+                        a href="/opds" { "OPDS" }
+                        @if ctx.update {
+                            a href="/update" title=(l.t("button.update_db_tooltip")) { (l.t("button.update_db")) }
+                        }
+                        span.langs {
+                            @for other in Lang::ALL {
+                                @if other == l {
+                                    strong { (other.code()) }
+                                } @else {
+                                    a href={ "/lang/" (other.code()) "?next=" (enc(current)) } title=(other.label()) { (other.code()) }
+                                }
+                            }
+                        }
+                        @if ctx.auth {
+                            form.inline method="post" action="/logout" {
+                                button.link type="submit" { (l.t("web.logout")) }
+                            }
+                        }
+                    }
+                }
+                main { (body) }
+            }
+        }
+    }
+}
+
+fn enc(s: &str) -> String {
+    percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string()
+}
+
+/// Query string for `params` without `after`/`limit` and empty values.
+fn qs(params: &BookParams) -> String {
+    let clean = |o: &Option<String>| o.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let p = BookParams {
+        q: clean(&params.q),
+        title: clean(&params.title),
+        author: clean(&params.author),
+        series: clean(&params.series),
+        genre: clean(&params.genre),
+        genre_code: clean(&params.genre_code),
+        language: clean(&params.language),
+        lang: clean(&params.lang),
+        author_id: clean(&params.author_id),
+        series_exact: clean(&params.series_exact),
+        year_from: clean(&params.year_from),
+        year_to: clean(&params.year_to),
+        added_from: clean(&params.added_from),
+        added_to: clean(&params.added_to),
+        hide_dups: clean(&params.hide_dups),
+        sort: clean(&params.sort),
+        order: clean(&params.order),
+        after: None,
+        limit: None,
+    };
+    serde_urlencoded::to_string(&p).unwrap_or_default()
+}
+
+fn with_after(base: &str, path: &str, after: &str) -> String {
+    if base.is_empty() {
+        format!("{path}?after={}", enc(after))
+    } else {
+        format!("{path}?{base}&after={}", enc(after))
+    }
+}
+
+fn val(o: &Option<String>) -> &str {
+    o.as_deref().unwrap_or("")
+}
+
+fn filter_form(l: Lang, p: &BookParams, facets: &Facets) -> Markup {
+    let sort = p.sort.as_deref().unwrap_or("author");
+    let order = p.order.as_deref().unwrap_or("asc");
+    let more_open = [&p.title, &p.author, &p.series, &p.genre_code, &p.lang, &p.year_from, &p.year_to, &p.added_from, &p.added_to]
+        .iter()
+        .any(|o| !val(o).is_empty());
+    let genre_items: Vec<(String, i64)> = facets.genres.iter().map(|g| (g.value.clone(), g.count)).collect();
+    let sorts = [
+        ("author", "table.author"),
+        ("title", "table.title"),
+        ("genre", "table.genre"),
+        ("year", "table.year_publication"),
+        ("added", "table.year_added"),
+        ("language", "table.language"),
+        ("location", "table.location"),
+    ];
+    html! {
+        form #filters action="/" method="get" role="search"
+            hx-get="/" hx-target="#results" hx-swap="outerHTML" hx-push-url="true" hx-sync="this:replace"
+            hx-trigger="input delay:400ms, change, submit" {
+            div.searchrow {
+                input type="search" name="q" value=(val(&p.q)) placeholder=(l.t("web.search_placeholder"))
+                    aria-label=(l.t("web.search")) autofocus;
+                button type="submit" { (l.t("web.search")) }
+            }
+            details.more open[more_open] {
+                summary { (l.t("web.filters")) }
+                div.grid {
+                    label { (l.t("filter.title")) input type="text" name="title" value=(val(&p.title)); }
+                    label { (l.t("filter.author")) input type="text" name="author" value=(val(&p.author)); }
+                    label { (l.t("filter.series")) input type="text" name="series" value=(val(&p.series)); }
+                    label { (l.t("table.genre"))
+                        select name="genre_code" {
+                            option value="" { (l.t("filter.genre_all")) }
+                            @for (cat, items) in genres::grouped(&genre_items, l, l.t("web.genre_other")) {
+                                optgroup label=(cat) {
+                                    @for (code, count) in items {
+                                        option value=(code) selected[val(&p.genre_code) == code.as_str()] {
+                                            (genres::display(code, l)) " (" (count) ")"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    label { (l.t("table.language"))
+                        select name="lang" {
+                            option value="" { (l.t("web.all_languages")) }
+                            @for g in &facets.languages {
+                                option value=(g.value) selected[val(&p.lang) == g.value] { (g.value) " (" (g.count) ")" }
+                            }
+                        }
+                    }
+                    label { (l.t("filter.year_pub_from")) input type="number" name="year_from" value=(val(&p.year_from)) inputmode="numeric"; }
+                    label { (l.t("filter.year_pub_to")) input type="number" name="year_to" value=(val(&p.year_to)) inputmode="numeric"; }
+                    label { (l.t("filter.year_added_from")) input type="number" name="added_from" value=(val(&p.added_from)) inputmode="numeric"; }
+                    label { (l.t("filter.year_added_to")) input type="number" name="added_to" value=(val(&p.added_to)) inputmode="numeric"; }
+                }
+            }
+            div.optrow {
+                label.check title=(l.t("filter.hide_duplicates_tooltip")) { input type="checkbox" name="hide_dups" value="1" checked[!val(&p.hide_dups).is_empty()]; " " (l.t("filter.hide_duplicates")) }
+                label { (l.t("web.sort")) " "
+                    select name="sort" {
+                        @for (k, label) in sorts {
+                            option value=(k) selected[sort == k] { (l.t(label)) }
+                        }
+                    }
+                }
+                select name="order" aria-label=(l.t("web.sort")) {
+                    option value="asc" selected[order == "asc"] { (l.t("web.order_asc")) }
+                    option value="desc" selected[order == "desc"] { (l.t("web.order_desc")) }
+                }
+                @for hidden in [("author_id", &p.author_id), ("series_exact", &p.series_exact), ("genre", &p.genre), ("language", &p.language)] {
+                    @if !val(hidden.1).is_empty() {
+                        input type="hidden" name=(hidden.0) value=(val(hidden.1));
+                    }
+                }
+                a.reset href="/" { (l.t("web.reset")) }
+            }
+        }
+    }
+}
+
+fn rows_markup(l: Lang, books: &[BookRow], next: Option<&str>, base_qs: &str) -> Markup {
+    html! {
+        @for b in books {
+            tr {
+                td.sel { input type="checkbox" name="ids" value=(b.id) aria-label=(l.t("table.select")); }
+                td.title {
+                    a href={ "/book/" (b.id) } { (b.title) }
+                    @if let Some(s) = b.series.as_deref().filter(|s| !s.is_empty()) {
+                        br; small.series { (s) @if let Some(n) = b.series_number { " #" (n) } }
+                    }
+                }
+                td.author { (b.author.as_deref().unwrap_or("")) }
+                td.genre.hide-sm title=(b.genre.as_deref().unwrap_or("")) { (genres::display_list(b.genre.as_deref().unwrap_or(""), l)) }
+                td.year.num { @if let Some(y) = b.year { (y) } }
+                td.added.num.hide-sm { @if let Some(y) = b.year_added { (y) } }
+                td.lang { (b.language.as_deref().unwrap_or("")) }
+                td.dl { a href={ "/api/books/" (b.id) "/download" } title=(l.t("web.download")) download { "fb2" } }
+            }
+        }
+        @if let Some(next) = next {
+            tr.more {
+                td colspan="8" {
+                    a href=(with_after(base_qs, "/", next))
+                      hx-get=(with_after(base_qs, "/rows", next))
+                      hx-trigger="revealed" hx-target="closest tr" hx-swap="outerHTML" {
+                        (l.t("web.more"))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn sort_link(l: Lang, p: &BookParams, key: &str, label: &str) -> Markup {
+    let cur = p.sort.as_deref().unwrap_or("author");
+    let desc = p.order.as_deref() == Some("desc");
+    let mut np = p.clone();
+    np.sort = Some(key.into());
+    np.order = Some(if cur == key && !desc { "desc" } else { "asc" }.into());
+    let arrow = if cur == key { if desc { " ▼" } else { " ▲" } } else { "" };
+    html! { a href={ "/?" (qs(&np)) } { (l.t(label)) (arrow) } }
+}
+
+fn results_markup(l: Lang, p: &BookParams, page: &BookPage) -> Markup {
+    let base = qs(p);
+    html! {
+        div #results {
+            @match page.total {
+                Some(t) => p.count { (l.tf("status.books_in_view", &[&t.to_string()])) },
+                None => p.count hx-get={ "/count?" (base) } hx-trigger="load" hx-swap="outerHTML" { "…" },
+            }
+            @if page.books.is_empty() {
+                p.empty { (l.t("web.no_results")) }
+            } @else {
+                form #sel method="post" action="/api/download" {
+                    div.selbar {
+                        span #selcount data-template=(l.t("status.selected")) data-max=(MAX_SELECTED)
+                            data-too-many=(l.tf("web.too_many_selected", &[&MAX_SELECTED.to_string()])) {
+                            (l.tf("status.selected", &["0"]))
+                        }
+                        button type="submit" #dlsel { (l.t("web.download_selected")) }
+                    }
+                    div.tablewrap {
+                        table.books {
+                            thead { tr {
+                                th.sel { input type="checkbox" #selall aria-label=(l.t("table.select")); }
+                                th { (sort_link(l, p, "title", "table.title")) }
+                                th { (sort_link(l, p, "author", "table.author")) }
+                                th.hide-sm { (sort_link(l, p, "genre", "table.genre")) }
+                                th { (sort_link(l, p, "year", "table.year_publication")) }
+                                th.hide-sm { (sort_link(l, p, "added", "table.year_added")) }
+                                th { (sort_link(l, p, "language", "table.language")) }
+                                th {}
+                            } }
+                            tbody #rows { (rows_markup(l, &page.books, page.next.as_deref(), &base)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn html_response(m: Markup) -> Response {
+    let mut r = Html(m.into_string()).into_response();
+    r.headers_mut().insert(header::VARY, HeaderValue::from_static("HX-Request, Cookie, Accept-Language"));
+    r
+}
+
+pub async fn index(State(state): State<AppState>, headers: HeaderMap, Query(params): Query<BookParams>) -> AppResult<Response> {
+    let ctx = page_ctx(&state, &headers).await?;
+    // The count is loaded lazily (/count) so the first rows appear without waiting for it.
+    let page = api::fetch_page(&state, &params, false).await?;
+    if is_htmx(&headers) && headers.get("hx-target").and_then(|v| v.to_str().ok()) == Some("results") {
+        return Ok(html_response(results_markup(ctx.lang, &params, &page)));
+    }
+    let cache = state.facets.clone();
+    let facets = state.pool.run(move |c| cache.get_or_load(c)).await?;
+    let current = format!("/?{}", qs(&params));
+    let body = html! {
+        (filter_form(ctx.lang, &params, &facets))
+        (results_markup(ctx.lang, &params, &page))
+    };
+    Ok(html_response(layout(&ctx, &ctx.title, &current, body)))
+}
+
+pub async fn rows(State(state): State<AppState>, headers: HeaderMap, Query(params): Query<BookParams>) -> AppResult<Response> {
+    let lang = Lang::from_headers(&headers);
+    let page = api::fetch_page(&state, &params, false).await?;
+    Ok(html_response(rows_markup(lang, &page.books, page.next.as_deref(), &qs(&params))))
+}
+
+pub async fn count(State(state): State<AppState>, headers: HeaderMap, Query(params): Query<BookParams>) -> AppResult<Response> {
+    let lang = Lang::from_headers(&headers);
+    let page = params.to_page().map_err(AppError::bad_request)?;
+    let n = state
+        .pool
+        .run(move |c| {
+            let fts = crate::db::fts_valid(c)?;
+            crate::query::count_books(c, &page.filter, fts)
+        })
+        .await?;
+    Ok(html_response(html! { p.count { (lang.tf("status.books_in_view", &[&n.to_string()])) } }))
+}
+
+fn human_size(n: i64) -> String {
+    if n >= 1024 * 1024 {
+        format!("{:.1} MiB", n as f64 / 1048576.0)
+    } else if n >= 1024 {
+        format!("{} KiB", n / 1024)
+    } else {
+        format!("{n} B")
+    }
+}
+
+fn detail_markup(l: Lang, d: &BookDetail) -> Markup {
+    let b = &d.row;
+    html! {
+        article.book {
+            p { a href="/" { "← " (l.t("web.back")) } }
+            h1 { (b.title) }
+            p.authors {
+                @for (i, a) in d.authors.iter().enumerate() {
+                    @if i > 0 { ", " }
+                    a href={ "/?author_id=" (a.id) } { (a.name) }
+                }
+                @if d.authors.is_empty() { (b.author.as_deref().unwrap_or("")) }
+            }
+            p.actions {
+                a.button href={ "/api/books/" (b.id) "/download" } download { (l.t("web.download")) }
+                " "
+                a.button href={ "/api/books/" (b.id) "/download?format=zip" } download { (l.t("web.download_zip")) }
+            }
+            dl {
+                @if let Some(s) = b.series.as_deref().filter(|s| !s.is_empty()) {
+                    dt { (l.t("web.series")) }
+                    dd { a href={ "/?sort=series&series_exact=" (enc(s)) } { (s) } @if let Some(n) = b.series_number { " #" (n) } }
+                }
+                @if !d.genres.is_empty() {
+                    dt { (l.t("table.genre")) }
+                    dd { @for (i, g) in d.genres.iter().enumerate() { @if i > 0 { ", " } a href={ "/?genre_code=" (enc(g)) } title=(g) { (genres::display(g, l)) } } }
+                }
+                @if let Some(y) = b.year { dt { (l.t("table.year_publication")) } dd { (y) } }
+                @if let Some(y) = b.year_added { dt { (l.t("table.year_added")) } dd { (y) @if let Some(ld) = &b.lib_date { " (" (ld) ")" } } }
+                @if let Some(x) = b.language.as_deref().filter(|s| !s.is_empty()) { dt { (l.t("table.language")) } dd { (x) } }
+                @if let Some(n) = b.size { dt { (l.t("web.size")) } dd { (human_size(n)) } }
+                @if let Some(k) = d.keywords.as_deref().filter(|s| !s.is_empty()) { dt { (l.t("web.keywords")) } dd { (k) } }
+                @if let Some(dup) = b.duplicate_of { dt { (l.t("web.duplicate_of")) } dd { a href={ "/book/" (dup) } { "#" (dup) } } }
+                dt { (l.t("table.location")) } dd.loc { (d.location) }
+            }
+            @if let Some(a) = d.annotation.as_deref().filter(|s| !s.is_empty()) {
+                h2 { (l.t("web.annotation")) }
+                p.annotation { (a) }
+            }
+        }
+    }
+}
+
+pub async fn book_page(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> AppResult<Response> {
+    let ctx = page_ctx(&state, &headers).await?;
+    let d = state.pool.run(move |c| api::load_detail(c, id)).await?;
+    match d {
+        Some((d, _)) => {
+            let title = format!("{} — {}", d.row.title, ctx.title);
+            let current = format!("/book/{id}");
+            Ok(html_response(layout(&ctx, &title, &current, detail_markup(ctx.lang, &d))))
+        }
+        None => {
+            let body = html! { h1 { (ctx.lang.t("web.not_found")) } p { a href="/" { (ctx.lang.t("web.back")) } } };
+            let mut r = html_response(layout(&ctx, ctx.lang.t("web.not_found"), "/", body));
+            *r.status_mut() = StatusCode::NOT_FOUND;
+            Ok(r)
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct NextParam {
+    pub next: Option<String>,
+}
+
+fn login_markup(ctx: &PageCtx, next: &str, error: bool) -> Markup {
+    let l = ctx.lang;
+    let body = html! {
+        form.login method="post" action="/login" {
+            h1 { (l.t("web.login")) }
+            @if error { p.error { (l.t("web.wrong_password")) } }
+            input type="hidden" name="next" value=(next);
+            label { (l.t("web.password")) input type="password" name="password" autocomplete="current-password" autofocus required; }
+            button type="submit" { (l.t("web.login")) }
+        }
+    };
+    layout(ctx, l.t("web.login"), "/login", body)
+}
+
+pub async fn login_form(State(state): State<AppState>, headers: HeaderMap, Query(p): Query<NextParam>) -> AppResult<Response> {
+    let ctx = page_ctx(&state, &headers).await?;
+    Ok(html_response(login_markup(&ctx, &auth::safe_next(p.next.as_deref()), false)))
+}
+
+#[derive(Deserialize)]
+pub struct LoginForm {
+    pub password: String,
+    #[serde(default)]
+    pub next: Option<String>,
+}
+
+pub async fn login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    req_ext: axum::http::Extensions,
+    axum::Form(f): axum::Form<LoginForm>,
+) -> AppResult<Response> {
+    let ip = auth::client_ip(&req_ext);
+    if state.auth.rate_limited(ip) {
+        return Ok(auth::too_many());
+    }
+    let next = auth::safe_next(f.next.as_deref());
+    if !state.auth.enabled() {
+        return Ok(Redirect::to(&next).into_response());
+    }
+    if state.auth.check_password(&f.password) {
+        let token = state.auth.new_session();
+        let mut r = Redirect::to(&next).into_response();
+        r.headers_mut().insert(
+            header::SET_COOKIE,
+            HeaderValue::from_str(&auth::session_cookie(&token)).expect("cookie is ascii"),
+        );
+        Ok(r)
+    } else {
+        state.auth.record_failure(ip);
+        let ctx = page_ctx(&state, &headers).await?;
+        let mut r = html_response(login_markup(&ctx, &next, true));
+        *r.status_mut() = StatusCode::UNAUTHORIZED;
+        Ok(r)
+    }
+}
+
+pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(tok) = auth::cookie(&headers, auth::SESSION_COOKIE) {
+        state.auth.end_session(&tok);
+    }
+    let target = if state.auth.enabled() { "/login" } else { "/" };
+    let mut r = Redirect::to(target).into_response();
+    r.headers_mut().insert(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&auth::clear_session_cookie()).expect("cookie is ascii"),
+    );
+    r
+}
+
+pub async fn set_lang(Path(code): Path<String>, Query(p): Query<NextParam>) -> Response {
+    let next = auth::safe_next(p.next.as_deref());
+    let mut r = Redirect::to(&next).into_response();
+    if let Some(l) = Lang::from_code(&code) {
+        let c = format!("ui_lang={}; Path=/; Max-Age=31536000; SameSite=Lax", l.code());
+        r.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&c).expect("ascii"));
+    }
+    r
+}
+
+fn update_status_markup(l: Lang, st: &UpdateStatus, note: Option<&str>) -> Markup {
+    let running = st.phase == Phase::Running;
+    html! {
+        div #update-status hx-get=[running.then_some("/update/status")] hx-trigger=[running.then_some("every 1s")] hx-swap="outerHTML" {
+            @if let Some(n) = note { p.error { (n) } }
+            @match st.phase {
+                Phase::Idle => p { (l.t("web.update_idle")) },
+                Phase::Running => {
+                    p { (l.t("message.scan_running")) }
+                    @if st.total > 0 {
+                        progress max=(st.total) value=(st.processed) {}
+                        p { (l.tf("web.scan_progress", &[&st.processed.to_string(), &st.total.to_string()])) }
+                    } @else {
+                        progress {}
+                    }
+                }
+                Phase::Done => {
+                    @if let Some(d) = &st.done {
+                        p.ok { (l.tf("message.db_updated", &[&d.books.to_string(), &d.files.to_string(), &d.removed.to_string()])) }
+                    } @else {
+                        p.ok { (l.t("status.ready")) }
+                    }
+                }
+                Phase::Failed => {
+                    p.error { (l.tf("web.update_failed", &[&st.exit_code.map(|c| c.to_string()).unwrap_or_else(|| "?".into())])) }
+                    @if let Some(e) = &st.error { p.error { (e) } }
+                }
+            }
+            @if st.warning_count > 0 {
+                details {
+                    summary { (l.t("web.warnings")) " (" (st.warning_count) ")" }
+                    ul.warnings { @for w in &st.warnings { li { (w) } } }
+                }
+            }
+            @if !st.messages.is_empty() && st.phase != Phase::Running {
+                pre.messages { @for m in &st.messages { (m) "\n" } }
+            }
+        }
+    }
+}
+
+pub async fn update_page(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Response> {
+    let ctx = page_ctx(&state, &headers).await?;
+    let l = ctx.lang;
+    let st = state.update.status();
+    let body = html! {
+        h1 { (l.t("dialog.update_db")) }
+        @if !ctx.update {
+            p.error { (l.t("web.update_disabled")) }
+        } @else {
+            p { (l.t("button.update_db_tooltip")) }
+            form method="post" action="/update" hx-post="/update" hx-target="#update-status" hx-swap="outerHTML" {
+                label.check { input type="checkbox" name="retry_failed" value="1"; " " (l.t("update.retry_failed")) }
+                label.check { input type="checkbox" name="remove_missing" value="1"; " " (l.t("update.remove_missing")) }
+                button type="submit" { (l.t("web.update_start")) }
+            }
+            (update_status_markup(l, &st, None))
+        }
+    };
+    Ok(html_response(layout(&ctx, l.t("dialog.update_db"), "/update", body)))
+}
+
+pub async fn update_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> AppResult<Response> {
+    let l = Lang::from_headers(&headers);
+    let result = api::start_update(&state, api::update_options(&body));
+    if !is_htmx(&headers) {
+        return match result {
+            Ok(()) => Ok(Redirect::to("/update").into_response()),
+            Err(e) => Err(e),
+        };
+    }
+    let note = match &result {
+        Ok(()) => None,
+        Err(e) if e.status == StatusCode::CONFLICT => Some(l.t("web.update_running")),
+        Err(_) => Some(l.t("web.update_disabled")),
+    };
+    Ok(html_response(update_status_markup(l, &state.update.status(), note)))
+}
+
+pub async fn update_fragment(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    html_response(update_status_markup(Lang::from_headers(&headers), &state.update.status(), None))
+}
+
+pub async fn static_file(Path(file): Path<String>) -> Result<Response, AppError> {
+    let (body, mime, cache): (&'static [u8], &str, &str) = match file.as_str() {
+        HTMX_FILE => (include_bytes!("../static/htmx-2.0.4.min.js"), "text/javascript; charset=utf-8", "public, max-age=31536000, immutable"),
+        "app.js" => (include_bytes!("../static/app.js"), "text/javascript; charset=utf-8", "public, max-age=3600"),
+        "app.css" => (include_bytes!("../static/app.css"), "text/css; charset=utf-8", "public, max-age=3600"),
+        _ => return Err(AppError::not_found()),
+    };
+    let mut r = body.into_response();
+    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_str(mime).expect("ascii"));
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_str(cache).expect("ascii"));
+    Ok(r)
+}

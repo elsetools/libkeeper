@@ -1,0 +1,39 @@
+# systemd unit for fb2lib-web.
+# Install: copy the binary to /usr/local/bin, this file to /etc/systemd/system/,
+# create /etc/fb2lib-web.toml (see fb2lib-web.example.toml), then
+#   systemctl daemon-reload && systemctl enable --now fb2lib-web
+[Unit]
+Description=fb2lib web interface and OPDS catalog
+After=network-online.target local-fs.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fb2lib
+Group=fb2lib
+ExecStart=/usr/local/bin/fb2lib-web --config /etc/fb2lib-web.toml
+Restart=on-failure
+RestartSec=5
+Environment=RUST_LOG=info
+
+# Hardening. The server only reads the DB and the library.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+# SQLite WAL readers need write access to the -shm file next to the database.
+# Point this at the folder that holds the DB. If you enable the "Update DB" action
+# (fb2lib_bin), the desktop binary writes the DB too, so it needs the same access.
+ReadWritePaths=/var/lib/fb2lib
+
+[Install]
+WantedBy=multi-user.target
