@@ -12,38 +12,31 @@ DatabaseLoadWorker::DatabaseLoadWorker(const QString &databasePath, QObject *par
 
 void DatabaseLoadWorker::start()
 {
-    BookDatabase database;
     QString errorMessage;
-    if (!database.open(m_databasePath, &errorMessage)) {
-        emit loadFinished({}, errorMessage);
-        return;
-    }
+    {
+        BookDatabase database;
+        if (!database.open(m_databasePath, &errorMessage)) {
+            emit loadFinished(errorMessage);
+            return;
+        }
 
-    int totalRows = -1;
-    QElapsedTimer timer;
-    timer.start();
-    int lastEmitted = -1;
-    int lastLoaded = 0;
-    const QList<BookRecord> books = database.loadBooks(
-        &errorMessage,
-        [this, &timer, &totalRows, &lastEmitted, &lastLoaded](int loadedRows, int rows) {
-            lastLoaded = loadedRows;
-            totalRows = rows;
-            const bool isLastRow = (rows > 0 && loadedRows >= rows);
-            if (lastEmitted < 0 || isLastRow || timer.hasExpired(1000)) {
-                emit progressUpdated(loadedRows, rows);
-                lastEmitted = loadedRows;
-                timer.restart();
+        if (database.needsMigration()) {
+            QElapsedTimer timer;
+            timer.start();
+            bool first = true;
+            const bool ok = database.migrate(&errorMessage, [&](int processed, int total) {
+                // Progress at most once per second (plus the first and last update).
+                if (first || processed >= total || timer.hasExpired(1000)) {
+                    emit progressUpdated(processed, total);
+                    timer.restart();
+                    first = false;
+                }
+            });
+            if (!ok) {
+                emit loadFinished(errorMessage);
+                return;
             }
-        });
-
-    if (!errorMessage.isEmpty()) {
-        emit loadFinished({}, errorMessage);
-        return;
-    }
-
-    if (lastEmitted != totalRows) {
-        emit progressUpdated(lastLoaded, qMax(0, totalRows));
-    }
-    emit loadFinished(books, QString());
+        }
+    }  // connection closed before the GUI thread opens its own
+    emit loadFinished(QString());
 }

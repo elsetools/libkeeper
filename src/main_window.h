@@ -2,7 +2,6 @@
 
 #include "appsettings.h"
 #include "book_database.h"
-#include "books_filter_proxy_model.h"
 
 #include <QList>
 #include <QMainWindow>
@@ -11,11 +10,11 @@
 class QLineEdit;
 class QLabel;
 class QPushButton;
-class QStandardItemModel;
 class QProgressDialog;
 class QTableView;
-class QAbstractItemModel;
 class QShowEvent;
+class QTimer;
+class BookTableModel;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -25,34 +24,34 @@ public:
 
 private slots:
     void createDatabase();
+    void updateDatabase();
     void openDatabase();
     void exportSelectedBooks();
     void openSettings();
     void applyFilters();
-    void onDatabaseLoadFinished(const QList<BookRecord> &books, const QString &errorMessage);
+    void onDatabaseLoadFinished(const QString &errorMessage);
 
 private:
-    enum BookRoles {
-        ArchivePathRole = Qt::UserRole + 1,
-        EntryPathRole,
-        TitleRole,
-        AuthorRole,
-        GenreRole,
-        YearPublicationRole,
-        YearAddedRole,
-        SeriesRole,
+    struct ScanJob {
+        QString databasePath;
+        QString libraryPath;
+        QStringList files;
+        QStringList removedRelativePaths;
+        int threadCount = 1;
+        bool fullRebuild = false;
     };
 
     void buildUi();
     void retranslateUi();
     void loadSavedDatabase();
-    void populateBooksTable(const QList<BookRecord> &books);
-    void populateBooksTable();
+    void startDatabaseLoad(const QString &databasePath);
+    void applyDatabaseSettings(const QString &databasePath);
+    void runIncrementalUpdate(const QString &databasePath, const QString &libraryPath, int threadCount);
+    void runScan(const ScanJob &job);
     void updateStatus(const QString &message);
     void updateBooksInViewStatus();
-    void updateOpenDatabaseStatus(const QString &databasePath);
     void toggleSelectedRowsForExport();
-    void toggleRowExportByProxyIndex(const QModelIndex &proxyIndex);
+    void toggleRowExportByProxyIndex(const QModelIndex &index);
     QString buildExportPath(const BookRecord &record);
     QString sanitizeFileName(const QString &value) const;
     void showEvent(QShowEvent *event) override;
@@ -61,8 +60,10 @@ private:
     BookDatabase m_database;
     QString m_lastLibraryDirectory;
     QString m_exportTemplate;
+    QString m_pendingDatabasePath;
 
     QPushButton *m_createDbButton = nullptr;
+    QPushButton *m_updateDbButton = nullptr;
     QPushButton *m_openDbButton = nullptr;
     QPushButton *m_exportButton = nullptr;
     QPushButton *m_settingsButton = nullptr;
@@ -75,9 +76,10 @@ private:
     QLineEdit *m_addedYearFromEdit = nullptr;
     QLineEdit *m_addedYearToEdit = nullptr;
     QLabel *m_statusLabel = nullptr;
+    QLabel *m_messageLabel = nullptr;
     QTableView *m_tableView = nullptr;
-    QStandardItemModel *m_model = nullptr;
-    BooksFilterProxyModel *m_proxyModel = nullptr;
+    BookTableModel *m_model = nullptr;
+    QTimer *m_filterTimer = nullptr;
     QProgressDialog *m_loadingProgressDialog = nullptr;
     bool m_startupLoadTriggered = false;
 };

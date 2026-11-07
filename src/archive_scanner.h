@@ -2,6 +2,7 @@
 
 #include "book_types.h"
 
+#include <QHash>
 #include <QList>
 #include <QString>
 #include <QStringList>
@@ -21,6 +22,12 @@ public:
                                                const std::function<bool(int, int, const QString &)> &progressCallback = {});
     static QStringList listScannableFiles(const QString &directoryPath,
                                          const QStringList &archivesToScan = {});
+    // Compares the folder with the files the database knows (keyed by relative path)
+    // and returns what has to be scanned for an incremental update.
+    static IncrementalScanPlan planIncrementalScan(const QString &directoryPath,
+                                                   const QHash<QString, KnownFileState> &knownFiles,
+                                                   QList<ScannedArchiveRecord> *metadataBackfill = nullptr);
+    static QString canonicalDirectory(const QString &directoryPath);
     static ScanResult scanFiles(const QString &directoryPath,
                                const QStringList &filesToScan,
                                const std::function<bool(int, int, const QString &)> &progressCallback = {});

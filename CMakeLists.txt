@@ -6,7 +6,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets Sql Test)
@@ -20,6 +20,7 @@ qt_add_executable(fb2lib
     src/archive_scanner.cpp
     src/book_database.cpp
     src/books_filter_proxy_model.cpp
+    src/book_table_model.cpp
     src/database_load_worker.cpp
     src/create_db_dialog.cpp
     src/main_window.cpp
@@ -52,3 +53,19 @@ target_link_libraries(fb2lib_tests PRIVATE
 target_include_directories(fb2lib_tests PRIVATE src)
 
 add_test(NAME fb2lib_tests COMMAND $<TARGET_FILE:fb2lib_tests>)
+
+qt_add_executable(fb2lib_library_tests
+    tests/tst_library_update.cpp
+    src/archive_scanner.cpp
+    src/book_database.cpp
+    src/book_table_model.cpp
+)
+
+target_link_libraries(fb2lib_library_tests PRIVATE
+    Qt6::Test
+    Qt6::Sql
+)
+
+target_include_directories(fb2lib_library_tests PRIVATE src)
+
+add_test(NAME fb2lib_library_tests COMMAND $<TARGET_FILE:fb2lib_library_tests>)

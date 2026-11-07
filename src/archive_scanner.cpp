@@ -85,6 +85,35 @@ QString leafEntryFromChain(const QString &entryPath)
     return entries.isEmpty() ? QString() : entries.constLast();
 }
 
+// unzip prints multi-line diagnostics; keep a single readable line.
+QString compactProcessError(const QString &stderrText)
+{
+    QStringList kept;
+    for (const QString &line : stderrText.split(QChar::LineFeed, Qt::SkipEmptyParts)) {
+        const QString trimmed = line.trimmed();
+        if (!trimmed.isEmpty() && !trimmed.startsWith(QLatin1Char('['))) {
+            kept << trimmed;
+        }
+    }
+    const QString joined = kept.join(QLatin1Char(' ')).simplified();
+    const int sentenceEnd = joined.indexOf(QStringLiteral(". "));
+    if (sentenceEnd > 0 && sentenceEnd < 300) {
+        return joined.left(sentenceEnd + 1);
+    }
+    return joined.left(300);
+}
+
+ScannedArchiveRecord fileRecord(const QString &absolutePath, const QString &relativePath)
+{
+    const QFileInfo info(absolutePath);
+    ScannedArchiveRecord record;
+    record.pathToArchive = relativePath;
+    record.absolutePath = absolutePath;
+    record.fileSize = info.size();
+    record.modifiedTime = info.lastModified().toSecsSinceEpoch();
+    return record;
+}
+
 QString canonicalScannablePath(const QString &path)
 {
     const QFileInfo info(path);
@@ -207,6 +236,8 @@ void collectArchiveBytes(const QByteArray &archiveData,
         if (fullyScanned) {
             *fullyScanned = false;
         }
+        errorMessage.replace(tempFile.fileName() + QStringLiteral(": "), QString());
+        errorMessage.replace(tempFile.fileName(), QStringLiteral("<nested archive>"));
         result->warnings << QStringLiteral("%1 (%2): %3")
                             .arg(rootArchiveRelativePath, currentEntries.join(QStringLiteral(" :: ")), errorMessage);
         return;
@@ -261,6 +292,9 @@ void collectArchiveEntries(const QString &archivePath,
     QString errorMessage;
     const QStringList entries = ArchiveScanner::listArchiveEntries(archivePath, &errorMessage);
     if (!errorMessage.isEmpty()) {
+        if (fullyScanned) {
+            *fullyScanned = false;
+        }
         result->warnings << errorMessage;
         return;
     }
@@ -348,6 +382,7 @@ ScanResult ArchiveScanner::scanFiles(const QString &directoryPath,
     ScanResult result;
     const bool canUseUnzip = unzipAvailable();
     int currentYear = QDateTime::currentDateTime().date().year();
+    const QDir rootDirectory(canonicalDirectory(directoryPath));
 
     const int totalFiles = filesToScan.size();
     int processedFiles = 0;
@@ -357,10 +392,14 @@ ScanResult ArchiveScanner::scanFiles(const QString &directoryPath,
             return result;
         }
 
+        ScannedArchiveRecord fileState = fileRecord(filePath, rootDirectory.relativeFilePath(filePath));
+
         if (isFb2File(filePath)) {
             QFile file(filePath);
             if (!file.open(QIODevice::ReadOnly)) {
-                result.warnings << file.errorString();
+                result.warnings << QStringLiteral("%1: %2").arg(filePath, file.errorString());
+                fileState.fullyScanned = false;
+                result.scannedArchives << fileState;
                 continue;
             }
 
@@ -370,7 +409,10 @@ ScanResult ArchiveScanner::scanFiles(const QString &directoryPath,
                 record.archivePath = filePath;
                 record.entryPath.clear();
                 result.books << record;
+                fileState.booksCount = 1;
             }
+            fileState.fullyScanned = true;
+            result.scannedArchives << fileState;
             continue;
         }
 
@@ -383,21 +425,71 @@ ScanResult ArchiveScanner::scanFiles(const QString &directoryPath,
             continue;
         }
 
-        const QString relativeArchive = QDir(directoryPath).relativeFilePath(filePath);
         int booksCount = 0;
         bool fullyScanned = true;
-        ScannedArchiveRecord archiveRecord;
-        archiveRecord.pathToArchive = relativeArchive;
-        collectArchiveEntries(filePath, relativeArchive, filePath, &fullyScanned, &result, &booksCount, &currentYear);
-        archiveRecord.booksCount = booksCount;
-        archiveRecord.fullyScanned = fullyScanned;
-        if (booksCount > 0 || QFileInfo(filePath).isFile()) {
-            result.scannedArchives << archiveRecord;
-        }
-        continue;
+        collectArchiveEntries(filePath, fileState.pathToArchive, filePath, &fullyScanned, &result, &booksCount, &currentYear);
+        fileState.booksCount = booksCount;
+        fileState.fullyScanned = fullyScanned;
+        result.scannedArchives << fileState;
     }
 
     return result;
+}
+
+QString ArchiveScanner::canonicalDirectory(const QString &directoryPath)
+{
+    const QFileInfo info(directoryPath);
+    const QString canonical = info.canonicalFilePath();
+    return canonical.isEmpty() ? QDir::cleanPath(info.absoluteFilePath()) : canonical;
+}
+
+IncrementalScanPlan ArchiveScanner::planIncrementalScan(const QString &directoryPath,
+                                                        const QHash<QString, KnownFileState> &knownFiles,
+                                                        QList<ScannedArchiveRecord> *metadataBackfill)
+{
+    IncrementalScanPlan plan;
+    const QDir rootDirectory(canonicalDirectory(directoryPath));
+    QSet<QString> seenRelative;
+
+    for (const QString &absolutePath : listScannableFiles(rootDirectory.path())) {
+        const QString relativePath = rootDirectory.relativeFilePath(absolutePath);
+        seenRelative.insert(relativePath);
+
+        const auto known = knownFiles.constFind(relativePath);
+        if (known == knownFiles.constEnd()) {
+            plan.newFiles << absolutePath;
+            continue;
+        }
+
+        const QFileInfo info(absolutePath);
+        const qint64 size = info.size();
+        const qint64 mtime = info.lastModified().toSecsSinceEpoch();
+        const bool hasMetadata = known->fileSize >= 0 && known->modifiedTime >= 0;
+        if (hasMetadata && (known->fileSize != size || known->modifiedTime != mtime)) {
+            plan.changedFiles << absolutePath;
+            continue;
+        }
+
+        if (!hasMetadata && metadataBackfill) {
+            ScannedArchiveRecord record = fileRecord(absolutePath, relativePath);
+            record.fullyScanned = known->fullyScanned;
+            metadataBackfill->append(record);
+        }
+
+        if (!known->fullyScanned) {
+            plan.retryFiles << absolutePath;
+            continue;
+        }
+        ++plan.unchangedCount;
+    }
+
+    for (auto it = knownFiles.constBegin(); it != knownFiles.constEnd(); ++it) {
+        if (!seenRelative.contains(it.key())) {
+            plan.missingFiles << it.key();
+        }
+    }
+    plan.missingFiles.sort();
+    return plan;
 }
 
 ScanResult ArchiveScanner::scanDirectoryWithProgress(const QString &directoryPath,
@@ -413,6 +505,7 @@ bool ArchiveScanner::exportBook(const BookRecord &record, const QString &destina
     const QString finalPath = uniqueSubPath(destinationPath);
 
     if (record.entryPath.isEmpty()) {
+        QDir().mkpath(QFileInfo(finalPath).absolutePath());
         QFile source(record.archivePath);
         if (!source.copy(finalPath)) {
             if (errorMessage) {
@@ -492,7 +585,7 @@ QStringList ArchiveScanner::listArchiveEntries(const QString &archivePath, QStri
     if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
         if (errorMessage) {
             *errorMessage = QStringLiteral("%1: %2")
-                .arg(archivePath, QString::fromLocal8Bit(process.readAllStandardError()).trimmed());
+                .arg(archivePath, compactProcessError(QString::fromLocal8Bit(process.readAllStandardError())));
         }
         return {};
     }
@@ -521,7 +614,7 @@ QByteArray ArchiveScanner::readBookBytes(const QString &archivePath, const QStri
     if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
         if (errorMessage) {
             *errorMessage = QStringLiteral("%1 (%2): %3")
-                .arg(archivePath, entryPath, QString::fromLocal8Bit(process.readAllStandardError()).trimmed());
+                .arg(archivePath, entryPath, compactProcessError(QString::fromLocal8Bit(process.readAllStandardError())));
         }
         return {};
     }
