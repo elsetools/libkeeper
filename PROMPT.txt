@@ -1,0 +1,186 @@
+
+
+Task: build a Qt/C++ desktop app named `fb2lib` for managing local FB2 book collections.
+
+Goal
+- Build a desktop application that scans FB2 books in folders/archives, stores metadata in SQLite,
+  displays books in a filterable table with checkboxes, and exports selected books via configurable templates.
+- Support three UI languages: English, Russian, Belarusian.
+- Support two UI themes: light and dark (plus system).
+
+Required Technology
+- Qt 6 Widgets + SQL (`QSqlDatabase`/`QSQLITE`).
+- CMake build system.
+- `unzip` command line utility for archive operations.
+
+Required Source Files
+1. `src/main.cpp`
+2. `src/main_window.h`, `src/main_window.cpp`
+3. `src/appsettings.h`, `src/appsettings.cpp`
+4. `src/book_database.h`, `src/book_database.cpp`
+5. `src/archive_scanner.h`, `src/archive_scanner.cpp`
+6. `src/books_filter_proxy_model.h`, `src/books_filter_proxy_model.cpp`
+7. `src/settings_dialog.h`, `src/settings_dialog.cpp`
+8. `src/create_db_dialog.h`, `src/create_db_dialog.cpp`
+9. `src/scan_worker.h`, `src/scan_worker.cpp`
+10. `src/text_catalog.h`, `src/text_catalog.cpp`
+11. `src/book_types.h`
+12. `src/scan_distribution.h`, `src/scan_distribution.cpp`
+13. `tests/tst_scan_distribution.cpp`
+
+Functional Requirements
+
+1. Main Window
+- Buttons:
+  - `Create DB`
+  - `Open DB`
+  - `Export Books`
+  - `Settings`
+- Filters:
+  - Title contains
+  - Author contains
+  - Genre contains
+  - Language contains
+  - Year of publication range (from/to)
+  - Year added range (from/to)
+- Table columns:
+  - Select (checkbox)
+  - Title
+  - Author
+  - Genre
+  - Year of publication
+  - Year added to library
+  - Language
+  - Location/path
+- Table UX:
+  - Columns must be user-resizable.
+  - Author column default width should be about 40 characters.
+  - Sorting in table must be enabled for all columns.
+  - Clicking any cell of a row selects that row.
+  - Double-click on any non-checkbox cell of a row toggles that row selection for export.
+  - Pressing `Space` on selected row(s) must toggle checkbox state for those rows (for export selection).
+- `Create DB`:
+  - show a window with settings of new database
+      - database file name
+      - folder where database file will be saved
+      - path to archive books
+      - threads count in `QSpinBox` from 1 to CPU count
+  - scan directory recursively and write DB in multiple threads
+  - before threading:
+    - resolve each discovered path to canonical absolute path where possible
+    - deduplicate before assignment to workers
+    - use deterministic one-to-one assignment via `ScanDistribution::splitFilesByThread`
+    - pre-counts files to scan
+    - updates progress as `processed / total`
+    - shows current file name for each thread
+    - after scan finished - creating indexes with showing progress in bar
+  - supports full rebuild and rescan of only not fully scanned archives
+  - add button stop - that sends signal to stop after current zip file will be finished and saves results
+  - cancel button stops without saving results
+- `Open DB`:
+  - opens menu
+      choose folder with zip archives
+      choose `*.sqlite` and 
+      after OK button reloads table  and then saves to settings.ini
+  - on app startup, if a database path exists in settings, app opens it automatically
+    and shows a visible loading window with a progress bar and loading description while rows are being loaded.
+  - DB loading at startup must run in a background thread and update progress no more than once per second
+  - startup loading message must use formatted text with a DB filename placeholder and no missing `.arg()`.
+  - bottom status line must show a single line with open DB status and current number of books in view.
+- Bottom status line:
+  - always include "books in view: N".
+  - avoid duplicated DB open text fragments.
+- `Export Books`:
+  - exports checked rows to configured export folder
+  - applies template and avoids name collisions
+
+2. Settings
+Store in `QSettings` (file `sttings.ini`):
+- export folder
+- export filename template (`%author/%title_%year.fb2` etc, supporting `%author`, `%title`, `%year`, `%genre`, `%series`)
+- collection name
+- sqlite path
+- UI language (`en`, `ru`, `be`)
+- UI theme (`system`, `light`, `dark`)
+
+3. SQLite Schema
+- `books` table:
+  - `id`, `title`, `author`, `genre`, `language`, `series`,
+  - `year_of_publication`, `year_added_to_library`,
+  - `archive_path`, `entry_path`
+- `scanned_archives`:
+  - `path_to_archive` (relative)
+  - `fully_scanned` (0/1)
+  - `books_count`
+- `settings` key-value table (for per-database metadata)
+- Required index on author/title/genre/year columns.
+
+4. Archive scanning behavior
+- `scanDirectory(directoryPath, archivesToScan = {})`:
+  - recursive walk
+  - parse `.fb2` files directly
+  - inspect `.zip` entries and parse `.fb2` entries
+  - recurse into nested `.zip` entries
+- `path` mapping:
+  - plain file: `archive_path = <absolute file path>`, `entry_path = ""`
+  - archive member: `archive_path = <absolute archive path>`, `entry_path = <member path>`
+  - nested archive chain: `entry_path` stores segments separated by `0x1F`
+- on read/parsing errors:
+  - continue scanning
+  - collect warnings
+
+5. Export
+- `exportBook(record, destinationPath, errorMessage)`:
+  - rejects if export folder not configured
+  - supports plain `.fb2` source and nested member export via temporary unzip chain
+  - creates output directories and resolves file name collisions
+
+6. Filtering
+- `BooksFilterProxyModel` provides independent setters:
+  - title, author, genre
+  - language
+  - publication year from/to
+  - added year from/to
+- all filters are case-insensitive, live-updated on each edit.
+
+7. Localization / I18N
+- Support Russian / Belarusian / English text.
+- Keep helper API:
+  - `text(key, language)`
+  - `languageLabel`, `themeLabel`
+  - `languageFromCode`, `languageCode`
+  - `themeFromCode`, `themeCode`
+- UI reacts immediately after changing settings.
+
+8. Concurrency / Scan Assignment
+- Add `src/scan_distribution.*`:
+  - `normalizeAndUniqueFiles(QStringList files)` removes duplicates by canonical path.
+  - `splitFilesByThread(QStringList files, int threadCount)` returns per-thread file groups.
+  - `threadCount` must be clamped to at least 1.
+- Create DB flow must call these helpers before worker creation.
+- Do not process the same file in more than one worker thread.
+
+9. Build
+- CMake enables `AUTOMOC`, `AUTOUIC`, `AUTORCC`.
+- Link with `Qt6::Widgets`, `Qt6::Sql`.
+- Add `Qt6::Test` target and `fb2lib_tests` executable.
+- Build with:
+  - `cmake -S . -B build`
+  - `cmake --build build`
+  - `ctest --test-dir build`
+- Output binary: `build/fb2lib`
+
+10. Tests to implement in `tests/tst_scan_distribution.cpp`
+- `normalizeAndUniqueFiles_usesCanonicalPath`
+  - Input: same file path in different equivalent representations.
+  - Expected: deduplicated list size is 1 and points to canonical path.
+- `splitFilesByThread_distributesWithoutOverlap`
+  - Input: list with duplicates.
+  - Expected: each file assigned to exactly one thread, no overlaps, total assigned equals number of unique files.
+
+
+
+add
+Genres now some enum values - make more language apropriate and translate theme
+
+
