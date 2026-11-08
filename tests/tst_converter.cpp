@@ -1,0 +1,1055 @@
+// Tests for the native converters: FB2 → model → EPUB / AZW3 (KF8) / MOBI, EPUB → model.
+// When Calibre is installed (ebook-meta / ebook-convert in PATH) the outputs are also read back
+// with Calibre; otherwise those checks are skipped.
+
+#include "book_files.h"
+#include "ebook_converter.h"
+#include "ebook_model.h"
+#include "epub_reader.h"
+#include "epub_writer.h"
+#include "fb2_to_ebook.h"
+#include "kf8_writer.h"
+#include "mobi6_writer.h"
+#include "mobi_utils.h"
+#include "zip_reader.h"
+
+#include <QBuffer>
+#include <QElapsedTimer>
+#include <QImage>
+#include <QProcess>
+#include <QRandomGenerator>
+#include <QRegularExpression>
+#include <QStandardPaths>
+#include <QStringEncoder>
+#include <QTemporaryDir>
+#include <QXmlStreamReader>
+#include <QtTest>
+
+namespace {
+
+QByteArray imageBytes(const char *format, int width, int height, QColor color)
+{
+    QImage image(width, height, QImage::Format_RGB32);
+    image.fill(color);
+    for (int x = 0; x < width; ++x) {
+        image.setPixel(x, x * height / qMax(1, width) % height, qRgb(0, 0, 0));
+    }
+    QByteArray out;
+    QBuffer buffer(&out);
+    buffer.open(QIODevice::WriteOnly);
+    image.save(&buffer, format);
+    return out;
+}
+
+const QString kSentence1 = QStringLiteral("Мороз и солнце, день чудесный.");
+const QString kSentence2 = QStringLiteral("The quick brown fox jumps over the lazy dog.");
+const QString kNoteText = QStringLiteral("Это текст первого примечания.");
+const QString kPoemLine = QStringLiteral("Ещё ты дремлешь, друг прелестный");
+const QString kTableCell = QStringLiteral("Ячейка таблицы");
+
+QString richFb2Text(int extraParagraphs = 0)
+{
+    QString big;
+    for (int i = 0; i < extraParagraphs; ++i) {
+        big += QStringLiteral("<p>Paragraph %1 of a long chapter with enough words to make the document large, "
+                              "so that it has to be split into several files. Ещё немного русского текста.</p>\n")
+                   .arg(i);
+    }
+    const QString cover = QString::fromLatin1(imageBytes("PNG", 60, 90, QColor(200, 30, 30)).toBase64());
+    const QString jpeg = QString::fromLatin1(imageBytes("JPEG", 40, 30, QColor(30, 200, 30)).toBase64());
+    const QString bmp = QString::fromLatin1(imageBytes("BMP", 20, 20, QColor(30, 30, 200)).toBase64());
+    return QStringLiteral(
+               "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+               "<FictionBook xmlns=\"http://www.gribuser.ru/xml/fictionbook/2.0\" xmlns:l=\"http://www.w3.org/1999/xlink\">\n"
+               "<description><title-info><genre>sf</genre><genre>adventure</genre>\n"
+               "<author><first-name>Александр</first-name><middle-name>Сергеевич</middle-name><last-name>Пушкин</last-name></author>\n"
+               "<author><nickname>Co-Author</nickname></author>\n"
+               "<book-title>Зимнее утро &amp; другое</book-title>\n"
+               "<annotation><p>Аннотация книги.</p><p>Second line &lt;b&gt;.</p></annotation>\n"
+               "<date value=\"1829-01-01\">1829</date>\n"
+               "<coverpage><image l:href=\"#cover.png\"/></coverpage><lang>ru</lang>\n"
+               "<sequence name=\"Стихи\" number=\"3\"/></title-info>\n"
+               "<document-info><id>test-book-0001</id></document-info>\n"
+               "<publish-info><publisher>Издательство</publisher><isbn>978-5-00000-000-0</isbn></publish-info>\n"
+               "</description>\n"
+               "<body><title><p>А. С. Пушкин</p><p>Зимнее утро</p></title>\n"
+               "<epigraph><p>Эпиграф к книге</p><text-author>Автор эпиграфа</text-author></epigraph>\n"
+               "<section id=\"ch1\"><title><p>Глава первая</p></title>\n"
+               "<p>%1 <emphasis>курсив</emphasis>, <strong>жирный</strong>, <strikethrough>зачёркнутый</strikethrough>, "
+               "H<sub>2</sub>O, E=mc<sup>2</sup>, <code>code()</code>.<a l:href=\"#n1\" type=\"note\">[1]</a></p>\n"
+               "<p>%2 <a l:href=\"https://example.org/?a=1&amp;b=2\">external link</a> and an inline image "
+               "<image l:href=\"#pic.jpg\"/> here. Special chars: &lt;tag&gt; &amp; \"quotes\".</p>\n"
+               "<empty-line/>\n<subtitle>Подзаголовок</subtitle>\n"
+               "<image l:href=\"#pic.bmp\" title=\"BMP image\"/>\n"
+               "<section id=\"ch1_1\"><title><p>Часть 1.1</p></title>\n"
+               "<poem><title><p>Стихотворение</p></title><stanza><v>%3,</v><v>Пора, красавица, проснись</v></stanza>\n"
+               "<text-author>Пушкин</text-author><date>1829</date></poem>\n"
+               "<cite><p>Цитата из книги.</p><text-author>Кто-то</text-author></cite>\n"
+               "</section>\n"
+               "<section id=\"ch1_2\"><title><p>Часть 1.2</p></title>\n"
+               "<table><tr><th>Заголовок</th><th>Header</th></tr><tr><td>%4</td><td align=\"right\">42</td></tr></table>\n"
+               "<p>See <a l:href=\"#ch2\">chapter two</a> and <a l:href=\"#missing\">a broken link</a>.<a l:href=\"#n2\" type=\"note\">[2]</a></p>\n"
+               "</section>\n"
+               "</section>\n"
+               "<section id=\"ch2\"><title><p>Глава вторая</p></title>\n"
+               "<p>Back to <a l:href=\"#ch1\">chapter one</a>.</p>\n%5"
+               "</section>\n"
+               "</body>\n"
+               "<body name=\"notes\"><title><p>Примечания</p></title>\n"
+               "<section id=\"n1\"><title><p>1</p></title><p>%6</p></section>\n"
+               "<section id=\"n2\"><title><p>2</p></title><p>Второе примечание.</p></section>\n"
+               "</body>\n"
+               "<binary id=\"cover.png\" content-type=\"image/png\">%7</binary>\n"
+               "<binary id=\"pic.jpg\" content-type=\"image/jpeg\">%8</binary>\n"
+               "<binary id=\"pic.bmp\" content-type=\"image/bmp\">%9</binary>\n"
+               "<binary id=\"unused.jpg\" content-type=\"image/jpeg\">%8</binary>\n"
+               "</FictionBook>\n")
+        .arg(kSentence1, kSentence2, kPoemLine, kTableCell, big, kNoteText, cover, jpeg, bmp);
+}
+
+QByteArray richFb2(int extraParagraphs = 0)
+{
+    return richFb2Text(extraParagraphs).toUtf8();
+}
+
+QByteArray cp1251Fb2()
+{
+    QString text = QStringLiteral(
+        "<?xml version=\"1.0\" encoding=\"windows-1251\"?>\n"
+        "<FictionBook xmlns=\"http://www.gribuser.ru/xml/fictionbook/2.0\" xmlns:l=\"http://www.w3.org/1999/xlink\">"
+        "<description><title-info><author><first-name>Лев</first-name><last-name>Толстой</last-name></author>"
+        "<book-title>Война и мир</book-title><lang>ru</lang></title-info></description>"
+        "<body><section><title><p>Том первый</p></title><p>Ну, князь, Генуя и Лукка стали не больше как поместья.</p>"
+        "</section></body></FictionBook>");
+    QStringEncoder encoder("windows-1251");
+    return encoder.encode(text);
+}
+
+QByteArray malformedFb2()
+{
+    return QByteArray(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+        "<FictionBook><description><title-info><book-title>Broken &amp book</book-title></title-info></description>"
+        "<body><section><title><p>Chapter &nbsp; one</p></title>"
+        "<p>First paragraph with a stray & ampersand and &mdash; dash.</p>"
+        "<p>Undeclared <x:tag>prefix</x:tag> and <a xlink:href=\"#nowhere\">link</a>.</p>"
+        "<p>Nested <p>paragraph</p> inside.</p>"
+        "Loose text in a section."
+        "<section><p>Unclosed paragraph <emphasis>with emphasis"
+        "</section></body>\x01\x02");
+}
+
+struct Pdb {
+    QByteArray name;
+    QByteArray type;
+    QList<QByteArray> records;
+};
+
+quint32 u32(const QByteArray &data, qsizetype offset)
+{
+    if (offset + 4 > data.size()) {
+        return 0;
+    }
+    const auto *p = reinterpret_cast<const uchar *>(data.constData() + offset);
+    return (quint32(p[0]) << 24) | (quint32(p[1]) << 16) | (quint32(p[2]) << 8) | quint32(p[3]);
+}
+
+quint16 u16(const QByteArray &data, qsizetype offset)
+{
+    if (offset + 2 > data.size()) {
+        return 0;
+    }
+    const auto *p = reinterpret_cast<const uchar *>(data.constData() + offset);
+    return quint16((p[0] << 8) | p[1]);
+}
+
+Pdb readPdb(const QByteArray &data)
+{
+    Pdb pdb;
+    pdb.name = data.left(32);
+    pdb.type = data.mid(60, 8);
+    const int count = u16(data, 76);
+    QList<quint32> offsets;
+    for (int i = 0; i < count; ++i) {
+        offsets << u32(data, 78 + 8 * i);
+    }
+    for (int i = 0; i < count; ++i) {
+        const quint32 end = i + 1 < count ? offsets.at(i + 1) : quint32(data.size());
+        pdb.records << data.mid(offsets.at(i), end - offsets.at(i));
+    }
+    return pdb;
+}
+
+// Text of a MOBI/KF8 book: text records without trailing entries, decompressed.
+QByteArray mobiText(const Pdb &pdb)
+{
+    const QByteArray &r0 = pdb.records.value(0);
+    const int compression = u16(r0, 0);
+    const int lastText = u16(r0, 8);
+    const quint32 extraFlags = u32(r0, 240);
+    QByteArray text;
+    for (int i = 1; i <= lastText && i < pdb.records.size(); ++i) {
+        QByteArray record = pdb.records.at(i);
+        quint32 flags = extraFlags >> 1;
+        while (flags) {
+            if (flags & 1) {
+                int consumed = 0;
+                const quint64 size = Mobi::decint(record.right(4), false, &consumed);
+                record.chop(qsizetype(size));
+            }
+            flags >>= 1;
+        }
+        if (extraFlags & 1) {
+            const int size = (uchar(record.at(record.size() - 1)) & 3) + 1;
+            record.chop(size);
+        }
+        text += compression == 2 ? Mobi::palmdocDecompress(record) : record;
+    }
+    return text;
+}
+
+QString findTool(const char *name)
+{
+    return QStandardPaths::findExecutable(QString::fromLatin1(name));
+}
+
+bool runTool(const QString &program, const QStringList &arguments, QString *output, int timeoutMs = 180000)
+{
+    QProcess process;
+    process.setProcessChannelMode(QProcess::MergedChannels);
+    process.start(program, arguments);
+    if (!process.waitForStarted(10000) || !process.waitForFinished(timeoutMs)) {
+        process.kill();
+        return false;
+    }
+    if (output) {
+        *output = QString::fromUtf8(process.readAll());
+    }
+    return process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
+}
+
+bool writeBytes(const QString &path, const QByteArray &data)
+{
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+}
+
+QByteArray readBytes(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+// All ids of an XHTML document.
+QSet<QString> documentIds(const QByteArray &xhtml)
+{
+    QSet<QString> ids;
+    QXmlStreamReader reader(xhtml);
+    while (!reader.atEnd()) {
+        if (reader.readNext() == QXmlStreamReader::StartElement && reader.attributes().hasAttribute(QStringLiteral("id"))) {
+            ids.insert(reader.attributes().value(QStringLiteral("id")).toString());
+        }
+    }
+    return ids;
+}
+
+} // namespace
+
+class TestConverter : public QObject {
+    Q_OBJECT
+
+private slots:
+    void palmdoc_roundTrip();
+    void vwi_encoding();
+    void fb2Model_structure();
+    void fb2Model_cp1251();
+    void fb2Model_malformed();
+    void fb2Model_splitsLongChapters();
+    void epub_structure();
+    void epub_readBack();
+    void azw3_structure();
+    void azw3_bigParagraphs();
+    void azw3_fromEpub();
+    void azw3_fromForeignEpub();
+    void mobi_structure();
+    void exportBook_builtin();
+    void calibre_readsOutputs();
+    void realBooks();
+};
+
+void TestConverter::palmdoc_roundTrip()
+{
+    const QList<QByteArray> samples{
+        QByteArray("abc\x03\x04\x05\x06ms"), QByteArray("a b c \xfe" "d "), QByteArray("0123456789axyz2bxyz2cdfgfo9iuyerh"),
+        QByteArray("0123456789asd0123456789asd|yyzzxxffhhjjkk"),
+        QStringLiteral("Съешь же ещё этих мягких французских булок, да выпей чаю. ").repeated(60).toUtf8().left(4096),
+        QByteArray(4096, 'a'), QByteArray()};
+    for (const QByteArray &sample : samples) {
+        const QByteArray compressed = Mobi::palmdocCompress(sample);
+        QCOMPARE(Mobi::palmdocDecompress(compressed), sample);
+    }
+    const QByteArray text = samples.at(4);
+    QVERIFY(Mobi::palmdocCompress(text).size() < text.size() / 2);
+}
+
+void TestConverter::vwi_encoding()
+{
+    QCOMPARE(Mobi::encint(0x11111), QByteArray("\x04\x22\x91"));
+    QCOMPARE(Mobi::encint(0x11111, false), QByteArray("\x84\x22\x11"));
+    for (quint64 value : {0ull, 1ull, 127ull, 128ull, 300ull, 70000ull, 0xffffffffull}) {
+        for (bool forward : {true, false}) {
+            int consumed = 0;
+            const QByteArray raw = Mobi::encint(value, forward);
+            QCOMPARE(Mobi::decint(raw, forward, &consumed), value);
+            QCOMPARE(consumed, int(raw.size()));
+        }
+    }
+    QCOMPARE(Mobi::toBase(0, 32, 4), QStringLiteral("0000"));
+    QCOMPARE(Mobi::toBase(1000000, 32), QStringLiteral("UGI0"));
+    QCOMPARE(Mobi::encodeTrailingData(QByteArray()), QByteArray("\x81"));
+    // A record cut inside a two-byte character carries the missing byte as overlap.
+    QByteArray text(4095, 'a');
+    text += QStringLiteral("я").toUtf8() + QByteArray("tail");
+    const QList<Mobi::TextRecord> records = Mobi::splitTextRecords(text);
+    QCOMPARE(records.size(), 2);
+    QCOMPARE(records.at(0).data.size(), 4096);
+    QCOMPARE(records.at(0).overlap.size(), 1);
+}
+
+void TestConverter::fb2Model_structure()
+{
+    Ebook::Book book;
+    QString error;
+    QVERIFY2(Fb2ToEbook::convert(richFb2(), &book, &error), qPrintable(error));
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    const Ebook::Metadata &meta = book.metadata;
+    QCOMPARE(meta.title, QStringLiteral("Зимнее утро & другое"));
+    QCOMPARE(meta.authors, (QStringList{QStringLiteral("Александр Сергеевич Пушкин"), QStringLiteral("Co-Author")}));
+    QCOMPARE(meta.language, QStringLiteral("ru"));
+    QCOMPARE(meta.series, QStringLiteral("Стихи"));
+    QCOMPARE(meta.seriesIndex, QStringLiteral("3"));
+    QCOMPARE(meta.subjects, (QStringList{QStringLiteral("sf"), QStringLiteral("adventure")}));
+    QCOMPARE(meta.identifier, QStringLiteral("test-book-0001"));
+    QCOMPARE(meta.date, QStringLiteral("1829-01-01"));
+    QCOMPARE(meta.isbn, QStringLiteral("978-5-00000-000-0"));
+    QVERIFY(meta.annotation.contains(QStringLiteral("Аннотация книги.")));
+
+    // cover page, title page, chapter 1, chapter 2, notes
+    QVERIFY(book.documents.size() >= 5);
+    QVERIFY(book.documents.first().isCoverPage);
+    QVERIFY(!book.coverImageHref.isEmpty());
+    QVERIFY(book.image(book.coverImageHref));
+    QCOMPARE(book.image(book.coverImageHref)->mimeType, QStringLiteral("image/png"));
+    // images: cover (png), jpeg, bmp → jpeg; the unused binary is not included
+    QCOMPARE(book.images.size(), 3);
+    for (const Ebook::Image &image : book.images) {
+        QVERIFY(image.mimeType == QLatin1String("image/png") || image.mimeType == QLatin1String("image/jpeg"));
+        QVERIFY(!image.data.isEmpty());
+    }
+
+    // TOC: Глава первая (Часть 1.1, Часть 1.2), Глава вторая, Примечания
+    QCOMPARE(book.toc.size(), 3);
+    QCOMPARE(book.toc.at(0).title, QStringLiteral("Глава первая"));
+    QCOMPARE(book.toc.at(0).children.size(), 2);
+    QCOMPARE(book.toc.at(0).children.at(1).title, QStringLiteral("Часть 1.2"));
+    QCOMPARE(book.toc.at(1).title, QStringLiteral("Глава вторая"));
+    QCOMPARE(book.toc.at(2).title, QStringLiteral("Примечания"));
+    for (const Ebook::TocEntry &entry : book.toc) {
+        QVERIFY(book.documentIndex(entry.href.section(QLatin1Char('#'), 0, 0)) >= 0);
+    }
+
+    // The note reference points into the notes document and back.
+    QString all;
+    for (const Ebook::Document &document : book.documents) {
+        all += Ebook::serialized(document.html);
+    }
+    QVERIFY(all.contains(QStringLiteral("class=\"noteref\"")));
+    QVERIFY(all.contains(QRegularExpression(QStringLiteral("href=\"notes\\d+\\.xhtml#n1\""))));
+    QVERIFY(all.contains(QRegularExpression(QStringLiteral("href=\"text\\d+\\.xhtml#nref\\d+\""))));
+    QVERIFY(all.contains(QStringLiteral("href=\"https://example.org/?a=1&amp;b=2\"")));
+    QVERIFY(!all.contains(QStringLiteral("fb2-target")));
+    QVERIFY(all.contains(QStringLiteral("<table>")));
+    QVERIFY(all.contains(QStringLiteral("<em>курсив</em>")));
+    QVERIFY(all.contains(QStringLiteral("<del>")));
+    QVERIFY(all.contains(QStringLiteral("<sub>2</sub>")));
+    QVERIFY(all.contains(QStringLiteral("class=\"poem\"")));
+    QVERIFY(all.contains(QStringLiteral("class=\"epigraph\"")));
+    QVERIFY(all.contains(kSentence1));
+}
+
+void TestConverter::fb2Model_cp1251()
+{
+    Ebook::Book book;
+    QString error;
+    QVERIFY2(Fb2ToEbook::convert(cp1251Fb2(), &book, &error), qPrintable(error));
+    QCOMPARE(book.metadata.title, QStringLiteral("Война и мир"));
+    QCOMPARE(book.metadata.authors, QStringList{QStringLiteral("Лев Толстой")});
+    QString all;
+    for (const Ebook::Document &document : book.documents) {
+        all += Ebook::serialized(document.html);
+    }
+    QVERIFY(all.contains(QStringLiteral("Генуя и Лукка")));
+
+    // UTF-16 with BOM
+    QByteArray utf16("\xFF\xFE");
+    const QString text = QString::fromUtf8(richFb2()).replace(QStringLiteral("encoding=\"UTF-8\""), QStringLiteral("encoding=\"UTF-16\""));
+    utf16.append(reinterpret_cast<const char *>(text.utf16()), text.size() * 2);
+    QVERIFY(Fb2ToEbook::convert(utf16, &book, &error));
+    QCOMPARE(book.metadata.title, QStringLiteral("Зимнее утро & другое"));
+}
+
+void TestConverter::fb2Model_malformed()
+{
+    Ebook::Book book;
+    QString error;
+    QVERIFY(Fb2ToEbook::convert(malformedFb2(), &book, &error));
+    QVERIFY(!book.documents.isEmpty());
+    QString all;
+    for (const Ebook::Document &document : book.documents) {
+        all += Ebook::serialized(document.html);
+    }
+    QVERIFY(all.contains(QStringLiteral("stray &amp; ampersand")));
+    QVERIFY(all.contains(QStringLiteral("Loose text")));
+    QVERIFY(all.contains(QStringLiteral("prefix")));
+    // Every output stays well-formed and convertible.
+    QVERIFY(!EpubWriter::write(book, &error).isEmpty());
+    QVERIFY(!Kf8Writer::write(book, &error).isEmpty());
+
+    // Garbage and truncated input never crash.
+    QVERIFY(!Fb2ToEbook::convert(QByteArray("not xml at all"), &book, &error));
+    QVERIFY(!Fb2ToEbook::convert(QByteArray(), &book, &error));
+    const QByteArray rich = richFb2();
+    const qsizetype textEnd = rich.indexOf("<binary");
+    for (qsizetype cut = 0; cut < textEnd + 200; cut += 41) {
+        if (Fb2ToEbook::convert(rich.left(cut), &book, &error)) {
+            QVERIFY(!EpubWriter::write(book, &error).isEmpty());
+            QVERIFY(!Kf8Writer::write(book, &error).isEmpty());
+            QVERIFY(!Mobi6Writer::write(book, &error).isEmpty());
+        }
+    }
+    // Random corruption (fixed seed): never crashes, output stays well-formed.
+    QRandomGenerator random(20261108);
+    const QByteArray text = rich.left(textEnd) + "</FictionBook>";
+    for (int round = 0; round < 150; ++round) {
+        QByteArray damaged = text;
+        for (int k = 0; k < 8; ++k) {
+            const int pos = random.bounded(int(damaged.size()));
+            switch (random.bounded(3)) {
+            case 0: damaged[pos] = char(random.bounded(256)); break;
+            case 1: damaged.remove(pos, random.bounded(40)); break;
+            default: damaged.insert(pos, QByteArray("<>&\"/").at(random.bounded(5)));
+            }
+        }
+        if (!Fb2ToEbook::convert(damaged, &book, &error)) {
+            continue;
+        }
+        const QByteArray epub = EpubWriter::write(book, &error);
+        QVERIFY(!epub.isEmpty());
+        ZipReader zip;
+        QVERIFY(zip.openData(epub, &error));
+        for (const QString &name : zip.entryNames()) {
+            if (name.endsWith(QLatin1String(".xhtml")) || name.endsWith(QLatin1String(".opf"))) {
+                QXmlStreamReader reader(zip.read(name, &error));
+                while (!reader.atEnd()) {
+                    reader.readNext();
+                }
+                QVERIFY2(!reader.hasError(), qPrintable(name + QStringLiteral(": ") + reader.errorString()));
+            }
+        }
+        QVERIFY(!Kf8Writer::write(book, &error).isEmpty());
+        QVERIFY(!Mobi6Writer::write(book, &error).isEmpty());
+    }
+}
+
+void TestConverter::fb2Model_splitsLongChapters()
+{
+    Ebook::Book book;
+    QString error;
+    QVERIFY(Fb2ToEbook::convert(richFb2(3000), &book, &error));
+    int chapterTwoDocs = 0;
+    for (const Ebook::Document &document : book.documents) {
+        const QString xhtml = Ebook::serialized(document.html);
+        QVERIFY2(xhtml.toUtf8().size() < 400 * 1024, qPrintable(document.href));
+        if (xhtml.contains(QStringLiteral("Paragraph "))) {
+            ++chapterTwoDocs;
+        }
+    }
+    QVERIFY(chapterTwoDocs >= 3);
+}
+
+void TestConverter::epub_structure()
+{
+    Ebook::Book book;
+    QString error;
+    QVERIFY(Fb2ToEbook::convert(richFb2(), &book, &error));
+    const QByteArray epub = EpubWriter::write(book, &error);
+    QVERIFY2(!epub.isEmpty(), qPrintable(error));
+
+    ZipReader zip;
+    QVERIFY(zip.openData(epub, &error));
+    QVERIFY(!zip.entries().isEmpty());
+    const ZipEntry &first = zip.entries().first();
+    QCOMPARE(first.name, QStringLiteral("mimetype"));
+    QCOMPARE(first.method, quint16(0));
+    QCOMPARE(epub.mid(30, 8), QByteArray("mimetype"));  // first local header, no extra field
+    QCOMPARE(zip.read(first, &error), QByteArray("application/epub+zip"));
+    QVERIFY(zip.findEntry(QStringLiteral("META-INF/container.xml")));
+    const QByteArray opf = zip.read(QStringLiteral("OEBPS/content.opf"), &error);
+    QVERIFY(!opf.isEmpty());
+
+    // Every XML member is well-formed; collect manifest hrefs.
+    QStringList manifest;
+    QString coverItem;
+    bool hasSeries = false;
+    bool hasCollection = false;
+    {
+        QXmlStreamReader reader(opf);
+        while (!reader.atEnd()) {
+            if (reader.readNext() != QXmlStreamReader::StartElement) {
+                continue;
+            }
+            const auto attributes = reader.attributes();
+            if (reader.name() == QLatin1String("item")) {
+                manifest << attributes.value(QStringLiteral("href")).toString();
+                if (attributes.value(QStringLiteral("properties")).contains(QLatin1String("cover-image"))) {
+                    coverItem = attributes.value(QStringLiteral("href")).toString();
+                }
+            } else if (reader.name() == QLatin1String("meta")) {
+                hasSeries = hasSeries || (attributes.value(QStringLiteral("name")) == QLatin1String("calibre:series")
+                                          && attributes.value(QStringLiteral("content")) == QStringLiteral("Стихи"));
+                hasCollection = hasCollection || attributes.value(QStringLiteral("property")) == QLatin1String("belongs-to-collection");
+            }
+        }
+        QVERIFY2(!reader.hasError(), qPrintable(reader.errorString()));
+    }
+    QVERIFY(hasSeries);
+    QVERIFY(hasCollection);
+    QVERIFY(!coverItem.isEmpty());
+    QVERIFY(opf.contains("<meta name=\"cover\" content=\"cover-image\"/>"));
+    QVERIFY(opf.contains("<meta name=\"calibre:series_index\" content=\"3\"/>"));
+    QVERIFY(opf.contains("properties=\"nav\""));
+    QVERIFY(opf.contains("application/x-dtbncx+xml"));
+    QVERIFY(opf.contains("<reference type=\"cover\""));
+
+    QHash<QString, QSet<QString>> idsByFile;
+    QHash<QString, QByteArray> xhtmlFiles;
+    for (const QString &href : manifest) {
+        const QString path = QStringLiteral("OEBPS/") + href;
+        QVERIFY2(zip.findEntry(path), qPrintable(path));
+        if (href.endsWith(QLatin1String(".xhtml")) || href.endsWith(QLatin1String(".ncx"))) {
+            const QByteArray data = zip.read(path, &error);
+            QXmlStreamReader reader(data);
+            while (!reader.atEnd()) {
+                reader.readNext();
+            }
+            QVERIFY2(!reader.hasError(), qPrintable(href + QStringLiteral(": ") + reader.errorString()));
+            idsByFile.insert(href, documentIds(data));
+            xhtmlFiles.insert(href, data);
+        }
+    }
+    // All internal links (a/@href, img/@src, nav/ncx targets) resolve.
+    static const QRegularExpression linkRe(QStringLiteral("(?:href|src)=\"([^\"]+)\""));
+    int checked = 0;
+    for (auto it = xhtmlFiles.constBegin(); it != xhtmlFiles.constEnd(); ++it) {
+        QRegularExpressionMatchIterator links = linkRe.globalMatch(QString::fromUtf8(it.value()));
+        while (links.hasNext()) {
+            const QString link = links.next().captured(1);
+            if (link.startsWith(QLatin1String("http")) || link.endsWith(QLatin1String(".css"))) {
+                continue;
+            }
+            const QString target = Ebook::resolveHref(it.key(), QString(link).replace(QStringLiteral("&amp;"), QStringLiteral("&")), true);
+            const QString path = target.section(QLatin1Char('#'), 0, 0);
+            const QString fragment = target.contains(QLatin1Char('#')) ? target.section(QLatin1Char('#'), 1) : QString();
+            QVERIFY2(zip.findEntry(QStringLiteral("OEBPS/") + path), qPrintable(it.key() + QStringLiteral(" → ") + link));
+            if (!fragment.isEmpty()) {
+                QVERIFY2(idsByFile.value(path).contains(fragment), qPrintable(it.key() + QStringLiteral(" → ") + link));
+            }
+            ++checked;
+        }
+    }
+    QVERIFY(checked > 10);
+    // The broken FB2 link became a plain <a> without href.
+    bool brokenLinkKept = false;
+    for (const QByteArray &data : std::as_const(xhtmlFiles)) {
+        brokenLinkKept = brokenLinkKept || data.contains("<a>a broken link</a>");
+    }
+    QVERIFY(brokenLinkKept);
+}
+
+void TestConverter::epub_readBack()
+{
+    Ebook::Book book;
+    QString error;
+    QVERIFY(Fb2ToEbook::convert(richFb2(), &book, &error));
+    const QByteArray epub = EpubWriter::write(book, &error);
+    Ebook::Book back;
+    QVERIFY2(EpubReader::read(epub, &back, &error), qPrintable(error));
+    QCOMPARE(back.metadata.title, book.metadata.title);
+    QCOMPARE(back.metadata.authors, book.metadata.authors);
+    QCOMPARE(back.metadata.series, book.metadata.series);
+    QCOMPARE(back.metadata.seriesIndex, book.metadata.seriesIndex);
+    QCOMPARE(back.metadata.language, book.metadata.language);
+    QCOMPARE(back.metadata.identifier, book.metadata.identifier);
+    QCOMPARE(back.documents.size(), book.documents.size());
+    QCOMPARE(back.coverImageHref, book.coverImageHref);
+    QVERIFY(back.documents.first().isCoverPage);
+    QCOMPARE(back.images.size(), book.images.size());
+    QCOMPARE(back.stylesheets.size(), 1);
+    QCOMPARE(back.toc.size(), book.toc.size());
+    QCOMPARE(back.toc.at(0).children.size(), 2);
+    QCOMPARE(back.toc.at(0).href, book.toc.at(0).href);
+}
+
+void TestConverter::azw3_structure()
+{
+    Ebook::Book book;
+    QString error;
+    QVERIFY(Fb2ToEbook::convert(richFb2(), &book, &error));
+    const QByteArray azw3 = Kf8Writer::write(book, &error);
+    QVERIFY2(!azw3.isEmpty(), qPrintable(error));
+
+    const Pdb pdb = readPdb(azw3);
+    QCOMPARE(pdb.type, QByteArray("BOOKMOBI"));
+    QVERIFY(pdb.records.size() > 10);
+    QCOMPARE(int(u16(azw3, 76)), int(pdb.records.size()));
+    const QByteArray &r0 = pdb.records.first();
+    QCOMPARE(r0.mid(16, 4), QByteArray("MOBI"));
+    QCOMPARE(u32(r0, 20), 264u);    // header length
+    QCOMPARE(u32(r0, 36), 8u);      // file version: KF8
+    QCOMPARE(u32(r0, 28), 65001u);  // UTF-8
+    QCOMPARE(u32(r0, 92), 25u);     // Russian
+    QCOMPARE(r0.mid(280, 4), QByteArray("EXTH"));
+    const QByteArray title = r0.mid(u32(r0, 84), u32(r0, 88));
+    QCOMPARE(QString::fromUtf8(title), book.metadata.title);
+
+    // EXTH: authors, title, language, cover offset
+    QStringList authors;
+    QString exthTitle;
+    QString language;
+    bool hasCover = false;
+    const quint32 exthCount = u32(r0, 288);
+    qsizetype pos = 292;
+    for (quint32 i = 0; i < exthCount; ++i) {
+        const quint32 type = u32(r0, pos);
+        const quint32 size = u32(r0, pos + 4);
+        const QByteArray data = r0.mid(pos + 8, size - 8);
+        if (type == 100) {
+            authors << QString::fromUtf8(data);
+        } else if (type == 503) {
+            exthTitle = QString::fromUtf8(data);
+        } else if (type == 524) {
+            language = QString::fromUtf8(data);
+        } else if (type == 201) {
+            hasCover = true;
+            const quint32 firstResource = u32(r0, 108);
+            const QByteArray cover = pdb.records.value(int(firstResource + u32(data, 0)));
+            QVERIFY(cover.startsWith("\x89PNG"));
+        }
+        pos += size;
+    }
+    QCOMPARE(authors, book.metadata.authors);
+    QCOMPARE(exthTitle, book.metadata.title);
+    QCOMPARE(language, QStringLiteral("ru"));
+    QVERIFY(hasCover);
+
+    // Indices and FDST are where the header says.
+    for (const qsizetype offset : {248, 252, 244, 260}) {  // chunk, skel, ncx, guide
+        const quint32 index = u32(r0, offset);
+        QVERIFY2(index != 0xffffffff, qPrintable(QString::number(offset)));
+        QCOMPARE(pdb.records.value(int(index)).left(4), QByteArray("INDX"));
+    }
+    const QByteArray fdst = pdb.records.value(int(u32(r0, 192)));
+    QCOMPARE(fdst.left(4), QByteArray("FDST"));
+    const quint32 flowCount = u32(fdst, 8);
+    QCOMPARE(flowCount, u32(r0, 196));
+    QCOMPARE(flowCount, 3u);  // text, stylesheet, inline TOC style
+    QCOMPARE(pdb.records.value(int(u32(r0, 200))).left(4), QByteArray("FCIS"));
+    QCOMPARE(pdb.records.value(int(u32(r0, 208))).left(4), QByteArray("FLIS"));
+    QCOMPARE(pdb.records.last(), QByteArray("\xe9\x8e\r\n"));
+    QCOMPARE(u32(r0, 240), 3u);  // multibyte + TBS trailing entries
+
+    // The decompressed text matches the header length and holds the book.
+    const QByteArray text = mobiText(pdb);
+    QCOMPARE(quint32(text.size()), u32(r0, 4));
+    const quint32 textFlowEnd = u32(fdst, 16);
+    const QByteArray html = text.left(textFlowEnd);
+    QVERIFY(html.contains(kSentence1.toUtf8()));
+    QVERIFY(html.contains(kNoteText.toUtf8()));
+    QVERIFY(html.contains(kPoemLine.toUtf8()));
+    QVERIFY(html.contains("kindle:embed:"));
+    QVERIFY(html.contains("kindle:pos:fid:"));
+    QVERIFY(html.contains("kindle:flow:0001?mime=text/css"));
+    QVERIFY(!html.contains("fb2-target"));
+    QVERIFY(text.mid(textFlowEnd).contains("text-indent"));
+}
+
+void TestConverter::azw3_bigParagraphs()
+{
+    // Paragraphs and chapters larger than the 8 KiB chunk size exercise the skeleton/chunk code.
+    QString huge;
+    for (int i = 0; i < 3000; ++i) {
+        huge += QStringLiteral("слово%1 ").arg(i);
+    }
+    QString fb2 = richFb2Text(800);
+    fb2.replace(kSentence2, kSentence2 + huge + QStringLiteral("<emphasis>") + huge + QStringLiteral("</emphasis>") + huge);
+    Ebook::Book book;
+    QString error;
+    QVERIFY(Fb2ToEbook::convert(fb2.toUtf8(), &book, &error));
+    const QByteArray azw3 = Kf8Writer::write(book, &error);
+    QVERIFY2(!azw3.isEmpty(), qPrintable(error));
+    const Pdb pdb = readPdb(azw3);
+    const QByteArray text = mobiText(pdb);
+    QCOMPARE(quint32(text.size()), u32(pdb.records.first(), 4));
+    QVERIFY(text.contains("AmznBigTextBlock"));
+    QVERIFY(text.contains(QStringLiteral("слово2999 ").toUtf8()));
+    // Uncompressed output has the same text.
+    Kf8Writer::Options options;
+    options.compress = false;
+    const QByteArray plain = Kf8Writer::write(book, &error, options);
+    const Pdb plainPdb = readPdb(plain);
+    QCOMPARE(u16(plainPdb.records.first(), 0), quint16(1));
+    QCOMPARE(mobiText(plainPdb).size(), text.size());
+}
+
+void TestConverter::azw3_fromEpub()
+{
+    Ebook::Book book;
+    QString error;
+    QVERIFY(Fb2ToEbook::convert(richFb2(), &book, &error));
+    const QByteArray epub = EpubWriter::write(book, &error);
+    const QByteArray azw3 = EbookConverter::convert(epub, QStringLiteral("epub"), QStringLiteral("azw3"), nullptr, &error);
+    QVERIFY2(!azw3.isEmpty(), qPrintable(error));
+    const Pdb pdb = readPdb(azw3);
+    QCOMPARE(pdb.type, QByteArray("BOOKMOBI"));
+    const QByteArray text = mobiText(pdb);
+    QVERIFY(text.contains(kSentence1.toUtf8()));
+    QVERIFY(text.contains(kTableCell.toUtf8()));
+}
+
+void TestConverter::azw3_fromForeignEpub()
+{
+    // An EPUB 2 laid out like most real ones: sub-folders, SVG cover page, HTML entities,
+    // CSS with url(), an NCX table of contents.
+    const QByteArray png = imageBytes("PNG", 30, 30, QColor(10, 120, 200));
+    const QByteArray jpeg = imageBytes("JPEG", 60, 80, QColor(200, 120, 10));
+    QList<ZipWriter::Entry> entries{
+        {QStringLiteral("mimetype"), "application/epub+zip", true},
+        {QStringLiteral("META-INF/container.xml"),
+         "<?xml version=\"1.0\"?><container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">"
+         "<rootfiles><rootfile full-path=\"OPS/package.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>",
+         false},
+        {QStringLiteral("OPS/package.opf"),
+         QStringLiteral("<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+                        "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"2.0\" unique-identifier=\"uid\">"
+                        "<metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:opf=\"http://www.idpf.org/2007/opf\">"
+                        "<dc:title>Чужая книга</dc:title><dc:creator opf:role=\"aut\">Иван Петров</dc:creator>"
+                        "<dc:creator opf:role=\"ill\">Illustrator</dc:creator><dc:language>ru</dc:language>"
+                        "<dc:identifier id=\"uid\">urn:uuid:12345678-1234-1234-1234-123456789abc</dc:identifier>"
+                        "<meta name=\"cover\" content=\"cover-img\"/><meta name=\"calibre:series\" content=\"Цикл\"/>"
+                        "<meta name=\"calibre:series_index\" content=\"2.0\"/></metadata><manifest>"
+                        "<item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/>"
+                        "<item id=\"cover\" href=\"Text/cover.xhtml\" media-type=\"application/xhtml+xml\"/>"
+                        "<item id=\"ch1\" href=\"Text/ch%201.xhtml\" media-type=\"application/xhtml+xml\"/>"
+                        "<item id=\"ch2\" href=\"Text/ch2.xhtml\" media-type=\"application/xhtml+xml\"/>"
+                        "<item id=\"css\" href=\"Styles/style.css\" media-type=\"text/css\"/>"
+                        "<item id=\"cover-img\" href=\"Images/cover.jpg\" media-type=\"image/jpeg\"/>"
+                        "<item id=\"pic\" href=\"Images/pic.png\" media-type=\"image/png\"/>"
+                        "</manifest><spine toc=\"ncx\"><itemref idref=\"cover\"/><itemref idref=\"ch1\"/><itemref idref=\"ch2\"/></spine>"
+                        "<guide><reference type=\"cover\" href=\"Text/cover.xhtml\" title=\"Cover\"/></guide></package>")
+             .toUtf8(),
+         false},
+        {QStringLiteral("OPS/toc.ncx"),
+         QStringLiteral("<?xml version=\"1.0\"?><ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\"><navMap>"
+                        "<navPoint id=\"a\"><navLabel><text>Первая</text></navLabel><content src=\"Text/ch%201.xhtml\"/>"
+                        "<navPoint id=\"b\"><navLabel><text>Раздел</text></navLabel><content src=\"Text/ch%201.xhtml#part\"/></navPoint></navPoint>"
+                        "<navPoint id=\"c\"><navLabel><text>Вторая</text></navLabel><content src=\"Text/ch2.xhtml#sec\"/></navPoint>"
+                        "</navMap></ncx>")
+             .toUtf8(),
+         false},
+        {QStringLiteral("OPS/Text/cover.xhtml"),
+         "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Cover</title></head>"
+         "<body><svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" viewBox=\"0 0 60 80\">"
+         "<image width=\"60\" height=\"80\" xlink:href=\"../Images/cover.jpg\"/></svg></body></html>",
+         false},
+        {QStringLiteral("OPS/Text/ch 1.xhtml"),
+         QStringLiteral("<?xml version=\"1.0\" encoding=\"utf-8\"?><!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.1//EN\" "
+                        "\"http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd\"><html xmlns=\"http://www.w3.org/1999/xhtml\">"
+                        "<head><title>Ch1</title><link href=\"../Styles/style.css\" rel=\"stylesheet\" type=\"text/css\"/>"
+                        "<style type=\"text/css\">p.x { color: red; }</style><script type=\"text/javascript\"></script></head>"
+                        "<body><h1>Первая&nbsp;глава</h1><p class=\"x\">%1 &mdash; <b>bold</b> <img src=\"../Images/pic.png\" alt=\"\"/></p>"
+                        "<h2 id=\"part\">Раздел</h2><p>Go to <a href=\"ch2.xhtml#sec\">the second chapter</a>.</p>"
+                        "<table><tr><td>%2</td></tr></table></body></html>")
+             .arg(kSentence1, kTableCell)
+             .toUtf8(),
+         false},
+        {QStringLiteral("OPS/Text/ch2.xhtml"),
+         QStringLiteral("<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Ch2</title>"
+                        "<link href=\"../Styles/style.css\" rel=\"stylesheet\" type=\"text/css\"/></head><body>"
+                        "<h1 id=\"sec\">Вторая</h1><p>%1 <a href=\"ch%201.xhtml#part\">back</a></p></body></html>")
+             .arg(kSentence2)
+             .toUtf8(),
+         false},
+        {QStringLiteral("OPS/Styles/style.css"), "body { background: url(../Images/pic.png); } p { text-indent: 1em; }", false},
+        {QStringLiteral("OPS/Images/cover.jpg"), jpeg, false},
+        {QStringLiteral("OPS/Images/pic.png"), png, false},
+    };
+    QString error;
+    const QByteArray epub = ZipWriter::archive(entries, &error);
+    QVERIFY2(!epub.isEmpty(), qPrintable(error));
+
+    Ebook::Book book;
+    QVERIFY2(EpubReader::read(epub, &book, &error), qPrintable(error));
+    QCOMPARE(book.metadata.title, QStringLiteral("Чужая книга"));
+    QCOMPARE(book.metadata.authors, QStringList{QStringLiteral("Иван Петров")});
+    QCOMPARE(book.metadata.series, QStringLiteral("Цикл"));
+    QCOMPARE(book.metadata.seriesIndex, QStringLiteral("2"));
+    QCOMPARE(book.documents.size(), 3);
+    QCOMPARE(book.documents.at(1).href, QStringLiteral("Text/ch 1.xhtml"));
+    QCOMPARE(book.coverImageHref, QStringLiteral("Images/cover.jpg"));
+    QVERIFY(book.documents.first().isCoverPage);
+    QCOMPARE(book.toc.size(), 2);
+    QCOMPARE(book.toc.at(0).children.size(), 1);
+    QCOMPARE(book.toc.at(0).children.at(0).href, QStringLiteral("Text/ch 1.xhtml#part"));
+
+    for (const QString &format : {QStringLiteral("azw3"), QStringLiteral("mobi")}) {
+        const QByteArray out = EbookConverter::write(book, format, &error);
+        QVERIFY2(!out.isEmpty(), qPrintable(error));
+        const Pdb pdb = readPdb(out);
+        const QByteArray text = mobiText(pdb);
+        QVERIFY(text.contains(kSentence1.toUtf8()));
+        QVERIFY(text.contains(kSentence2.toUtf8()));
+        QVERIFY(text.contains(QStringLiteral("Первая\u00A0глава").toUtf8()));
+        QVERIFY(!text.contains("<script"));
+        if (format == QLatin1String("azw3")) {
+            QVERIFY(text.contains("url(kindle:embed:"));  // CSS image reference
+            QVERIFY(text.contains("kindle:flow:0002?mime=text/css"));  // the inline <style>
+        } else {
+            QVERIFY(text.contains("filepos="));
+        }
+    }
+    QVERIFY(!EpubReader::read(QByteArray("not a zip"), &book, &error));
+    QVERIFY(!EpubReader::read(QByteArray(), &book, &error));
+}
+
+void TestConverter::mobi_structure()
+{
+    Ebook::Book book;
+    QString error;
+    QVERIFY(Fb2ToEbook::convert(richFb2(), &book, &error));
+    const QByteArray mobi = Mobi6Writer::write(book, &error);
+    if (mobi.isEmpty()) {
+        QSKIP("MOBI 6 output is not available");
+    }
+    const Pdb pdb = readPdb(mobi);
+    QCOMPARE(pdb.type, QByteArray("BOOKMOBI"));
+    const QByteArray &r0 = pdb.records.first();
+    QCOMPARE(r0.mid(16, 4), QByteArray("MOBI"));
+    QCOMPARE(u32(r0, 36), 6u);
+    QCOMPARE(r0.mid(16 + u32(r0, 20), 4), QByteArray("EXTH"));
+    const QByteArray text = mobiText(pdb);
+    QCOMPARE(quint32(text.size()), u32(r0, 4));
+    QVERIFY(text.contains(kSentence1.toUtf8()));
+    QVERIFY(text.contains("filepos="));
+    QVERIFY(text.contains("recindex="));
+    QVERIFY(text.contains("<mbp:pagebreak"));
+}
+
+void TestConverter::exportBook_builtin()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.filePath(QStringLiteral("book.fb2"));
+    QVERIFY(writeBytes(source, richFb2()));
+    BookRecord record;
+    record.format = QStringLiteral("fb2");
+    record.archivePath = source;
+    record.title = QStringLiteral("Corrected Title");
+    record.authors = QStringList{QStringLiteral("Corrected Author")};
+    record.author = record.authors.join(QStringLiteral(", "));
+    record.series = QStringLiteral("Corrected Series");
+    record.seriesNumber = 7;
+    record.language = QStringLiteral("ru");
+
+    QVERIFY(BookFiles::converterAvailable(QStringLiteral("builtin")));
+    QVERIFY(BookFiles::converterAvailable(QString()));
+    for (const QString &format : {QStringLiteral("epub"), QStringLiteral("azw3")}) {
+        BookFiles::ExportOptions options;
+        options.format = format;
+        options.converterCommand = QStringLiteral("builtin");
+        options.writeMetadata = true;
+        QString error;
+        QString finalPath;
+        QElapsedTimer timer;
+        timer.start();
+        QVERIFY2(BookFiles::exportBook(record, tmp.filePath(QStringLiteral("out/book.fb2")), options, &error, &finalPath),
+                 qPrintable(error));
+        QVERIFY2(timer.elapsed() < 2000, "native conversion should take milliseconds");
+        QCOMPARE(finalPath, tmp.filePath(QStringLiteral("out/book.") + format));
+        const QByteArray data = readBytes(finalPath);
+        if (format == QLatin1String("epub")) {
+            Ebook::Book back;
+            QVERIFY(EpubReader::read(data, &back, &error));
+            QCOMPARE(back.metadata.title, record.title);
+            QCOMPARE(back.metadata.authors, record.authors);
+            QCOMPARE(back.metadata.series, record.series);
+            QCOMPARE(back.metadata.seriesIndex, QStringLiteral("7"));
+        } else {
+            const Pdb pdb = readPdb(data);
+            QCOMPARE(pdb.type, QByteArray("BOOKMOBI"));
+            const QByteArray &r0 = pdb.records.first();
+            QCOMPARE(QString::fromUtf8(r0.mid(u32(r0, 84), u32(r0, 88))), record.title);
+        }
+    }
+    // An EPUB book exported as EPUB is still a plain copy.
+    Ebook::Book book;
+    QString error;
+    QVERIFY(Fb2ToEbook::convert(richFb2(), &book, &error));
+    const QByteArray epub = EpubWriter::write(book, &error);
+    const QString epubSource = tmp.filePath(QStringLiteral("source.epub"));
+    QVERIFY(writeBytes(epubSource, epub));
+    BookRecord epubRecord = record;
+    epubRecord.format = QStringLiteral("epub");
+    epubRecord.archivePath = epubSource;
+    BookFiles::ExportOptions options;
+    options.format = QStringLiteral("epub");
+    options.converterCommand = QStringLiteral("builtin");
+    options.writeMetadata = true;
+    QString finalPath;
+    QVERIFY(BookFiles::exportBook(epubRecord, tmp.filePath(QStringLiteral("copy/x.epub")), options, &error, &finalPath));
+    QCOMPARE(readBytes(finalPath), epub);
+    // EPUB → AZW3 natively.
+    options.format = QStringLiteral("azw3");
+    QVERIFY2(BookFiles::exportBook(epubRecord, tmp.filePath(QStringLiteral("copy/x.epub")), options, &error, &finalPath),
+             qPrintable(error));
+    QVERIFY(finalPath.endsWith(QLatin1String(".azw3")));
+    QCOMPARE(readPdb(readBytes(finalPath)).type, QByteArray("BOOKMOBI"));
+}
+
+void TestConverter::calibre_readsOutputs()
+{
+    const QString ebookMeta = findTool("ebook-meta");
+    const QString ebookConvert = findTool("ebook-convert");
+    if (ebookMeta.isEmpty() || ebookConvert.isEmpty()) {
+        QSKIP("Calibre (ebook-meta / ebook-convert) is not installed");
+    }
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    Ebook::Book book;
+    QString error;
+    QVERIFY(Fb2ToEbook::convert(richFb2(200), &book, &error));
+    const QString epubPath = tmp.filePath(QStringLiteral("out.epub"));
+    const QString azw3Path = tmp.filePath(QStringLiteral("out.azw3"));
+    QVERIFY(writeBytes(epubPath, EpubWriter::write(book, &error)));
+    QVERIFY(writeBytes(azw3Path, Kf8Writer::write(book, &error)));
+    QStringList outputs{epubPath, azw3Path};
+    const QByteArray mobi = Mobi6Writer::write(book, &error);
+    if (!mobi.isEmpty()) {
+        const QString mobiPath = tmp.filePath(QStringLiteral("out.mobi"));
+        QVERIFY(writeBytes(mobiPath, mobi));
+        outputs << mobiPath;
+    }
+
+    for (const QString &path : outputs) {
+        QString output;
+        QVERIFY2(runTool(ebookMeta, {path}, &output), qPrintable(output));
+        QVERIFY2(output.contains(QStringLiteral("Зимнее утро & другое")), qPrintable(output));
+        QVERIFY2(output.contains(QStringLiteral("Александр Сергеевич Пушкин")), qPrintable(output));
+        if (!path.endsWith(QLatin1String(".mobi"))) {
+            QVERIFY2(output.contains(QStringLiteral("Стихи")) || path.endsWith(QLatin1String(".azw3")), qPrintable(output));
+        }
+
+        const QString txt = path + QStringLiteral(".txt");
+        QVERIFY2(runTool(ebookConvert, {path, txt}, &output), qPrintable(output.right(2000)));
+        const QString text = QString::fromUtf8(readBytes(txt));
+        for (const QString &sentence : {kSentence1, kSentence2, kNoteText, kPoemLine, kTableCell}) {
+            QVERIFY2(text.contains(sentence), qPrintable(path + QStringLiteral(": ") + sentence));
+        }
+    }
+    // Kindle → EPUB round trip (Calibre rebuilds the HTML from the skeleton and chunk indices).
+    QString output;
+    const QString roundTrip = tmp.filePath(QStringLiteral("roundtrip.epub"));
+    QVERIFY2(runTool(ebookConvert, {azw3Path, roundTrip}, &output), qPrintable(output.right(2000)));
+    QVERIFY(QFileInfo(roundTrip).size() > 1000);
+    QVERIFY2(!output.contains(QStringLiteral("Traceback")), qPrintable(output.right(2000)));
+}
+
+// Manual check on real books: FB2LIB_CONVERTER_SAMPLES="a.fb2|b.zip|..." (zip: every .fb2 inside,
+// up to FB2LIB_CONVERTER_LIMIT books), FB2LIB_CONVERTER_OUT=<folder> keeps the outputs.
+void TestConverter::realBooks()
+{
+    const QString samples = qEnvironmentVariable("FB2LIB_CONVERTER_SAMPLES");
+    if (samples.isEmpty()) {
+        QSKIP("FB2LIB_CONVERTER_SAMPLES is not set");
+    }
+    const int limit = qEnvironmentVariableIsSet("FB2LIB_CONVERTER_LIMIT") ? qEnvironmentVariableIntValue("FB2LIB_CONVERTER_LIMIT") : 5;
+    QTemporaryDir tmp;
+    const QString outDir = qEnvironmentVariableIsSet("FB2LIB_CONVERTER_OUT") ? qEnvironmentVariable("FB2LIB_CONVERTER_OUT") : tmp.path();
+    QDir().mkpath(outDir);
+    QList<QPair<QString, QByteArray>> books;
+    for (const QString &path : samples.split(QLatin1Char('|'), Qt::SkipEmptyParts)) {
+        if (path.endsWith(QLatin1String(".zip"), Qt::CaseInsensitive)) {
+            ZipReader zip;
+            QString error;
+            if (!zip.openFile(path, &error)) {
+                qWarning() << path << error;
+                continue;
+            }
+            int count = 0;
+            for (const QString &name : zip.entryNames()) {
+                if (count >= limit) {
+                    break;
+                }
+                if (name.endsWith(QLatin1String(".fb2"), Qt::CaseInsensitive)) {
+                    books.append({QFileInfo(name).completeBaseName(), zip.read(name, &error)});
+                    ++count;
+                } else if (name.endsWith(QLatin1String(".zip"), Qt::CaseInsensitive)) {  // Librusec: zip of zips
+                    ZipReader inner;
+                    if (inner.openData(zip.read(name, &error), &error)) {
+                        for (const QString &innerName : inner.entryNames()) {
+                            if (innerName.endsWith(QLatin1String(".fb2"), Qt::CaseInsensitive)) {
+                                books.append({QFileInfo(innerName).completeBaseName(), inner.read(innerName, &error)});
+                                ++count;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            const QFileInfo info(path);
+            books.append({info.suffix().compare(QLatin1String("epub"), Qt::CaseInsensitive) == 0 ? info.fileName() : info.completeBaseName(),
+                          readBytes(path)});
+        }
+    }
+    for (const auto &book : books) {
+        if (qEnvironmentVariableIsSet("FB2LIB_CONVERTER_OUT")) {
+            if (!book.first.contains(QLatin1Char('.'))) {
+                writeBytes(QDir(outDir).filePath(book.first + QStringLiteral(".fb2")), book.second);
+            }
+        }
+        for (const QString &format : {QStringLiteral("epub"), QStringLiteral("azw3"), QStringLiteral("mobi")}) {
+            QElapsedTimer timer;
+            timer.start();
+            QString error;
+            const bool epubInput = book.first.endsWith(QLatin1String(".epub"));
+            if (epubInput && format == QLatin1String("epub")) {
+                continue;
+            }
+            const QByteArray out = EbookConverter::convert(book.second, epubInput ? QStringLiteral("epub") : QStringLiteral("fb2"),
+                                                           format, nullptr, &error);
+            const qint64 ms = timer.elapsed();
+            QVERIFY2(!out.isEmpty() || format == QLatin1String("mobi"), qPrintable(book.first + QStringLiteral(": ") + error));
+            if (!out.isEmpty()) {
+                writeBytes(QDir(outDir).filePath(book.first + QLatin1Char('.') + format), out);
+            }
+            qInfo().noquote() << QStringLiteral("%1 %2: %3 KiB fb2 → %4 KiB in %5 ms")
+                                     .arg(book.first, format)
+                                     .arg(book.second.size() / 1024)
+                                     .arg(out.size() / 1024)
+                                     .arg(ms);
+        }
+    }
+}
+
+QTEST_GUILESS_MAIN(TestConverter)
+#include "tst_converter.moc"

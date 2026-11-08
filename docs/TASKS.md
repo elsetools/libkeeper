@@ -42,6 +42,7 @@ Notes
 | New arrivals | done | `added_date` = Librusec date (INPX) or first seen; "added in last N days", OPDS `/opds/new` |
 | lib.rus.ec link | done | details panel, context menu, web |
 | Export as EPUB / Kindle (AZW3, MOBI) | done | external converter (`ebook-convert %in %out` by default, ≈ 2 s per book); Settings → Export as, or right-click → Export as; EPUB books convert to Kindle formats too |
+| Native converter (EPUB, AZW3, MOBI) | done | built in, no Calibre needed (`builtin` is the new default converter command; `ebook-convert %in %out` still works): FB2/EPUB → book model → EPUB 3 / KF8 / MOBI 6 (KF8 and MOBI writers ported from Calibre, GPLv3); 2–35 ms per text book, ≈ 0.1–1 s for 2–34 MB illustrated ones, vs 0.6–6.5 s with `ebook-convert`; outputs verified with Calibre (`ebook-meta`, `ebook-convert` round trips, `--inspect-mobi`) on Librusec books |
 | Write corrections into exported .fb2 | done | rewrites `<title-info>` only when DB metadata differs |
 | Edit book details, rename/merge authors and series | done | `user_edits`, `author_aliases`, `series_aliases`; re-applied on rescan; "undo my corrections" |
 | Saved searches + more filters | done | annotation/keywords (`fold()` SQL function, full scan), format, ratings, read, group |

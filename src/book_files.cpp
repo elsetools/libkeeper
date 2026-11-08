@@ -3,6 +3,7 @@
 #include "archive_scanner.h"
 #include "book_content.h"
 #include "book_database.h"
+#include "ebook_converter.h"
 #include "zip_reader.h"
 
 #include <QDir>
@@ -150,6 +151,26 @@ bool exportBook(const BookRecord &record, const QString &destinationPath, const 
     if (data.isEmpty()) {
         return false;
     }
+    const bool builtin = convert && EbookConverter::isBuiltin(options.converterCommand)
+                         && EbookConverter::supportsFormat(options.format);
+    if (builtin) {
+        // Native conversion: library metadata goes straight into the converted book.
+        const QByteArray converted = EbookConverter::convert(data, isEpub ? QStringLiteral("epub") : QStringLiteral("fb2"),
+                                                             options.format, options.writeMetadata ? &record : nullptr,
+                                                             errorMessage);
+        if (converted.isEmpty()) {
+            return false;
+        }
+        const QString target =
+            ArchiveScanner::uniqueFilePath(withExtension(destinationPath, QLatin1Char('.') + options.format));
+        if (!writeFile(target, converted, errorMessage)) {
+            return false;
+        }
+        if (finalPath) {
+            *finalPath = target;
+        }
+        return true;
+    }
     if (options.writeMetadata && !isEpub) {
         data = bytesWithMetadata(record, data);
     }
@@ -215,6 +236,9 @@ bool needsConverter(const QString &format)
 
 bool converterAvailable(const QString &command)
 {
+    if (EbookConverter::isBuiltin(command)) {
+        return true;
+    }
     const QStringList arguments = QProcess::splitCommand(command);
     if (arguments.isEmpty()) {
         return false;
