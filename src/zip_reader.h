@@ -64,7 +64,15 @@ private:
     bool m_salvaged = false;
 };
 
-// Writes a single-member deflated zip (used for ".fb2.zip" export).
+// Minimal zip writer (no zip64; members < 4 GiB).
 namespace ZipWriter {
+struct Entry {
+    QString name;
+    QByteArray content;
+    bool store = false;  // true = method 0 (stored), e.g. the EPUB "mimetype" member
+};
+// Writes a multi-member zip in the given order (deflated unless Entry::store).
+QByteArray archive(const QList<Entry> &entries, QString *errorMessage);
+// Writes a single-member deflated zip (used for ".fb2.zip" export).
 QByteArray singleEntryZip(const QString &entryName, const QByteArray &content, QString *errorMessage);
 }
