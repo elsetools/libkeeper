@@ -15,7 +15,9 @@ namespace BookFiles {
 struct ExportOptions {
     QString format = QStringLiteral("fb2");  // "fb2" | "fb2.zip" | "epub" | "azw3" | "mobi"
     bool writeMetadata = false;              // write DB metadata into exported .fb2
-    QString converterCommand;                // epub/azw3/mobi: "%in" / "%out" placeholders
+    // epub/azw3/mobi: "builtin" or empty = native converter (EbookConverter); otherwise an
+    // external command with "%in" / "%out" placeholders (e.g. "ebook-convert %in %out").
+    QString converterCommand;
     int converterTimeoutMs = 120000;
 };
 
@@ -24,9 +26,9 @@ struct ExportOptions {
 bool exportBook(const BookRecord &record, const QString &destinationPath, const ExportOptions &options,
                 QString *errorMessage, QString *finalPath = nullptr);
 
-// Formats produced by the external converter (Kindle: azw3 = KF8, mobi = older devices).
+// Formats produced by conversion (Kindle: azw3 = KF8, mobi = older devices).
 bool needsConverter(const QString &format);
-// The converter's program exists (absolute path or found in PATH).
+// "builtin" / empty → true; otherwise the converter's program exists (absolute path or in PATH).
 bool converterAvailable(const QString &command);
 
 // Book bytes with the DB metadata written into <title-info> when it differs from the file

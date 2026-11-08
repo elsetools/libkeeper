@@ -1,0 +1,31 @@
+#pragma once
+
+#include "book_types.h"
+#include "ebook_model.h"
+
+#include <QByteArray>
+#include <QString>
+
+// Native book conversion (no external tools): FB2 / EPUB → EPUB / AZW3 (KF8) / MOBI.
+//   FB2  → Fb2ToEbook  ┐
+//   EPUB → EpubReader  ┴→ Ebook::Book → EpubWriter / Kf8Writer / Mobi6Writer
+namespace EbookConverter {
+
+// The command means "use the built-in converter": empty or "builtin".
+bool isBuiltin(const QString &command);
+// Output formats the built-in converter produces ("epub", "azw3", "mobi").
+bool supportsFormat(const QString &format);
+
+// Reads a book ("fb2" or "epub" bytes) into the model.
+bool load(const QByteArray &input, const QString &inputFormat, Ebook::Book *book, QString *error);
+// Library metadata (title, authors, genres, series, language, year, annotation) into the model;
+// empty / zero fields of the record are ignored.
+void applyMetadata(Ebook::Book *book, const BookRecord &record);
+// Writes the model in the given format. Empty array (with *error) on failure.
+QByteArray write(const Ebook::Book &book, const QString &outputFormat, QString *error);
+
+// load() + applyMetadata() (when metadata is not null) + write().
+QByteArray convert(const QByteArray &input, const QString &inputFormat, const QString &outputFormat,
+                   const BookRecord *metadata, QString *error);
+
+} // namespace EbookConverter

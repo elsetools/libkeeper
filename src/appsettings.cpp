@@ -151,7 +151,7 @@ void AppSettings::setReaderCommand(const QString &format, const QString &command
 
 QString AppSettings::converterCommand() const
 {
-    return m_settings.value(QStringLiteral("converterCommand"), QStringLiteral("ebook-convert %in %out")).toString();
+    return m_settings.value(QStringLiteral("converterCommand"), QStringLiteral("builtin")).toString();
 }
 
 void AppSettings::setConverterCommand(const QString &command)

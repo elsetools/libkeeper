@@ -9,7 +9,7 @@ set(CMAKE_AUTOUIC ON)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets Sql Test)
+find_package(Qt6 REQUIRED COMPONENTS Gui Widgets Sql Test)
 find_package(ZLIB REQUIRED)
 # Custom SQL functions (Unicode-folded annotation/keyword filter) need the SAME libsqlite3 as Qt's
 # QSQLITE plugin: true for Linux distribution Qt (-system-sqlite), not for the official Qt
@@ -35,6 +35,14 @@ add_library(fb2lib_core STATIC
     src/book_database.cpp
     src/book_files.cpp
     src/book_table_model.cpp
+    src/ebook_model.cpp
+    src/epub_reader.cpp
+    src/epub_writer.cpp
+    src/fb2_to_ebook.cpp
+    src/ebook_converter.cpp
+    src/kf8_writer.cpp
+    src/mobi6_writer.cpp
+    src/mobi_utils.cpp
     src/genre_catalog.cpp
     src/inpx_catalog.cpp
     src/library_updater.cpp
@@ -44,7 +52,7 @@ add_library(fb2lib_core STATIC
     src/zip_reader.cpp
 )
 target_include_directories(fb2lib_core PUBLIC src)
-target_link_libraries(fb2lib_core PUBLIC Qt6::Core Qt6::Sql ZLIB::ZLIB)
+target_link_libraries(fb2lib_core PUBLIC Qt6::Core Qt6::Gui Qt6::Sql ZLIB::ZLIB)
 if(FB2LIB_SQLITE_FUNCTIONS)
     target_link_libraries(fb2lib_core PUBLIC SQLite::SQLite3)
     target_compile_definitions(fb2lib_core PRIVATE FB2LIB_SQLITE_FUNCTIONS)
@@ -123,3 +131,13 @@ target_link_libraries(fb2lib_book_content_tests PRIVATE
 )
 target_include_directories(fb2lib_book_content_tests PRIVATE src)
 add_test(NAME fb2lib_book_content_tests COMMAND $<TARGET_FILE:fb2lib_book_content_tests>)
+
+qt_add_executable(fb2lib_converter_tests
+    tests/tst_converter.cpp
+)
+target_link_libraries(fb2lib_converter_tests PRIVATE
+    fb2lib_core
+    Qt6::Test
+)
+target_include_directories(fb2lib_converter_tests PRIVATE src)
+add_test(NAME fb2lib_converter_tests COMMAND $<TARGET_FILE:fb2lib_converter_tests>)
