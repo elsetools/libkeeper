@@ -126,19 +126,15 @@ book_key = 'lib:' || lib_id                                   -- when lib_id is 
 User data tables reference `book_key`; a key may currently match no book (file removed) —
 readers must treat such rows as orphans, not errors.
 
-Indexes (names are stable). Layout version is stored in `settings.browseIndexLayout` (currently 4):
-every sort index ends with `id` and the year columns (layout 4: `year_of_publication, added_date`; no genre/language sort indexes and no `dup_key` since layout 4 — those sorts use a temp b-tree, ~0.8 s on 471k rows), so year filters are evaluated inside
-the index while it is scanned in sort order.
+Indexes (names are stable). Layout version is stored in `settings.browseIndexLayout` (currently 5).
+Layout 5 is "Libruks-style": no sort indexes — search goes through `books_fts`, sorting the whole
+library is a full sort (~0.6 s for 471k rows; 50-row pages ≈ 120 ms), filtered results are small.
 
 | index | columns | used for |
 |---|---|---|
-| `idx_books_author` | `author_lc, title_lc, id, year_of_publication, year_added_to_library` | sort by author |
-| `idx_books_title` | `title_lc, author_lc, id, year_of_publication, year_added_to_library` | sort by title |
 | `idx_books_series` | `series_lc, series_number` | series listing |
-| `idx_books_year_publication` | `year_of_publication, author_lc, title_lc, id, year_added_to_library` | sort/filter by year |
 | `idx_books_year_added` | `year_added_to_library, author_lc, title_lc, id, year_of_publication` | sort/filter by added |
 | `idx_books_book_key` | `book_key` | user data joins |
-| `idx_books_added_date` | `added_date, author_lc, title_lc, id, year_of_publication` | sort/filter by added, "new arrivals" |
 | `idx_books_duplicate_of` | `duplicate_of` | "hide duplicates" filter |
 | `idx_book_authors_author` | `book_authors(author_id)` | books by author |
 | `idx_book_genres_genre` | `book_genres(genre)` | books by genre |

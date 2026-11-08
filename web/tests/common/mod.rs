@@ -112,13 +112,8 @@ CREATE TABLE author_aliases (from_lc TEXT PRIMARY KEY, to_name TEXT NOT NULL);
 CREATE TABLE series_aliases (from_lc TEXT PRIMARY KEY, to_name TEXT NOT NULL);
 INSERT INTO user_groups (id, name, builtin) VALUES (1, 'Favorites', 1);
 
-CREATE INDEX idx_books_author ON books(author_lc, title_lc);
-CREATE INDEX idx_books_title ON books(title_lc, author_lc);
 CREATE INDEX idx_books_series ON books(series_lc, series_number);
-CREATE INDEX idx_books_year_publication ON books(year_of_publication, author_lc, title_lc);
-CREATE INDEX idx_books_year_added ON books(year_added_to_library, author_lc, title_lc);
 CREATE INDEX idx_books_book_key ON books(book_key);
-CREATE INDEX idx_books_added_date ON books(added_date, author_lc, title_lc, id, year_of_publication);
 CREATE INDEX idx_books_duplicate_of ON books(duplicate_of);
 CREATE INDEX idx_book_authors_author ON book_authors(author_id);
 CREATE INDEX idx_book_genres_genre ON book_genres(genre);

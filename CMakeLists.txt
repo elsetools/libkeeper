@@ -11,7 +11,19 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets Sql Test)
 find_package(ZLIB REQUIRED)
-find_package(SQLite3 REQUIRED)  # same libsqlite3 the Qt SQL plugin uses: custom SQL functions
+# Custom SQL functions (Unicode-folded annotation/keyword filter) need the SAME libsqlite3 as Qt's
+# QSQLITE plugin: true for Linux distribution Qt (-system-sqlite), not for the official Qt
+# builds on Windows/macOS (private SQLite copy). Off → the filter runs in C++ (same results).
+if(UNIX AND NOT APPLE)
+    set(FB2LIB_SQLITE_FUNCTIONS_DEFAULT ON)
+else()
+    set(FB2LIB_SQLITE_FUNCTIONS_DEFAULT OFF)
+endif()
+option(FB2LIB_SQLITE_FUNCTIONS "Register SQL functions on Qt's SQLite (Qt must use the system libsqlite3)"
+       ${FB2LIB_SQLITE_FUNCTIONS_DEFAULT})
+if(FB2LIB_SQLITE_FUNCTIONS)
+    find_package(SQLite3 REQUIRED)
+endif()
 
 qt_standard_project_setup()
 include(CTest)
@@ -32,7 +44,11 @@ add_library(fb2lib_core STATIC
     src/zip_reader.cpp
 )
 target_include_directories(fb2lib_core PUBLIC src)
-target_link_libraries(fb2lib_core PUBLIC Qt6::Core Qt6::Sql ZLIB::ZLIB SQLite::SQLite3)
+target_link_libraries(fb2lib_core PUBLIC Qt6::Core Qt6::Sql ZLIB::ZLIB)
+if(FB2LIB_SQLITE_FUNCTIONS)
+    target_link_libraries(fb2lib_core PUBLIC SQLite::SQLite3)
+    target_compile_definitions(fb2lib_core PRIVATE FB2LIB_SQLITE_FUNCTIONS)
+endif()
 
 qt_add_executable(fb2lib
     src/main.cpp

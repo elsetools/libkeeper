@@ -14,7 +14,9 @@
 #include <QSqlRecord>
 #include <QUuid>
 
+#ifdef FB2LIB_SQLITE_FUNCTIONS
 #include <sqlite3.h>
+#endif
 
 namespace {
 
@@ -22,14 +24,13 @@ const QString kSchemaVersionKey = QStringLiteral("schemaVersion");
 const QString kFtsValidKey = QStringLiteral("ftsValid");
 const QString kDuplicatesValidKey = QStringLiteral("dupsValid");
 const QString kBrowseIndexLayoutKey = QStringLiteral("browseIndexLayout");
-const int kBrowseIndexLayout = 4;
+const int kBrowseIndexLayout = 5;
 const QChar kKeySeparator(0x1f);
 const int kIdChunkSize = 500;
 const int kMinFtsNeedle = 3;  // trigram tokenizer needs >= 3 characters
 
 const QStringList kBrowseIndexNames{
-    QStringLiteral("idx_books_author"), QStringLiteral("idx_books_title"), QStringLiteral("idx_books_series"),
-    QStringLiteral("idx_books_year_publication"), QStringLiteral("idx_books_added_date"),
+    QStringLiteral("idx_books_series"),
     QStringLiteral("idx_books_book_key"),
     QStringLiteral("idx_books_duplicate_of"),
 };
@@ -197,7 +198,7 @@ bool BookDatabase::open(const QString &databasePath, QString *errorMessage)
     }
 
     m_databasePath = databasePath;
-    registerFunctions();
+    m_hasFold = registerFunctions();
     if (!ensureSchema(errorMessage)) {
         return false;
     }
@@ -392,6 +393,9 @@ bool BookDatabase::ensureBrowseIndexes(QString *errorMessage, bool *rebuilt)
                 return false;
             }
         }
+        // Layout 5 (Libruks-style, size first): no sort indexes at all. Search goes through the
+        // full-text index; sorting the whole library (471k rows) takes ~0.75 s on the query
+        // thread instead of ~0.15 s, filtered result sets are small and stay fast. ~220 MB.
         // Layout 4 (size): no genre/language sort indexes (~120 MB on Librusec; those sorts
         // take ~0.8 s instead of 0.15 s) and no dup_key column + index (~87 MB; duplicates
         // are grouped by title_lc, author_lc through idx_books_title instead).
@@ -411,17 +415,8 @@ bool BookDatabase::ensureBrowseIndexes(QString *errorMessage, bool *rebuilt)
         }
     }
     const QStringList statements{
-        // Replaced by the per-column indexes below (NOCASE only folds ASCII).
         QStringLiteral("DROP INDEX IF EXISTS idx_books_author_title_genre_years"),
-        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_author ON books"
-                       "(author_lc, title_lc, id, year_of_publication, added_date)"),
-        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_title ON books"
-                       "(title_lc, author_lc, id, year_of_publication, added_date)"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_series ON books(series_lc, series_number)"),
-        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_year_publication ON books"
-                       "(year_of_publication, author_lc, title_lc, id, added_date)"),
-        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_added_date ON books"
-                       "(added_date, author_lc, title_lc, id, year_of_publication)"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_book_key ON books(book_key)"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_duplicate_of ON books(duplicate_of)"),
     };
@@ -1394,9 +1389,12 @@ QVector<int> BookDatabase::queryBookIds(const BookFilter &filter,
         }
     }
     // Annotation / keywords: no index (rarely used, long text); fold() is Unicode-aware.
+    // Without fold() (Qt's private SQLite) these two are checked in C++ on the result rows.
+    const QString annotationKey = m_hasFold ? QString() : searchKey(filter.annotation.trimmed());
+    const QString keywordsKey = m_hasFold ? QString() : searchKey(filter.keywords.trimmed());
     const auto addFolded = [&](const char *column, const QString &needle) {
         const QString key = searchKey(needle.trimmed());
-        if (!key.isEmpty()) {
+        if (!key.isEmpty() && m_hasFold) {
             conditions << QStringLiteral("fold(%1) LIKE ? ESCAPE '\\'").arg(QLatin1String(column));
             values << escapeLike(key);
         }
@@ -1432,7 +1430,9 @@ QVector<int> BookDatabase::queryBookIds(const BookFilter &filter,
     }
     orderBy << QStringLiteral("id") + direction;
 
-    QString sql = QStringLiteral("SELECT id FROM books");
+    const bool postFilter = !annotationKey.isEmpty() || !keywordsKey.isEmpty();
+    QString sql = postFilter ? QStringLiteral("SELECT id, annotation, keywords FROM books")
+                             : QStringLiteral("SELECT id FROM books");
     if (!conditions.isEmpty()) {
         sql += QStringLiteral(" WHERE ") + conditions.join(QStringLiteral(" AND "));
     }
@@ -1463,6 +1463,11 @@ QVector<int> BookDatabase::queryBookIds(const BookFilter &filter,
     }
     while (query.next()) {
         const int id = query.value(0).toInt();
+        if (postFilter
+            && ((!annotationKey.isEmpty() && !searchKey(query.value(1).toString()).contains(annotationKey))
+                || (!keywordsKey.isEmpty() && !searchKey(query.value(2).toString()).contains(keywordsKey)))) {
+            continue;
+        }
         if (hidden.isEmpty() || !hidden.contains(id)) {
             ids.push_back(id);
         }
@@ -1619,6 +1624,7 @@ QString BookDatabase::databasePath() const
 
 namespace {
 
+#ifdef FB2LIB_SQLITE_FUNCTIONS
 void sqliteFold(sqlite3_context *context, int argc, sqlite3_value **argv)
 {
     if (argc != 1 || sqlite3_value_type(argv[0]) == SQLITE_NULL) {
@@ -1629,6 +1635,7 @@ void sqliteFold(sqlite3_context *context, int argc, sqlite3_value **argv)
     const QByteArray folded = BookDatabase::searchKey(QString::fromUtf8(text, sqlite3_value_bytes(argv[0]))).toUtf8();
     sqlite3_result_text(context, folded.constData(), int(folded.size()), SQLITE_TRANSIENT);
 }
+#endif
 
 QString nowIso()
 {
@@ -1723,6 +1730,19 @@ QJsonValue jsonOptional(const QVariant &value)
 
 bool BookDatabase::registerFunctions()
 {
+#ifndef FB2LIB_SQLITE_FUNCTIONS
+    return false;  // Qt's SQLite may be a private copy (Windows/macOS): never touch its handle
+#else
+    // The handle belongs to the SQLite inside Qt's QSQLITE plugin. Calling into it from our
+    // libsqlite3 is only valid when both are the same library (Qt built with -system-sqlite,
+    // as on Linux distributions); a different version means a different copy → don't.
+    {
+        QSqlQuery version(m_database);
+        if (!version.exec(QStringLiteral("SELECT sqlite_source_id()")) || !version.next()
+            || version.value(0).toString() != QString::fromLatin1(sqlite3_sourceid())) {
+            return false;
+        }
+    }
     const QVariant handle = m_database.driver()->handle();
     if (!handle.isValid() || qstrcmp(handle.typeName(), "sqlite3*") != 0) {
         return false;
@@ -1730,6 +1750,7 @@ bool BookDatabase::registerFunctions()
     sqlite3 *db = *static_cast<sqlite3 *const *>(handle.data());
     return db && sqlite3_create_function_v2(db, "fold", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nullptr,
                                             sqliteFold, nullptr, nullptr, nullptr) == SQLITE_OK;
+#endif
 }
 
 QString BookDatabase::storedArchivePath(const QString &absolutePath) const

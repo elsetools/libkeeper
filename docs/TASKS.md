@@ -56,6 +56,10 @@ v3 → v4 migration on the real DB: 17 s.
 Size (index layout 4): dropped `dup_key` (+ index, duplicates grouped by `title_lc, author_lc`) and the
 genre/language sort indexes: 871 → 658 MB (705 MB after the INPX data is filled in). Cost: sorting the
 whole table by genre/language 145 → 785 ms in the desktop, a 50-row web page sorted by genre ≈ 120 ms.
+Layout 5 (Libruks-style, no sort indexes): 705 → 472 MB with INPX data; whole-library sorts
+0.56–0.69 s, searches/filters unchanged (FTS), web pages ≈ 120 ms. Portable: the `fold()` SQL function
+is only used where Qt uses the system SQLite (`FB2LIB_SQLITE_FUNCTIONS`, default on for Linux);
+elsewhere annotation/keyword filters run in C++.
 On btrfs, per-file zstd compression stores it in ≈ 236 MB (`btrfs property set <db> compression zstd`
 + `btrfs filesystem defragment -czstd <db>`).
 

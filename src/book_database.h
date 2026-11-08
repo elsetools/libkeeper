@@ -174,6 +174,7 @@ private:
     bool m_batchFullRebuild = false;
     bool m_batchChangedBooks = false;
     QHash<QString, int> m_authorIds;  // cache during a batch
+    bool m_hasFold = false;           // fold() SQL function registered (see registerFunctions)
     mutable QString m_libraryRoot;    // cleaned absoluteLibraryPath, "" = paths stay absolute
     // Loaded at beginBatch; applied to every inserted book.
     QHash<QString, QString> m_authorAliases;  // searchKey(from) → to
