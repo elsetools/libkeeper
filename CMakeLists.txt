@@ -19,6 +19,7 @@ include(CTest)
 # Core library code shared by the app and the tests (no widgets).
 add_library(fb2lib_core STATIC
     src/archive_scanner.cpp
+    src/book_content.cpp
     src/book_database.cpp
     src/book_table_model.cpp
     src/genre_catalog.cpp
@@ -92,3 +93,13 @@ add_test(NAME fb2lib_zip_inpx_tests COMMAND $<TARGET_FILE:fb2lib_zip_inpx_tests>
 target_include_directories(fb2lib_library_tests PRIVATE src)
 
 add_test(NAME fb2lib_library_tests COMMAND $<TARGET_FILE:fb2lib_library_tests>)
+
+qt_add_executable(fb2lib_book_content_tests
+    tests/tst_book_content.cpp
+)
+target_link_libraries(fb2lib_book_content_tests PRIVATE
+    fb2lib_core
+    Qt6::Test
+)
+target_include_directories(fb2lib_book_content_tests PRIVATE src)
+add_test(NAME fb2lib_book_content_tests COMMAND $<TARGET_FILE:fb2lib_book_content_tests>)

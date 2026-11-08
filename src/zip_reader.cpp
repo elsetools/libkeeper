@@ -397,55 +397,83 @@ QByteArray ZipReader::readEntryChain(const QString &archivePath, const QStringLi
     return payload;
 }
 
-QByteArray ZipWriter::singleEntryZip(const QString &entryName, const QByteArray &content, QString *errorMessage)
+namespace {
+
+bool deflateRaw(const QByteArray &content, QByteArray *compressed, QString *errorMessage)
 {
-    QByteArray compressed;
-    compressed.resize(qsizetype(compressBound(uLong(content.size()))) + 64);
+    compressed->resize(qsizetype(compressBound(uLong(content.size()))) + 64);
     z_stream stream{};
     if (deflateInit2(&stream, Z_BEST_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 9, Z_DEFAULT_STRATEGY) != Z_OK) {
         setError(errorMessage, QStringLiteral("deflateInit failed"));
-        return {};
+        return false;
     }
     stream.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(content.constData()));
     stream.avail_in = uInt(content.size());
-    stream.next_out = reinterpret_cast<Bytef *>(compressed.data());
-    stream.avail_out = uInt(compressed.size());
+    stream.next_out = reinterpret_cast<Bytef *>(compressed->data());
+    stream.avail_out = uInt(compressed->size());
     const int rc = deflate(&stream, Z_FINISH);
     const qsizetype compressedSize = qsizetype(stream.total_out);
     deflateEnd(&stream);
     if (rc != Z_STREAM_END) {
         setError(errorMessage, QStringLiteral("deflate failed (%1)").arg(rc));
-        return {};
+        return false;
     }
-    compressed.resize(compressedSize);
+    compressed->resize(compressedSize);
+    return true;
+}
 
-    const QByteArray name = entryName.toUtf8();
-    const quint32 crc = quint32(::crc32(0L, reinterpret_cast<const Bytef *>(content.constData()), uInt(content.size())));
+} // namespace
+
+QByteArray ZipWriter::archive(const QList<Entry> &entries, QString *errorMessage)
+{
     const QDateTime now = QDateTime::currentDateTime();
     const quint16 dosTime = quint16((now.time().hour() << 11) | (now.time().minute() << 5) | (now.time().second() / 2));
     const quint16 dosDate = quint16(((now.date().year() - 1980) << 9) | (now.date().month() << 5) | now.date().day());
 
     QByteArray out;
-    auto put16 = [&out](quint16 v) { char b[2]; qToLittleEndian(v, b); out.append(b, 2); };
-    auto put32 = [&out](quint32 v) { char b[4]; qToLittleEndian(v, b); out.append(b, 4); };
+    QByteArray central;
+    auto put16 = [](QByteArray &b, quint16 v) { char c[2]; qToLittleEndian(v, c); b.append(c, 2); };
+    auto put32 = [](QByteArray &b, quint32 v) { char c[4]; qToLittleEndian(v, c); b.append(c, 4); };
 
-    // local file header
-    put32(kLocalHeaderSig); put16(20); put16(0x0800); put16(8); put16(dosTime); put16(dosDate);
-    put32(crc); put32(quint32(compressed.size())); put32(quint32(content.size()));
-    put16(quint16(name.size())); put16(0);
-    out.append(name);
-    out.append(compressed);
+    for (const Entry &entry : entries) {
+        QByteArray data;
+        const quint16 method = entry.store ? 0 : 8;
+        if (entry.store) {
+            data = entry.content;
+        } else if (!deflateRaw(entry.content, &data, errorMessage)) {
+            return {};
+        }
+        const QByteArray name = entry.name.toUtf8();
+        const quint32 crc = quint32(::crc32(0L, reinterpret_cast<const Bytef *>(entry.content.constData()),
+                                            uInt(entry.content.size())));
+        const quint32 offset = quint32(out.size());
 
-    // central directory
+        // local file header
+        put32(out, kLocalHeaderSig); put16(out, 20); put16(out, 0x0800); put16(out, method);
+        put16(out, dosTime); put16(out, dosDate);
+        put32(out, crc); put32(out, quint32(data.size())); put32(out, quint32(entry.content.size()));
+        put16(out, quint16(name.size())); put16(out, 0);
+        out.append(name);
+        out.append(data);
+
+        // central directory record
+        put32(central, kCentralHeaderSig); put16(central, 20); put16(central, 20); put16(central, 0x0800);
+        put16(central, method); put16(central, dosTime); put16(central, dosDate);
+        put32(central, crc); put32(central, quint32(data.size())); put32(central, quint32(entry.content.size()));
+        put16(central, quint16(name.size())); put16(central, 0); put16(central, 0); put16(central, 0);
+        put16(central, 0); put32(central, 0); put32(central, offset);
+        central.append(name);
+    }
+
     const quint32 cdOffset = quint32(out.size());
-    put32(kCentralHeaderSig); put16(20); put16(20); put16(0x0800); put16(8); put16(dosTime); put16(dosDate);
-    put32(crc); put32(quint32(compressed.size())); put32(quint32(content.size()));
-    put16(quint16(name.size())); put16(0); put16(0); put16(0); put16(0); put32(0); put32(0);
-    out.append(name);
-    const quint32 cdSize = quint32(out.size()) - cdOffset;
-
-    // end of central directory
-    put32(kEndOfCentralDirSig); put16(0); put16(0); put16(1); put16(1);
-    put32(cdSize); put32(cdOffset); put16(0);
+    out.append(central);
+    put32(out, kEndOfCentralDirSig); put16(out, 0); put16(out, 0);
+    put16(out, quint16(entries.size())); put16(out, quint16(entries.size()));
+    put32(out, quint32(central.size())); put32(out, cdOffset); put16(out, 0);
     return out;
+}
+
+QByteArray ZipWriter::singleEntryZip(const QString &entryName, const QByteArray &content, QString *errorMessage)
+{
+    return archive({Entry{entryName, content, false}}, errorMessage);
 }

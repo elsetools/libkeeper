@@ -39,10 +39,12 @@ public:
                                const ProgressCallback &progressCallback = {},
                                const FileCallback &fileCallback = {});
 
-    // Raw .fb2 bytes of a book (plain file or zip member chain).
+    // Raw bytes of a book (.fb2 or .epub; plain file or zip member chain).
     static QByteArray readBook(const BookRecord &record, QString *errorMessage);
     // Writes the book to destinationPath (unique name if taken). asZip → destination gets
     // ".zip" appended and contains the .fb2 deflated. Returns the final path in *finalPath.
+    // EPUB (record.format == "epub"): never zipped; a ".fb2" / ".fb2.zip" / ".zip" extension of
+    // destinationPath is replaced by ".epub" (and ".epub" is appended when missing).
     static bool exportBook(const BookRecord &record, const QString &destinationPath, QString *errorMessage,
                            bool asZip = false, QString *finalPath = nullptr);
 
@@ -53,5 +55,7 @@ public:
 
     static bool isArchiveFile(const QString &filePath);
     static bool isFb2File(const QString &filePath);
+    static bool isEpubFile(const QString &filePath);
+    static bool isBookFile(const QString &filePath);  // .fb2 or .epub
     static BookRecord parseFb2(const QByteArray &data, const QString &archivePath, const QString &entryPath);
 };

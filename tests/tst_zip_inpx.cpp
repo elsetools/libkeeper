@@ -11,6 +11,7 @@
 #include <zlib.h>
 
 #include "archive_scanner.h"
+#include "book_content.h"
 #include "book_database.h"
 #include "inpx_catalog.h"
 #include "zip_reader.h"
@@ -67,6 +68,31 @@ QByteArray storedZip(const QList<QPair<QString, QByteArray>> &members, bool with
     return out;
 }
 
+QByteArray epubBook(const QString &title, const QString &author, bool withCover)
+{
+    const QString opf = QStringLiteral(
+        "<?xml version=\"1.0\"?><package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\">"
+        "<metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>%1</dc:title>"
+        "<dc:creator>%2</dc:creator><dc:language>en</dc:language><dc:subject>Fantasy</dc:subject></metadata>"
+        "<manifest>%3</manifest></package>")
+        .arg(title, author,
+             withCover ? QStringLiteral("<item id=\"c\" href=\"img/c.png\" media-type=\"image/png\" "
+                                        "properties=\"cover-image\"/>")
+                       : QString());
+    QList<ZipWriter::Entry> entries{
+        {QStringLiteral("mimetype"), "application/epub+zip", true},
+        {QStringLiteral("META-INF/container.xml"),
+         "<container><rootfiles><rootfile full-path=\"OPS/book.opf\" "
+         "media-type=\"application/oebps-package+xml\"/></rootfiles></container>",
+         false},
+        {QStringLiteral("OPS/book.opf"), opf.toUtf8(), false}};
+    if (withCover) {
+        entries << ZipWriter::Entry{QStringLiteral("OPS/img/c.png"), QByteArray("\x89PNG\r\n\x1A\nfake", 12), false};
+    }
+    QString error;
+    return ZipWriter::archive(entries, &error);
+}
+
 bool writeFile(const QString &path, const QByteArray &data)
 {
     QDir().mkpath(QFileInfo(path).absolutePath());
@@ -96,6 +122,8 @@ private slots:
     void zip_detectsCorruption();
     void scanner_readsNestedArchiveAndMetadata();
     void export_plainAndZip();
+    void scanner_indexesEpub();
+    void export_epub();
     void inpx_importAndVerify();
     void duplicates_hiddenKeepsLargest();
     void fulltext_followsIncrementalChanges();
@@ -215,6 +243,91 @@ void TestZipInpx::export_plainAndZip()
     ZipReader reader;
     QVERIFY(reader.openFile(finalPath, &error));
     QCOMPARE(reader.read(QStringLiteral("T.fb2"), &error), book);
+}
+
+void TestZipInpx::scanner_indexesEpub()
+{
+    QTemporaryDir tmp;
+    const QString library = ArchiveScanner::canonicalDirectory(tmp.path());
+    const QByteArray book = fb2(QStringLiteral("Fb2 Book"), QStringLiteral("A"), QStringLiteral("B"));
+    const QByteArray zipped = epubBook(QStringLiteral("Zipped Epub"), QStringLiteral("Ann Author"), true);
+    const QByteArray nested = epubBook(QStringLiteral("Nested Epub"), QStringLiteral("Nes Ted"), false);
+    const QByteArray plain = epubBook(QStringLiteral("Plain Epub"), QStringLiteral("Pla In"), true);
+    QVERIFY(writeFile(library + QStringLiteral("/mixed.zip"),
+                      storedZip({{QStringLiteral("1.fb2"), book},
+                                 {QStringLiteral("2.epub"), zipped},
+                                 {QStringLiteral("3.zip"), storedZip({{QStringLiteral("3.epub"), nested}})},
+                                 {QStringLiteral("4.epub"), QByteArray("broken epub")}})));
+    QVERIFY(writeFile(library + QStringLiteral("/sub/plain.epub"), plain));
+    QVERIFY(writeFile(library + QStringLiteral("/sub/ignored.txt"), "x"));
+
+    const QStringList files = ArchiveScanner::listScannableFiles(library);
+    QCOMPARE(files.size(), 2);
+    const IncrementalScanPlan plan = ArchiveScanner::planIncrementalScan(library, {});
+    QCOMPARE(plan.newFiles.size(), 2);
+
+    const ScanResult result = ArchiveScanner::scanFiles(library, files);
+    QCOMPARE(result.books.size(), 5);
+    QHash<QString, BookRecord> byTitle;
+    for (const BookRecord &record : result.books) {
+        byTitle.insert(record.title, record);
+    }
+    QCOMPARE(byTitle.value(QStringLiteral("Fb2 Book")).format, QStringLiteral("fb2"));
+
+    const BookRecord zippedRecord = byTitle.value(QStringLiteral("Zipped Epub"));
+    QCOMPARE(zippedRecord.format, QStringLiteral("epub"));
+    QCOMPARE(zippedRecord.entryPath, QStringLiteral("2.epub"));
+    QCOMPARE(zippedRecord.author, QStringLiteral("Ann Author"));
+    QCOMPARE(zippedRecord.genre, QStringLiteral("Fantasy"));
+    QCOMPARE(zippedRecord.language, QStringLiteral("en"));
+    QCOMPARE(zippedRecord.libId, QStringLiteral("2"));
+    QCOMPARE(zippedRecord.bookSize, qint64(zipped.size()));
+
+    const BookRecord nestedRecord = byTitle.value(QStringLiteral("Nested Epub"));
+    QCOMPARE(nestedRecord.format, QStringLiteral("epub"));
+    QCOMPARE(nestedRecord.entryPath, QStringLiteral("3.zip") + QChar(0x1f) + QStringLiteral("3.epub"));
+
+    const BookRecord brokenRecord = byTitle.value(QStringLiteral("4"));  // title falls back to the file name
+    QCOMPARE(brokenRecord.format, QStringLiteral("epub"));
+    QCOMPARE(result.warnings.size(), 1);
+
+    const BookRecord plainRecord = byTitle.value(QStringLiteral("Plain Epub"));
+    QCOMPARE(plainRecord.format, QStringLiteral("epub"));
+    QCOMPARE(plainRecord.entryPath, QString());
+    QCOMPARE(plainRecord.archivePath, library + QStringLiteral("/sub/plain.epub"));
+
+    QString error;
+    QCOMPARE(ArchiveScanner::readBook(nestedRecord, &error), nested);
+    QCOMPARE(ArchiveScanner::readBook(plainRecord, &error), plain);
+    const BookContent::Cover cover =
+        BookContent::bookCover(ArchiveScanner::readBook(zippedRecord, &error), zippedRecord.format);
+    QVERIFY(cover.isValid());
+    QCOMPARE(cover.mimeType, QStringLiteral("image/png"));
+    QVERIFY(!BookContent::bookCover(ArchiveScanner::readBook(nestedRecord, &error), nestedRecord.format).isValid());
+}
+
+void TestZipInpx::export_epub()
+{
+    QTemporaryDir tmp;
+    const QByteArray book = epubBook(QStringLiteral("E"), QStringLiteral("A B"), false);
+    const QString archive = tmp.filePath(QStringLiteral("lib/a.zip"));
+    QVERIFY(writeFile(archive, storedZip({{QStringLiteral("7.epub"), book}})));
+    BookRecord record;
+    record.archivePath = archive;
+    record.entryPath = QStringLiteral("7.epub");
+    record.format = QStringLiteral("epub");
+
+    QString error;
+    QString finalPath;
+    // The caller's ".fb2" template extension follows the format; asZip is ignored for EPUB.
+    QVERIFY2(ArchiveScanner::exportBook(record, tmp.filePath(QStringLiteral("out/A B/E.fb2")), &error, true, &finalPath),
+             qPrintable(error));
+    QCOMPARE(finalPath, tmp.filePath(QStringLiteral("out/A B/E.epub")));
+    QFile file(finalPath);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), book);
+    QVERIFY(ArchiveScanner::exportBook(record, tmp.filePath(QStringLiteral("out/A B/E")), &error, false, &finalPath));
+    QCOMPARE(finalPath, tmp.filePath(QStringLiteral("out/A B/E_1.epub")));
 }
 
 void TestZipInpx::inpx_importAndVerify()

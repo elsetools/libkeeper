@@ -1,5 +1,6 @@
 #include "archive_scanner.h"
 
+#include "book_content.h"
 #include "zip_reader.h"
 
 #include <QDateTime>
@@ -94,6 +95,25 @@ QString libIdFromEntry(const QString &entryOrPath)
     return digits.match(leaf).hasMatch() ? leaf : QString();
 }
 
+// Parses one book file (fb2 or epub, chosen by the file name) found at archivePath/entryPath.
+BookRecord parseBookFile(const QByteArray &data, const QString &archivePath, const QString &entryPath,
+                         QStringList *warnings, const QString &warningLabel)
+{
+    const QString leaf = entryPath.isEmpty() ? archivePath : ArchiveScanner::leafEntryName(entryPath);
+    if (!ArchiveScanner::isEpubFile(leaf)) {
+        return ArchiveScanner::parseFb2(data, archivePath, entryPath);
+    }
+    BookRecord record;
+    record.archivePath = archivePath;
+    record.entryPath = entryPath;
+    record.libId = libIdFromEntry(entryPath.isEmpty() ? archivePath : entryPath);
+    QString error;
+    if (!BookContent::parseEpub(data, &record, &error) && warnings) {
+        *warnings << QStringLiteral("%1: %2").arg(warningLabel, error);
+    }
+    return record;
+}
+
 struct ArchiveScanContext {
     QString relativePath;
     QString absolutePath;
@@ -113,7 +133,7 @@ void scanZip(ZipReader &zip, const QStringList &chain, ArchiveScanContext &conte
     }
 
     for (const ZipEntry &entry : zip.entries()) {
-        const bool isBook = ArchiveScanner::isFb2File(entry.name);
+        const bool isBook = ArchiveScanner::isBookFile(entry.name);
         const bool isArchive = ArchiveScanner::isArchiveFile(entry.name);
         if (entry.isDirectory() || (!isBook && !isArchive)) {
             continue;
@@ -133,7 +153,9 @@ void scanZip(ZipReader &zip, const QStringList &chain, ArchiveScanContext &conte
 
         if (isBook) {
             const QString entryPath = ArchiveScanner::joinEntryPath(entryChain);
-            BookRecord record = ArchiveScanner::parseFb2(payload, context.absolutePath, entryPath);
+            BookRecord record = parseBookFile(payload, context.absolutePath, entryPath, &context.warnings,
+                                              QStringLiteral("%1 (%2)").arg(context.relativePath,
+                                                                            entryChain.join(QStringLiteral(" :: "))));
             record.archivePath = context.absolutePath;
             record.entryPath = entryPath;
             record.yearAddedToLibrary = context.yearAdded;
@@ -189,7 +211,7 @@ QStringList ArchiveScanner::listScannableFiles(const QString &directoryPath, con
     QDirIterator it(directoryPath, QDir::Files, QDirIterator::Subdirectories);
     while (it.hasNext()) {
         const QString filePath = it.next();
-        if (!isFb2File(filePath) && !isArchiveFile(filePath)) {
+        if (!isBookFile(filePath) && !isArchiveFile(filePath)) {
             continue;
         }
         const QString normalizedPath = canonicalScannablePath(filePath);
@@ -198,7 +220,7 @@ QStringList ArchiveScanner::listScannableFiles(const QString &directoryPath, con
         }
         seenFiles.insert(normalizedPath);
 
-        if (isFb2File(filePath)) {
+        if (isBookFile(filePath)) {
             if (!partialScan) {
                 filesToScan << normalizedPath;
             }
@@ -290,13 +312,14 @@ ScanResult ArchiveScanner::scanFiles(const QString &directoryPath,
         QList<BookRecord> books;
         QStringList warnings;
 
-        if (isFb2File(filePath)) {
+        if (isBookFile(filePath)) {
             QFile file(filePath);
             if (!file.open(QIODevice::ReadOnly)) {
                 warnings << QStringLiteral("%1: %2").arg(filePath, file.errorString());
                 fileState.fullyScanned = false;
             } else {
-                BookRecord record = parseFb2(file.readAll(), filePath, QString());
+                BookRecord record = parseBookFile(file.readAll(), filePath, QString(), &warnings,
+                                                  fileState.pathToArchive);
                 record.yearAddedToLibrary = currentYear;
                 record.archivePath = filePath;
                 record.entryPath.clear();
@@ -369,7 +392,22 @@ bool ArchiveScanner::exportBook(const BookRecord &record, const QString &destina
 
     QByteArray output = payload;
     QString target = destinationPath;
-    if (asZip) {
+    const bool epub = record.format.compare(QStringLiteral("epub"), Qt::CaseInsensitive) == 0;
+    if (epub) {
+        // The extension follows the format ("Author/Title.fb2" → "Author/Title.epub"); never zipped.
+        const QFileInfo info(target);
+        const QString suffix = info.suffix();
+        if (suffix.compare(QStringLiteral("fb2"), Qt::CaseInsensitive) == 0
+            || suffix.compare(QStringLiteral("zip"), Qt::CaseInsensitive) == 0) {
+            target.chop(suffix.size() + 1);
+            if (target.endsWith(QStringLiteral(".fb2"), Qt::CaseInsensitive)) {
+                target.chop(4);
+            }
+        }
+        if (!target.endsWith(QStringLiteral(".epub"), Qt::CaseInsensitive)) {
+            target += QStringLiteral(".epub");
+        }
+    } else if (asZip) {
         const QString innerName = QFileInfo(destinationPath).fileName();
         output = ZipWriter::singleEntryZip(innerName, payload, &readError);
         if (output.isEmpty()) {
@@ -430,12 +468,23 @@ bool ArchiveScanner::isFb2File(const QString &filePath)
     return filePath.endsWith(QStringLiteral(".fb2"), Qt::CaseInsensitive);
 }
 
+bool ArchiveScanner::isEpubFile(const QString &filePath)
+{
+    return filePath.endsWith(QStringLiteral(".epub"), Qt::CaseInsensitive);
+}
+
+bool ArchiveScanner::isBookFile(const QString &filePath)
+{
+    return isFb2File(filePath) || isEpubFile(filePath);
+}
+
 BookRecord ArchiveScanner::parseFb2(const QByteArray &data, const QString &archivePath, const QString &entryPath)
 {
     BookRecord record;
     record.archivePath = archivePath;
     record.entryPath = entryPath;
     record.bookSize = data.size();
+    record.format = QStringLiteral("fb2");
     record.libId = libIdFromEntry(entryPath.isEmpty() ? archivePath : entryPath);
 
     enum class Section { None, TitleInfo, DocumentInfo, PublishInfo };
