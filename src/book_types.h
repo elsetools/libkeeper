@@ -27,6 +27,12 @@ struct BookRecord {
     QString libId;            // Librusec id (numeric file name / INPX LIBID)
     QString libDate;          // YYYY-MM-DD (INPX)
     QString keywords;
+
+    // schema v4
+    QString format = QStringLiteral("fb2");  // "fb2" | "epub"
+    QString bookKey;          // stable identity (docs/schema.md "Book identity"); set by BookDatabase
+    QString addedDate;        // YYYY-MM-DD the book appeared in the library
+    int libRate = 0;          // Librusec rating 1..5 (INPX), 0 = none
 };
 
 // One scanned source file (a .zip archive or a plain .fb2 file).
