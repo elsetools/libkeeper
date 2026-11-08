@@ -30,6 +30,29 @@ Notes
 - Genre names without an established translation (worth a native-speaker review):
   `det_cozy`, `nsf`, `family`, `equ_history`, `foreign_desc`, `popular_business`, `story`.
 
+## Features imported from other managers (MyHomeLib, Libruks, mylibrary) — schema v4
+
+| Feature | Status | Notes |
+|---|---|---|
+| Covers | done | desktop details panel (loaded off the GUI thread), web book page, OPDS image links |
+| Ratings, read marks, notes, groups (Favorites) | done | keyed by `book_key`, survive rescans and full rebuilds; JSON backup/restore |
+| Librusec rating | done | from INPX LIBRATE; hollow stars in the Rating column |
+| Search everything | done | `пуш евг` → «Евгений Онегин»; FTS5 MATCH, same in web (`q`) |
+| Open in reader | done | system default or a command per format (`%f`) |
+| New arrivals | done | `added_date` = Librusec date (INPX) or first seen; "added in last N days", OPDS `/opds/new` |
+| lib.rus.ec link | done | details panel, context menu, web |
+| Export as EPUB | done | external converter (`ebook-convert %in %out` by default) |
+| Write corrections into exported .fb2 | done | rewrites `<title-info>` only when DB metadata differs |
+| Edit book details, rename/merge authors and series | done | `user_edits`, `author_aliases`, `series_aliases`; re-applied on rescan; "undo my corrections" |
+| Saved searches + more filters | done | annotation/keywords (`fold()` SQL function, full scan), format, ratings, read, group |
+| EPUB indexing | done | plain and inside zips (nested), OPF metadata + cover |
+| Library profiles | done | per profile: DB, export folder/template/format, presets |
+| Statistics, book list export (HTML/CSV) | done | Tools menu |
+| INPX auto-update | done | newest `.inpx` next to the library applied after each update (once per file); `--sync-inpx`; 471,221 books dated in 27 s |
+| Moved library | done | `archive_path` relative to the library root; Tools → Library folder moved…, prompt on open |
+
+v3 → v4 migration on the real DB: 17 s, size unchanged (≈ 870 MB).
+
 ## Web interface (Rust, `web/`) — see [web.md](web.md)
 
 | # | Task | Status |
@@ -48,7 +71,8 @@ Notes
 
 ## Open
 
-- Try the OPDS catalog in KOReader / PocketBook / FBReader.
+- Try the OPDS catalog (now with covers and groups) in KOReader / PocketBook / FBReader.
+- Export as EPUB needs a converter installed (Calibre's `ebook-convert`); not bundled.
 - Build and run the Docker image.
 - Optional: smaller DB (drop the tie-breaker columns from sort indexes) if disk matters more
   than ~80 ms sorts.

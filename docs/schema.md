@@ -238,8 +238,10 @@ fb2lib --rebuild <db.sqlite> <library-folder> [--threads N]
 fb2lib --import-inpx <db.sqlite> <file.inpx> <library-folder>
 fb2lib --verify-inpx <db.sqlite> <file.inpx>
 fb2lib --vacuum <db.sqlite>
+fb2lib --sync-inpx <db.sqlite> [--force]
 ```
 
 Output is line-based on stdout: `PROGRESS <processed> <total>` during the scan, then
-`DONE books=<n> files=<n> removed=<n> warnings=<n>`. Warnings go to stderr as `WARNING <text>`.
+`DONE books=<n> files=<n> removed=<n> warnings=<n>`, then `CATALOG updated=<n> <inpx>` /
+`CATALOG unchanged <inpx>` / `CATALOG none` (INPX auto-sync). Warnings go to stderr as `WARNING <text>`.
 The exit code is 0 on success and non-zero on error.

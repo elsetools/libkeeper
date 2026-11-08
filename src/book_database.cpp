@@ -1,6 +1,7 @@
 #include "book_database.h"
 
 #include "archive_scanner.h"
+#include "book_content.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -2178,10 +2179,18 @@ bool BookDatabase::clearEdits(const QVector<int> &bookIds, QString *errorMessage
         // Restore the values from the file (aliases still apply).
         QString readError;
         const QByteArray data = ArchiveScanner::readBook(it.value(), &readError);
-        if (data.isEmpty() || it.value().format != QStringLiteral("fb2")) {
+        if (data.isEmpty()) {
             continue;  // restored by the next rescan of that archive
         }
-        BookRecord original = ArchiveScanner::parseFb2(data, it.value().archivePath, it.value().entryPath);
+        BookRecord original;
+        if (it.value().format == QStringLiteral("epub")) {
+            original.archivePath = it.value().archivePath;
+            original.entryPath = it.value().entryPath;
+            QString parseError;
+            BookContent::parseEpub(data, &original, &parseError);
+        } else {
+            original = ArchiveScanner::parseFb2(data, it.value().archivePath, it.value().entryPath);
+        }
         original.bookKey = it.value().bookKey;
         if (original.title.isEmpty()) {
             continue;
