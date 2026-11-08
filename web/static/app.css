@@ -54,7 +54,13 @@ form.login label { display: flex; flex-direction: column; gap: 4px; }
 progress { width: 100%; max-width: 600px; height: 1.2em; }
 pre.messages { white-space: pre-wrap; font-size: .85em; color: var(--muted); }
 #update-status { margin-top: 16px; }
+img.cover { float: right; max-width: 40%; max-height: 360px; margin: 0 0 12px 16px; border: 1px solid var(--line); border-radius: 4px; }
+img.cover.missing { display: none; }
+small.rate, dd.rate, dd.rating { color: #c88a00; letter-spacing: 1px; }
+p.review { white-space: pre-wrap; }
+ul.groups { line-height: 1.8; }
 @media (max-width: 700px) {
+  img.cover { float: none; display: block; max-width: 60%; margin: 0 0 12px; }
   .hide-sm { display: none; }
   body { font-size: 14px; }
   main { padding: 8px; }

@@ -40,6 +40,10 @@ CREATE TABLE books (
     keywords              TEXT,
     dup_key               TEXT,
     duplicate_of          INTEGER,
+    format                TEXT NOT NULL DEFAULT 'fb2',
+    book_key              TEXT NOT NULL,
+    added_date            TEXT,
+    lib_rate              INTEGER,
     UNIQUE(archive_path, entry_path)
 );
 
@@ -75,6 +79,40 @@ CREATE TABLE scanned_archives (
 
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
 
+CREATE TABLE user_books (
+    book_key   TEXT PRIMARY KEY,
+    rating     INTEGER NOT NULL DEFAULT 0,
+    read       INTEGER NOT NULL DEFAULT 0,
+    read_date  TEXT,
+    review     TEXT,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE user_groups (
+    id      INTEGER PRIMARY KEY,
+    name    TEXT NOT NULL UNIQUE,
+    builtin INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE user_group_books (
+    group_id INTEGER NOT NULL,
+    book_key TEXT NOT NULL,
+    added_at TEXT NOT NULL,
+    PRIMARY KEY (group_id, book_key)
+);
+CREATE TABLE user_edits (
+    book_key      TEXT PRIMARY KEY,
+    title         TEXT,
+    authors       TEXT,
+    genres        TEXT,
+    series        TEXT,
+    series_number INTEGER,
+    language      TEXT,
+    year          INTEGER,
+    updated_at    TEXT NOT NULL
+);
+CREATE TABLE author_aliases (from_lc TEXT PRIMARY KEY, to_name TEXT NOT NULL);
+CREATE TABLE series_aliases (from_lc TEXT PRIMARY KEY, to_name TEXT NOT NULL);
+INSERT INTO user_groups (id, name, builtin) VALUES (1, 'Favorites', 1);
+
 CREATE INDEX idx_books_author ON books(author_lc, title_lc);
 CREATE INDEX idx_books_title ON books(title_lc, author_lc);
 CREATE INDEX idx_books_genre ON books(genre_lc, author_lc, title_lc);
@@ -82,6 +120,8 @@ CREATE INDEX idx_books_language ON books(language_lc, author_lc, title_lc);
 CREATE INDEX idx_books_series ON books(series_lc, series_number);
 CREATE INDEX idx_books_year_publication ON books(year_of_publication, author_lc, title_lc);
 CREATE INDEX idx_books_year_added ON books(year_added_to_library, author_lc, title_lc);
+CREATE INDEX idx_books_book_key ON books(book_key);
+CREATE INDEX idx_books_added_date ON books(added_date, author_lc, title_lc, id, year_of_publication);
 CREATE INDEX idx_books_dup_key ON books(dup_key);
 CREATE INDEX idx_books_duplicate_of ON books(duplicate_of);
 CREATE INDEX idx_book_authors_author ON book_authors(author_id);
@@ -140,6 +180,20 @@ pub struct B {
     pub duplicate_of: Option<i64>,
     pub annotation: Option<&'static str>,
     pub lib_date: Option<&'static str>,
+    /// '' = fb2 (column default).
+    pub format: &'static str,
+    /// Defaults to lib_date, else "<added>-06-01".
+    pub added_date: Option<&'static str>,
+    pub lib_id: Option<&'static str>,
+    pub lib_rate: Option<i64>,
+}
+
+/// docs/schema.md "Book identity".
+pub fn book_key(lib_id: Option<&str>, archive: &str, entry: &str) -> String {
+    match lib_id.filter(|s| !s.is_empty()) {
+        Some(id) => format!("lib:{id}"),
+        None => format!("file:{archive}\u{1f}{entry}"),
+    }
 }
 
 pub struct Fixture {
@@ -151,7 +205,7 @@ pub struct Fixture {
     pub ids: std::collections::HashMap<&'static str, i64>,
 }
 
-fn insert(conn: &Connection, b: &B) -> i64 {
+pub fn insert(conn: &Connection, b: &B) -> i64 {
     let author = if b.authors.is_empty() { None } else { Some(b.authors.join(", ")) };
     let genre = if b.genres.is_empty() { None } else { Some(b.genres.join(", ")) };
     let lc = |s: &Option<String>| s.as_deref().map(search_key);
@@ -160,8 +214,9 @@ fn insert(conn: &Connection, b: &B) -> i64 {
     conn.execute(
         "INSERT INTO books (title, author, genre, series, series_number, year_of_publication, \
          year_added_to_library, language, archive_path, entry_path, title_lc, author_lc, genre_lc, \
-         language_lc, series_lc, annotation, book_size, doc_id, lib_id, lib_date, keywords, dup_key, duplicate_of) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,NULL,NULL,?18,NULL,?19,?20)",
+         language_lc, series_lc, annotation, book_size, doc_id, lib_id, lib_date, keywords, dup_key, duplicate_of, \
+         format, book_key, added_date, lib_rate) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,NULL,?21,?18,NULL,?19,?20,?22,?23,?24,?25)",
         params![
             b.title,
             author,
@@ -183,6 +238,14 @@ fn insert(conn: &Connection, b: &B) -> i64 {
             b.lib_date,
             format!("{}\u{1f}{}", title_lc, author_lc.clone().unwrap_or_default()),
             b.duplicate_of,
+            b.lib_id,
+            if b.format.is_empty() { "fb2" } else { b.format },
+            book_key(b.lib_id, &b.archive, &b.entry),
+            b.added_date
+                .map(str::to_owned)
+                .or_else(|| b.lib_date.map(str::to_owned))
+                .or_else(|| b.added.map(|y| format!("{y}-06-01"))),
+            b.lib_rate,
         ],
     )
     .unwrap();
@@ -206,7 +269,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { fts_valid: true, schema_version: "3" }
+        Opts { fts_valid: true, schema_version: "4" }
     }
 }
 
@@ -252,7 +315,8 @@ pub fn fixture_with(opts: Opts) -> Fixture {
     set("lastScan", "2024-05-01T12:00:00");
     set("ftsValid", if opts.fts_valid { "1" } else { "0" });
 
-    let a = archive.to_str().unwrap().to_owned();
+    // archive_path is relative to the library root (schema v4).
+    let a = "fb2-001000-001010.zip".to_owned();
     let mut ids = std::collections::HashMap::new();
     let mut files = Vec::new();
     let mut add = |key: &'static str, b: B, data: Option<Vec<u8>>| {
@@ -291,7 +355,8 @@ pub fn fixture_with(opts: Opts) -> Fixture {
             year: Some(1876),
             added: Some(2021),
             language: Some("ru"),
-            archive: a.clone(),
+            // An absolute path inside the library root is still accepted.
+            archive: archive.to_str().unwrap().to_owned(),
             entry: "1002.fb2".into(),
             ..Default::default()
         },
@@ -321,7 +386,7 @@ pub fn fixture_with(opts: Opts) -> Fixture {
             year: Some(1961),
             added: Some(2023),
             language: Some("pl"),
-            archive: lib.join("plain/1003.fb2").to_str().unwrap().into(),
+            archive: "plain/1003.fb2".into(),
             entry: String::new(),
             duplicate_of: Some(sol),
             ..Default::default()
@@ -363,14 +428,14 @@ pub fn fixture_with(opts: Opts) -> Fixture {
         B {
             title: "Traversal",
             authors: &["Mallory"],
-            archive: format!("{}/../outside/evil.fb2", lib.display()),
+            archive: "../outside/evil.fb2".into(),
             ..Default::default()
         },
         None,
     );
     add(
         "symlink",
-        B { title: "Symlink", authors: &["Mallory"], archive: lib.join("link.fb2").to_str().unwrap().into(), ..Default::default() },
+        B { title: "Symlink", authors: &["Mallory"], archive: "link.fb2".into(), ..Default::default() },
         None,
     );
     // A series with many books for pagination, with equal sort keys to exercise the id tiebreak.
@@ -473,4 +538,160 @@ pub async fn all_ids(app: &Router, query: &str, limit: usize) -> Vec<i64> {
 
 pub fn writable(db: &Path) -> Connection {
     Connection::open(db).unwrap()
+}
+
+// ---------- schema v4 extras: covers, EPUB, Librusec data, user data ----------
+
+pub const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00, 0x01, 0x01, 0x00, 0xFF, 0xD9];
+pub const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, b'I', b'H', b'D', b'R', 1, 2, 3];
+
+/// An FB2 in windows-1251 with a cover: `<coverpage><image {href_attr}="#cover"/>` and a
+/// base64 `<binary>` wrapped over several lines.
+pub fn fb2_with_cover(href_attr: &str, ns_decl: &str, img: &[u8]) -> Vec<u8> {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(img);
+    let mut doc = format!(
+        "<?xml version=\"1.0\" encoding=\"windows-1251\"?>\n<FictionBook xmlns=\"http://www.gribuser.ru/xml/fictionbook/2.0\" {ns_decl}>\
+         <description><title-info><book-title>"
+    )
+    .into_bytes();
+    doc.extend_from_slice(b"\xc5\xe2\xe3\xe5\xed\xe8\xe9 \xce\xed\xe5\xe3\xe8\xed"); // "Евгений Онегин" in cp1251
+    doc.extend_from_slice(
+        format!("</book-title><coverpage><image {href_attr}=\"#cover.img\"/></coverpage></title-info></description>\
+                 <body><section><p>x &lt; y</p></section></body>\n<binary id=\"cover.img\" content-type=\"image/jpeg\">\n")
+            .as_bytes(),
+    );
+    for line in b64.as_bytes().chunks(8) {
+        doc.extend_from_slice(line);
+        doc.extend_from_slice(b"\r\n");
+    }
+    doc.extend_from_slice(b"</binary></FictionBook>\n");
+    doc
+}
+
+/// A minimal EPUB. `epub3`: cover via `properties="cover-image"`; otherwise EPUB 2
+/// `<meta name="cover">`. `cover = None` builds an EPUB without a cover.
+pub fn epub(cover: Option<&[u8]>, epub3: bool) -> Vec<u8> {
+    let container = br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#.to_vec();
+    let (cover_item, meta) = match (cover.is_some(), epub3) {
+        (false, _) => (String::new(), String::new()),
+        (true, true) => (r#"<item id="ci" href="images/cover%20art.png" media-type="image/png" properties="cover-image"/>"#.to_owned(), String::new()),
+        (true, false) => (
+            r#"<item id="cover-id" href="../cover.jpg" media-type="image/jpeg"/>"#.to_owned(),
+            r#"<meta name="cover" content="cover-id"/>"#.to_owned(),
+        ),
+    };
+    let opf = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>T</dc:title>{meta}</metadata><manifest><item id="t" href="text.xhtml" media-type="application/xhtml+xml"/>{cover_item}</manifest><spine><itemref idref="t"/></spine></package>"#
+    );
+    let mut members: Vec<(&str, Vec<u8>)> = vec![
+        ("mimetype", b"application/epub+zip".to_vec()),
+        ("META-INF/container.xml", container),
+        ("OEBPS/content.opf", opf.into_bytes()),
+        ("OEBPS/text.xhtml", b"<html><body><p>t</p></body></html>".to_vec()),
+    ];
+    if let Some(c) = cover {
+        members.push((if epub3 { "OEBPS/images/cover art.png" } else { "cover.jpg" }, c.to_vec()));
+    }
+    zip_bytes(&members)
+}
+
+/// Adds books for schema v4 features and returns their ids:
+/// `onegin` (FB2 in covers.zip, xlink:href cover, lib_id 12345, lib_rate 4),
+/// `lcover` (plain FB2 with l:href cover), `nocover` (FB2 without cover),
+/// `epub3` (plain EPUB, cover-image), `epub2` (EPUB inside epubs.zip, meta cover),
+/// `epub_nocover`. User data: Onegin rated 5, read, reviewed, in Favorites and "Классика";
+/// epub3 rated 2, unread; war in "Классика"; an orphan key in Favorites.
+pub fn add_v4_books(f: &mut Fixture) -> std::collections::HashMap<&'static str, i64> {
+    let onegin = fb2_with_cover("xlink:href", "xmlns:xlink=\"http://www.w3.org/1999/xlink\"", JPEG);
+    let lcover = fb2_with_cover("l:href", "xmlns:l=\"http://www.w3.org/1999/xlink\"", PNG);
+    let e3 = epub(Some(PNG), true);
+    let e2 = epub(Some(JPEG), false);
+    let enone = epub(None, true);
+    std::fs::write(f.lib.join("covers.zip"), zip_bytes(&[("onegin.fb2", onegin.clone()), ("nocover.fb2", fb2("No cover"))]))
+        .unwrap();
+    std::fs::write(f.lib.join("plain/lcover.fb2"), &lcover).unwrap();
+    std::fs::write(f.lib.join("plain/book.epub"), &e3).unwrap();
+    std::fs::write(f.lib.join("plain/nocover.epub"), &enone).unwrap();
+    std::fs::write(f.lib.join("epubs.zip"), zip_bytes(&[("inner.zip", zip_bytes(&[("old.epub", e2.clone())]))])).unwrap();
+
+    let conn = writable(&f.db);
+    let mut ids = std::collections::HashMap::new();
+    let mut add = |key: &'static str, b: B, data: Vec<u8>| {
+        let id = insert(&conn, &b);
+        ids.insert(key, id);
+        f.files.push((id, data));
+    };
+    add(
+        "onegin",
+        B {
+            title: "Евгений Онегин",
+            authors: &["Александр Пушкин"],
+            genres: &["poetry"],
+            year: Some(1833),
+            language: Some("ru"),
+            archive: "covers.zip".into(),
+            entry: "onegin.fb2".into(),
+            lib_id: Some("12345"),
+            lib_rate: Some(4),
+            lib_date: Some("2009-02-03"),
+            added_date: Some("2024-03-05"),
+            ..Default::default()
+        },
+        onegin,
+    );
+    add(
+        "nocover",
+        B { title: "No cover", authors: &["Nobody"], archive: "covers.zip".into(), entry: "nocover.fb2".into(), added_date: Some("2024-03-05"), ..Default::default() },
+        fb2("No cover"),
+    );
+    add(
+        "lcover",
+        B { title: "L cover", authors: &["Nobody"], archive: "plain/lcover.fb2".into(), added_date: Some("2019-12-31"), ..Default::default() },
+        lcover,
+    );
+    add(
+        "epub3",
+        B {
+            title: "Epub three",
+            authors: &["E. Author"],
+            format: "epub",
+            archive: "plain/book.epub".into(),
+            added_date: Some("2025-01-01"),
+            ..Default::default()
+        },
+        e3,
+    );
+    add(
+        "epub2",
+        B {
+            title: "Epub two",
+            authors: &["E. Author"],
+            format: "epub",
+            archive: "epubs.zip".into(),
+            entry: "inner.zip\u{1f}old.epub".into(),
+            added_date: Some("2018-07-07"),
+            ..Default::default()
+        },
+        e2,
+    );
+    add(
+        "epub_nocover",
+        B { title: "Epub bare", authors: &["E. Author"], format: "epub", archive: "plain/nocover.epub".into(), ..Default::default() },
+        enone,
+    );
+    let key = |id: i64| -> String { conn.query_row("SELECT book_key FROM books WHERE id = ?1", [id], |r| r.get(0)).unwrap() };
+    let (onegin_key, epub3_key, war_key) = (key(ids["onegin"]), key(ids["epub3"]), key(f.ids["war"]));
+    assert_eq!(onegin_key, "lib:12345");
+    conn.execute_batch("INSERT INTO user_groups (id, name, builtin) VALUES (2, 'Классика', 0), (3, 'Empty', 0);").unwrap();
+    let ub = "INSERT INTO user_books (book_key, rating, read, read_date, review, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, '2024-01-01T00:00:00')";
+    conn.execute(ub, params![onegin_key, 5, 1, "2024-02-01", "Отлично <b>!</b>"]).unwrap();
+    conn.execute(ub, params![epub3_key, 2, 0, None::<String>, None::<String>]).unwrap();
+    conn.execute(ub, params!["lib:999999", 3, 1, None::<String>, None::<String>]).unwrap();
+    let gb = "INSERT INTO user_group_books (group_id, book_key, added_at) VALUES (?1, ?2, '2024-01-01')";
+    conn.execute(gb, params![1, onegin_key]).unwrap();
+    conn.execute(gb, params![1, "lib:999999"]).unwrap();
+    conn.execute(gb, params![2, onegin_key]).unwrap();
+    conn.execute(gb, params![2, war_key]).unwrap();
+    ids
 }

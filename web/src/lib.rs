@@ -3,6 +3,7 @@
 pub mod api;
 pub mod auth;
 pub mod config;
+pub mod cover;
 pub mod db;
 pub mod error;
 pub mod facets;
@@ -58,6 +59,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/books", get(api::books))
         .route("/api/books/{id}", get(api::book))
         .route("/api/books/{id}/download", get(api::download))
+        .route("/api/books/{id}/cover", get(api::cover))
+        .route("/books/{id}/cover", get(api::cover))
+        .route("/api/groups", get(api::groups))
         .route("/api/download", post(api::download_many))
         .route("/api/genres", get(api::genres))
         .route("/api/languages", get(api::languages))
@@ -75,11 +79,14 @@ pub fn router(state: AppState) -> Router {
         .route("/opds/genre/{code}", get(opds::genre_books))
         .route("/opds/series", get(opds::series))
         .route("/opds/series/books", get(opds::series_books))
+        .route("/opds/groups", get(opds::groups))
+        .route("/opds/group/{id}", get(opds::group_books))
         // HTML
         .route("/", get(ui::index))
         .route("/rows", get(ui::rows))
         .route("/count", get(ui::count))
         .route("/book/{id}", get(ui::book_page))
+        .route("/groups", get(ui::groups_page))
         .route("/login", get(ui::login_form).post(ui::login))
         .route("/logout", post(ui::logout))
         .route("/lang/{code}", get(ui::set_lang))

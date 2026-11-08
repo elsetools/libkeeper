@@ -21,6 +21,13 @@ async fn refuses_unknown_schema_version() {
 }
 
 #[tokio::test]
+async fn schema_v3_asks_to_open_in_desktop_app() {
+    let f = fixture_with(Opts { schema_version: "3", ..Default::default() });
+    let err = AppState::new(config(&f)).err().expect("must refuse schemaVersion 3").to_string();
+    assert!(err.contains("schemaVersion 3") && err.contains("desktop app"), "{err}");
+}
+
+#[tokio::test]
 async fn refuses_missing_db_and_never_creates_it() {
     let f = fixture();
     let mut c = config(&f);
@@ -54,7 +61,7 @@ async fn health_reports_book_count() {
     assert_eq!(r.status, StatusCode::OK);
     let v = r.json();
     assert_eq!(v["books"], 34);
-    assert_eq!(v["schemaVersion"], 3);
+    assert_eq!(v["schemaVersion"], 4);
 }
 
 // ---------- ordering + keyset pagination ----------
@@ -64,7 +71,7 @@ const SORTS: &[(&str, &str)] = &[
     ("author", "author_lc, title_lc"),
     ("genre", "genre_lc, author_lc, title_lc"),
     ("year", "year_of_publication, author_lc, title_lc"),
-    ("added", "year_added_to_library, author_lc, title_lc"),
+    ("added", "added_date, author_lc, title_lc"),
     ("language", "language_lc, author_lc, title_lc"),
     ("location", "archive_path, entry_path"),
 ];
@@ -261,7 +268,7 @@ async fn library_root_override_maps_paths() {
     let f = fixture();
     let mount = f.dir.path().join("mnt");
     std::fs::create_dir(&mount).unwrap();
-    // Move the library to another place; the DB still has the old absolute paths.
+    // Move the library to another place; absoluteLibraryPath still has the old location.
     let moved = mount.join("books");
     std::fs::rename(&f.lib, &moved).unwrap();
     let mut c = config(&f);
@@ -427,8 +434,8 @@ async fn opds_catalog() {
     assert_eq!(r.status, StatusCode::OK);
     assert!(r.header("content-type").unwrap().starts_with("application/atom+xml;profile=opds-catalog;kind=navigation"));
     let (titles, links) = check_atom(&r.text());
-    assert_eq!(titles.len(), 4);
-    for href in ["/opds/new", "/opds/authors", "/opds/genres", "/opds/series", "/opds/opensearch.xml"] {
+    assert_eq!(titles.len(), 5);
+    for href in ["/opds/new", "/opds/authors", "/opds/genres", "/opds/series", "/opds/groups", "/opds/opensearch.xml"] {
         assert!(links.iter().any(|(_, h)| h == href), "missing link {href}");
     }
 
@@ -446,11 +453,12 @@ async fn opds_catalog() {
     let (titles, _) = check_atom(&get(&app, "/opds/search?q=solaris").await.text());
     assert_eq!(titles.len(), 1, "duplicate hidden");
 
-    // New arrivals: id desc, paginated with rel=next (50 per page; 34 books -> one page).
+    // New arrivals: added_date desc, id desc, paginated with rel=next (50 per page; 34 books ->
+    // one page). Newest visible date is 2022 (the 2023 copy is a hidden duplicate).
     let (titles, links) = check_atom(&get(&app, "/opds/new").await.text());
     assert_eq!(titles.len(), 33);
     assert!(!links.iter().any(|(r, _)| r == "next"));
-    assert!(titles[0].starts_with("Cycle book 24") || titles[0].starts_with("Same title"));
+    assert!(titles[0].starts_with("Cycle book 23"), "{titles:?}");
 
     // Genres → genre feed with next-page link.
     let (titles, links) = check_atom(&get(&app, "/opds/genres").await.text());
@@ -488,7 +496,7 @@ async fn opds_pagination_next_link() {
     assert_eq!(titles.len(), 26);
     assert!(!links.iter().any(|(r, _)| r == "next"));
     // Force pagination through the JSON-compatible cursor used by OPDS.
-    let page1 = get(&app, "/api/books?sort=id&order=desc&hide_dups=1&limit=10").await.json();
+    let page1 = get(&app, "/api/books?sort=new&order=desc&hide_dups=1&limit=10").await.json();
     let next = page1["next"].as_str().unwrap();
     let (titles, links) = check_atom(&get(&app, &format!("/opds/new?after={}", q(next))).await.text());
     assert_eq!(titles.len(), 23);

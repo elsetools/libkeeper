@@ -4,7 +4,8 @@
 books from the library folder. The desktop app stays the only writer; the server opens the
 database read-only (`file:...?mode=ro`, `SQLITE_OPEN_READ_ONLY`, `PRAGMA query_only=1`) and
 follows the contract in [`schema.md`](schema.md). It refuses to start unless
-`settings.schemaVersion` is `3`.
+`settings.schemaVersion` is `4`. A version 3 database is refused with a message to open it
+once in the desktop app, which upgrades it in place.
 
 ## Build and run
 
@@ -31,8 +32,9 @@ CLI/env values override the TOML file. Logging: `RUST_LOG=debug`.
 
 * Binding to anything other than a loopback address **requires a password**; the server
   refuses to start otherwise.
-* `library_root` maps `archive_path` values: the `absoluteLibraryPath` prefix is replaced by
-  this folder (for containers or a NAS that mounts the library elsewhere).
+* `archive_path` is relative to `settings.absoluteLibraryPath` (schema v4). `library_root`
+  replaces that folder (for containers or a NAS that mounts the library elsewhere): files are
+  looked up as `library_root/archive_path`.
 * WAL and read-only media: a read-only SQLite connection to a WAL database needs the `-shm`
   file to exist or be creatable. Either give the server write access to the **folder** of the
   DB (it still never writes the DB), or set `immutable` when the DB lives on read-only media and
@@ -43,32 +45,37 @@ CLI/env values override the TOML file. Logging: `RUST_LOG=debug`.
 
 | path | description |
 | --- | --- |
-| `GET /health` | `{"status":"ok","books":N,"schemaVersion":3}` (no auth) |
+| `GET /health` | `{"status":"ok","books":N,"schemaVersion":4}` (no auth) |
 | `GET /api/books` | filtered, sorted, keyset-paginated list (see below) |
-| `GET /api/books/{id}` | details: annotation, authors (ids), genre codes, location |
-| `GET /api/books/{id}/download[?format=zip]` | the `.fb2` (byte-identical to the archive member) or an `.fb2.zip` built on the fly |
+| `GET /api/books/{id}` | details: annotation, authors (ids), genre codes, location, `format`, `added_date`, `lib_rate`, `librusec_url`, `book_key`, `user` (rating/read/read_date/review or `null`), `groups`, `cover_url` |
+| `GET /api/books/{id}/download[?format=…]` | the book file, byte-identical to the archive member: `.fb2` (`application/x-fictionbook+xml`) or `.epub` (`application/epub+zip`). `format=zip` builds an `.fb2.zip` on the fly (FB2 only); `format=fb2`/`epub` must match the book's format, else `400` |
+| `GET /books/{id}/cover`, `/api/books/{id}/cover` | cover image (JPEG/PNG/GIF/WebP only), `404` when the book has none. `Cache-Control: private, max-age=86400`, `ETag` (`"cover-<id>-<book_size>-<format>"`), `If-None-Match` → `304` without reading the file |
+| `GET /api/groups` | user groups `[{id, name, builtin, books}]` (books of the library in the group; orphaned keys not counted) |
 | `POST /api/download` | form `ids=1&ids=2…` (max 100) → one zip; unreadable books are listed in `errors.txt` |
 | `GET /api/genres`, `/api/languages` | facet counts (`book_genres`, `language_lc`); cached until `lastScan` changes (max 10 min) |
 | `GET /api/authors?prefix=&limit=` | authors by `name_lc` prefix, with book counts |
 | `GET /api/series?prefix=&limit=` | series by prefix, with book counts |
 | `GET /api/update`, `POST /api/update` | update status / start `fb2lib --update` (see W10) |
 | `GET /opds` … | OPDS 1.2 catalog (below) |
-| `GET /`, `/rows`, `/book/{id}`, `/login`, `/update`, `/lang/{en,ru,be}` | HTML UI |
+| `GET /`, `/rows`, `/book/{id}`, `/groups`, `/login`, `/update`, `/lang/{en,ru,be}` | HTML UI |
 
 ### `/api/books` parameters
 
 | param | meaning |
 | --- | --- |
-| `q` | substring of title **or** author **or** series |
+| `q` | "search everything" (schema.md): `searchKey(q)` split on whitespace; **every** word must be a substring of title, author or series (words may hit different columns) |
 | `title`, `author`, `series`, `genre`, `language` | substring of the folded column (`*_lc`) |
 | `genre_code` | exact FB2 genre code via `book_genres` |
 | `lang` | exact `language_lc` |
 | `author_id` | books of one author via `book_authors` |
 | `series_exact` | exact series (`series_lc = searchKey(x)`) |
 | `year_from`, `year_to` | `year_of_publication` range; unknown years (0/NULL) never match a range |
-| `added_from`, `added_to` | `year_added_to_library` range (same rule) |
+| `added_from`, `added_to` | year range on `added_date`: `added_date >= 'YYYY-01-01'` / `<= 'YYYY-12-31'`; NULL never matches |
 | `hide_dups=1` | `duplicate_of IS NULL` |
-| `sort` | `title`, `author` (default), `genre`, `year`, `added`, `language`, `location`; also `id` and `series` (`series_number, title_lc, id`) for OPDS |
+| `read=1` / `read=0` | marked read / not marked read in the desktop app (`user_books.read`) |
+| `rating_min=N` | user rating ≥ N (`user_books.rating`, 1–5) |
+| `group=ID` | books in user group `ID` (`user_group_books`; `1` = Favorites) |
+| `sort` | `title`, `author` (default), `genre`, `year`, `added` (`added_date, author_lc, title_lc, id`), `language`, `location`; also `id`, `series` (`series_number, title_lc, id`) and `new` (`added_date, id`) for OPDS |
 | `order` | `asc` (default) / `desc`; applies to every column, including the final `id` |
 | `limit` | 1–200, default 50 |
 | `after` | opaque cursor from the previous response's `next` |
@@ -80,6 +87,13 @@ Text needles are folded with `searchKey()`. A needle of 3+ characters without `%
 uses `books_fts` (`id IN (SELECT rowid FROM books_fts WHERE col LIKE ?)`) when
 `settings.ftsValid` = `1`; otherwise `col LIKE '%…%' ESCAPE '\'` on the `*_lc` column. Both
 paths give the same results (tested).
+
+`q` follows schema.md exactly: all words of 3+ characters go into one FTS5 query
+`books_fts MATCH '"w1" AND "w2"'` (inner `"` doubled); each shorter word (every word when
+`ftsValid` ≠ `1`) adds `(title_lc LIKE ? OR author_lc LIKE ? OR series_lc LIKE ?)`.
+
+User-data filters are `book_key IN (SELECT book_key FROM user_books|user_group_books WHERE …)`
+(`read=0`: `NOT IN … read = 1`), using `idx_books_book_key` and the user tables' primary keys.
 
 Query plan: with FTS/genre conditions the server first tries the index-ordered scan with row
 predicates (`LIKE` on `*_lc`, per-row `book_genres` probe) under a 15 ms budget (SQLite
@@ -105,15 +119,20 @@ SQLite seek in the index.
 | `/opds` | navigation root |
 | `/opds/opensearch.xml` | OpenSearch description (absolute URL from `Host` / `X-Forwarded-Proto`) |
 | `/opds/search?q=` | acquisition: title/author/series search |
-| `/opds/new` | acquisition: newest first (`id DESC`) |
+| `/opds/new` | acquisition: new arrivals, `added_date DESC, id DESC` |
 | `/opds/authors[?prefix=]` | navigation: prefix drill-down (≤100 entries per level), then authors |
 | `/opds/author/{id}` | acquisition: books of the author |
 | `/opds/genres`, `/opds/genre/{code}` | genre list with counts / books of a genre |
 | `/opds/series[?prefix=]`, `/opds/series/books?name=` | series drill-down / books by `series_number` |
+| `/opds/groups`, `/opds/group/{id}` | navigation: user groups with counts / acquisition: books of a group (by title, duplicates shown) |
 
-Acquisition feeds hide duplicates, have 50 entries and a `rel="next"` link. Each entry has
-`fb2` (`application/fb2+xml`) and `fb2.zip` (`application/fb2+zip`) open-access links, authors
-with links to their feeds, `dc:language`, `dc:issued`, genre categories and the annotation.
+Acquisition feeds hide duplicates (except group feeds), have 50 entries and a `rel="next"`
+link. FB2 entries have `fb2` (`application/fb2+xml`) and `fb2.zip` (`application/fb2+zip`)
+open-access links; EPUB entries have one `application/epub+zip` link. Every entry links
+`http://opds-spec.org/image` and `…/image/thumbnail` to `/books/{id}/cover` (the cover is
+extracted on request, so books without one answer `404`), plus authors with links to their
+feeds, `dc:language`, `dc:issued`, genre categories, the annotation, and `updated` from
+`added_date`. Search (`/opds/search`, OpenSearch) uses the `q` semantics above.
 With a password set, OPDS readers use HTTP Basic auth (any user name).
 
 ## Security
@@ -124,9 +143,11 @@ With a password set, OPDS readers use HTTP Basic auth (any user name).
 * Headers: CSP (`default-src 'self'`, no inline scripts), `X-Content-Type-Options: nosniff`,
   `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`. Cross-site `POST`s (by
   `Sec-Fetch-Site`/`Origin`) are rejected.
-* Downloads: `archive_path` must be absolute, contain no `..`, and its canonical path must be
-  inside the canonical library root (symlinks out of the library are rejected). Archive
-  members are limited to 256 MiB decompressed.
+* Downloads and covers: `archive_path` is joined to the library root; it must contain no `..`,
+  and the canonical result must be inside the canonical root (symlinks out of the library are
+  rejected). An absolute `archive_path` is accepted only when it lies inside
+  `absoluteLibraryPath`. Archive members (book files, EPUB members) are limited to 256 MiB
+  decompressed. Covers are served only as sniffed raster images (never SVG/HTML).
 * Static files are compiled into the binary; there is no directory listing.
 
 ## Update from the browser (W10)
@@ -140,8 +161,13 @@ HTML page polls it every second.
 
 ## UI
 
-Server-rendered HTML (maud) + vendored htmx 2.0.4 (no build step): debounced live filter,
-infinite scroll, checkbox selection and "download selected as zip", book page, en/ru/be
+Server-rendered HTML (maud) + vendored htmx 2.0.4 (no build step): one "search everything" box
+plus filters (including read status, minimum user rating and group), debounced live filter,
+infinite scroll, checkbox selection and "download selected as zip". The list shows `added_date`
+and the Librusec rating (★). The book page shows the cover (hidden by `app.js` when there is
+none), `.epub` or `.fb2`/`.fb2.zip` downloads, the Librusec link and rating, the user's rating,
+read mark, review and groups. `/groups` lists the user's groups (read-only; they are edited
+in the desktop app). en/ru/be
 (cookie `ui_lang`, else `Accept-Language`). Strings shared with the desktop app are copied
 from `src/text_catalog.cpp` into `web/src/i18n.rs`. `tests/contract.rs` fails if any shared key's wording
 drifts from the catalog. Genre names and categories come from `docs/genres.json` (output of
@@ -195,6 +221,10 @@ cargo test --release --test perf -- --ignored --nocapture   # 471k-row timing ru
 ```
 
 * `tests/contract.rs` checks `searchKey` against `docs/search_key_vectors.json`.
+* `tests/v4.rs` adds FB2 covers (windows-1251, `xlink:`/`l:` prefixes), EPUB 2/3 (plain and
+  nested in zips, with and without covers) and user data, and tests search everything, EPUB
+  downloads and OPDS links, covers + ETag, `added_date` sort/filters/new arrivals, Librusec
+  data, user-data filters and groups.
 * `tests/web.rs` builds a fixture DB with the DDL from `schema.md` (plus FTS triggers), Cyrillic
   titles/authors, NULL sort keys, duplicates, and a library with `fb2-….zip` containing a nested
   `1006.zip` → `1006.fb2`, then drives the router with `tower::ServiceExt::oneshot`: every sort ×

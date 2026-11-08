@@ -165,6 +165,7 @@ pub async fn root(State(state): State<AppState>, headers: HeaderMap) -> AppResul
         nav_entry(&mut x, "urn:fb2lib:authors", l.t("web.by_author"), "/opds/authors", NAV_TYPE, l.t("web.by_author"), &c.updated)?;
         nav_entry(&mut x, "urn:fb2lib:genres", l.t("web.by_genre"), "/opds/genres", NAV_TYPE, l.t("web.by_genre"), &c.updated)?;
         nav_entry(&mut x, "urn:fb2lib:series", l.t("web.by_series"), "/opds/series", NAV_TYPE, l.t("web.by_series"), &c.updated)?;
+        nav_entry(&mut x, "urn:fb2lib:groups", l.t("web.groups"), "/opds/groups", NAV_TYPE, l.t("web.groups"), &c.updated)?;
         x.end("feed")
     })()
     .map_err(io_err)?;
@@ -250,7 +251,13 @@ fn book_entry(x: &mut Xml, b: &BookRow, extra: &Extra, feed_updated: &str, lang:
     }
     x.text("title", &[], &title)?;
     x.text("id", &[], &format!("urn:fb2lib:book:{}", b.id))?;
-    let updated = b.lib_date.as_deref().map(|d| atom_time(Some(d))).unwrap_or_else(|| feed_updated.to_owned());
+    let updated = b
+        .added_date
+        .as_deref()
+        .or(b.lib_date.as_deref())
+        .filter(|d| d.len() == 10)
+        .map(|d| atom_time(Some(d)))
+        .unwrap_or_else(|| feed_updated.to_owned());
     x.text("updated", &[], &updated)?;
     match extra.authors.get(&b.id) {
         Some(list) if !list.is_empty() => {
@@ -282,12 +289,21 @@ fn book_entry(x: &mut Xml, b: &BookRow, extra: &Extra, feed_updated: &str, lang:
         x.text("summary", &[("type", "text")], a)?;
     }
     x.link("alternate", "text/html", &format!("/book/{}", b.id))?;
-    x.link("http://opds-spec.org/acquisition/open-access", "application/fb2+xml", &format!("/api/books/{}/download", b.id))?;
-    x.link(
-        "http://opds-spec.org/acquisition/open-access",
-        "application/fb2+zip",
-        &format!("/api/books/{}/download?format=zip", b.id),
-    )?;
+    // The cover is extracted on request (404 when the book has none); its type is unknown here.
+    let cover = format!("/books/{}/cover", b.id);
+    x.empty("link", &[("rel", "http://opds-spec.org/image"), ("href", &cover)])?;
+    x.empty("link", &[("rel", "http://opds-spec.org/image/thumbnail"), ("href", &cover)])?;
+    let download = format!("/api/books/{}/download", b.id);
+    if b.is_epub() {
+        x.link("http://opds-spec.org/acquisition/open-access", crate::api::EPUB_MIME, &download)?;
+    } else {
+        x.link("http://opds-spec.org/acquisition/open-access", "application/fb2+xml", &download)?;
+        x.link(
+            "http://opds-spec.org/acquisition/open-access",
+            "application/fb2+zip",
+            &format!("/api/books/{}/download?format=zip", b.id),
+        )?;
+    }
     for (aid, name) in extra.authors.get(&b.id).into_iter().flatten() {
         x.empty("link", &[("rel", "related"), ("type", ACQ_TYPE), ("href", &format!("/opds/author/{aid}")), ("title", name)])?;
     }
@@ -364,7 +380,8 @@ pub async fn search(State(state): State<AppState>, headers: HeaderMap, Query(p):
 }
 
 pub async fn new_arrivals(State(state): State<AppState>, headers: HeaderMap, Query(p): Query<OpdsParams>) -> AppResult<Response> {
-    let mut params = base_params("id", p.after);
+    // added_date DESC, id DESC (books without added_date last).
+    let mut params = base_params("new", p.after);
     params.order = Some("desc".into());
     let title = Lang::from_headers(&headers).t("web.new_arrivals");
     acquisition(&state, &headers, "urn:fb2lib:new", title, "/opds/new", params).await
@@ -439,6 +456,54 @@ pub async fn genres(State(state): State<AppState>, headers: HeaderMap) -> AppRes
     })()
     .map_err(io_err)?;
     Ok(atom_response(x.finish(), NAV_TYPE))
+}
+
+/// Navigation feed: one entry per user group (desktop "Favorites" etc.).
+pub async fn groups(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Response> {
+    let c = ctx(&state, &headers).await?;
+    let list = state.pool.run(crate::api::group_list).await?;
+    let title = c.lang.t("web.groups");
+    let mut x = Xml::new();
+    (|| -> XmlResult {
+        feed_start(&mut x, &FeedHead { id: "urn:fb2lib:groups", title, updated: &c.updated, self_href: "/opds/groups", kind: NAV_TYPE })?;
+        for g in &list {
+            nav_entry(
+                &mut x,
+                &format!("urn:fb2lib:group:{}", g.id),
+                &crate::api::group_display_name(g.id, &g.name, c.lang),
+                &format!("/opds/group/{}", g.id),
+                ACQ_TYPE,
+                &c.lang.tf("web.books_count", &[&g.books.to_string()]),
+                &c.updated,
+            )?;
+        }
+        x.end("feed")
+    })()
+    .map_err(io_err)?;
+    Ok(atom_response(x.finish(), NAV_TYPE))
+}
+
+/// Acquisition feed: books of one user group (by title; duplicates are not hidden here,
+/// the user put exactly these books in the group).
+pub async fn group_books(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Query(p): Query<OpdsParams>,
+) -> AppResult<Response> {
+    let name: Option<String> = state
+        .pool
+        .run(move |c| {
+            use rusqlite::OptionalExtension;
+            Ok(c.query_row("SELECT name FROM user_groups WHERE id = ?1", [id], |r| r.get(0)).optional()?)
+        })
+        .await?;
+    let name = name.ok_or_else(AppError::not_found)?;
+    let title = crate::api::group_display_name(id, &name, Lang::from_headers(&headers));
+    let mut params = base_params("title", p.after);
+    params.hide_dups = None;
+    params.group = Some(id.to_string());
+    acquisition(&state, &headers, &format!("urn:fb2lib:group:{id}"), &title, &format!("/opds/group/{id}"), params).await
 }
 
 enum DrillKind {

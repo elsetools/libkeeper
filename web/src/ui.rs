@@ -7,7 +7,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use maud::{html, Markup, DOCTYPE};
 use serde::Deserialize;
 
-use crate::api::{self, BookDetail, MAX_SELECTED};
+use crate::api::{self, BookDetail, GroupItem, MAX_SELECTED};
 use crate::auth;
 use crate::error::{AppError, AppResult};
 use crate::facets::Facets;
@@ -59,6 +59,7 @@ fn layout(ctx: &PageCtx, page_title: &str, current: &str, body: Markup) -> Marku
                 header.top {
                     a.brand href="/" { (ctx.title) }
                     nav {
+                        a href="/groups" { (l.t("web.groups")) }
                         a href="/opds" { "OPDS" }
                         @if ctx.update {
                             a href="/update" title=(l.t("button.update_db_tooltip")) { (l.t("button.update_db")) }
@@ -108,6 +109,9 @@ fn qs(params: &BookParams) -> String {
         added_from: clean(&params.added_from),
         added_to: clean(&params.added_to),
         hide_dups: clean(&params.hide_dups),
+        read: clean(&params.read),
+        rating_min: clean(&params.rating_min),
+        group: clean(&params.group),
         sort: clean(&params.sort),
         order: clean(&params.order),
         after: None,
@@ -128,12 +132,21 @@ fn val(o: &Option<String>) -> &str {
     o.as_deref().unwrap_or("")
 }
 
-fn filter_form(l: Lang, p: &BookParams, facets: &Facets) -> Markup {
+/// "★★★☆☆" for a 1..5 rating.
+fn stars(n: i64) -> String {
+    let n = n.clamp(0, 5) as usize;
+    format!("{}{}", "★".repeat(n), "☆".repeat(5 - n))
+}
+
+fn filter_form(l: Lang, p: &BookParams, facets: &Facets, groups: &[GroupItem]) -> Markup {
     let sort = p.sort.as_deref().unwrap_or("author");
     let order = p.order.as_deref().unwrap_or("asc");
-    let more_open = [&p.title, &p.author, &p.series, &p.genre_code, &p.lang, &p.year_from, &p.year_to, &p.added_from, &p.added_to]
-        .iter()
-        .any(|o| !val(o).is_empty());
+    let more_open = [
+        &p.title, &p.author, &p.series, &p.genre_code, &p.lang, &p.year_from, &p.year_to, &p.added_from, &p.added_to,
+        &p.read, &p.rating_min, &p.group,
+    ]
+    .iter()
+    .any(|o| !val(o).is_empty());
     let genre_items: Vec<(String, i64)> = facets.genres.iter().map(|g| (g.value.clone(), g.count)).collect();
     let sorts = [
         ("author", "table.author"),
@@ -185,6 +198,33 @@ fn filter_form(l: Lang, p: &BookParams, facets: &Facets) -> Markup {
                     label { (l.t("filter.year_pub_to")) input type="number" name="year_to" value=(val(&p.year_to)) inputmode="numeric"; }
                     label { (l.t("filter.year_added_from")) input type="number" name="added_from" value=(val(&p.added_from)) inputmode="numeric"; }
                     label { (l.t("filter.year_added_to")) input type="number" name="added_to" value=(val(&p.added_to)) inputmode="numeric"; }
+                    label { (l.t("web.read_status"))
+                        select name="read" {
+                            option value="" { (l.t("web.read_any")) }
+                            option value="1" selected[val(&p.read) == "1"] { (l.t("web.read_yes")) }
+                            option value="0" selected[val(&p.read) == "0"] { (l.t("web.unread")) }
+                        }
+                    }
+                    label { (l.t("web.rating_min"))
+                        select name="rating_min" {
+                            option value="" { (l.t("web.rating_any")) }
+                            @for n in 1..=5i64 {
+                                option value=(n) selected[val(&p.rating_min) == n.to_string()] { (stars(n)) }
+                            }
+                        }
+                    }
+                    @if !groups.is_empty() || !val(&p.group).is_empty() {
+                        label { (l.t("web.group"))
+                            select name="group" {
+                                option value="" { (l.t("web.group_all")) }
+                                @for g in groups {
+                                    option value=(g.id) selected[val(&p.group) == g.id.to_string()] {
+                                        (api::group_display_name(g.id, &g.name, l)) " (" (g.books) ")"
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             div.optrow {
@@ -218,6 +258,9 @@ fn rows_markup(l: Lang, books: &[BookRow], next: Option<&str>, base_qs: &str) ->
                 td.sel { input type="checkbox" name="ids" value=(b.id) aria-label=(l.t("table.select")); }
                 td.title {
                     a href={ "/book/" (b.id) } { (b.title) }
+                    @if let Some(r) = b.lib_rate {
+                        " " small.rate title=(l.t("web.lib_rate")) { (stars(r)) }
+                    }
                     @if let Some(s) = b.series.as_deref().filter(|s| !s.is_empty()) {
                         br; small.series { (s) @if let Some(n) = b.series_number { " #" (n) } }
                     }
@@ -225,9 +268,15 @@ fn rows_markup(l: Lang, books: &[BookRow], next: Option<&str>, base_qs: &str) ->
                 td.author { (b.author.as_deref().unwrap_or("")) }
                 td.genre.hide-sm title=(b.genre.as_deref().unwrap_or("")) { (genres::display_list(b.genre.as_deref().unwrap_or(""), l)) }
                 td.year.num { @if let Some(y) = b.year { (y) } }
-                td.added.num.hide-sm { @if let Some(y) = b.year_added { (y) } }
+                td.added.num.hide-sm { @if let Some(d) = &b.added_date { (d) } }
                 td.lang { (b.language.as_deref().unwrap_or("")) }
-                td.dl { a href={ "/api/books/" (b.id) "/download" } title=(l.t("web.download")) download { "fb2" } }
+                td.dl {
+                    @if b.is_epub() {
+                        a href={ "/api/books/" (b.id) "/download" } title=(l.t("web.download_epub")) download { "epub" }
+                    } @else {
+                        a href={ "/api/books/" (b.id) "/download" } title=(l.t("web.download")) download { "fb2" }
+                    }
+                }
             }
         }
         @if let Some(next) = next {
@@ -308,10 +357,10 @@ pub async fn index(State(state): State<AppState>, headers: HeaderMap, Query(para
         return Ok(html_response(results_markup(ctx.lang, &params, &page)));
     }
     let cache = state.facets.clone();
-    let facets = state.pool.run(move |c| cache.get_or_load(c)).await?;
+    let (facets, groups) = state.pool.run(move |c| Ok((cache.get_or_load(c)?, api::group_list(c)?))).await?;
     let current = format!("/?{}", qs(&params));
     let body = html! {
-        (filter_form(ctx.lang, &params, &facets))
+        (filter_form(ctx.lang, &params, &facets, &groups))
         (results_markup(ctx.lang, &params, &page))
     };
     Ok(html_response(layout(&ctx, &ctx.title, &current, body)))
@@ -351,6 +400,8 @@ fn detail_markup(l: Lang, d: &BookDetail) -> Markup {
     html! {
         article.book {
             p { a href="/" { "← " (l.t("web.back")) } }
+            // Hidden by app.js when the book has no cover (404).
+            img.cover src=(d.cover_url) alt=(l.t("web.cover")) decoding="async";
             h1 { (b.title) }
             p.authors {
                 @for (i, a) in d.authors.iter().enumerate() {
@@ -360,9 +411,44 @@ fn detail_markup(l: Lang, d: &BookDetail) -> Markup {
                 @if d.authors.is_empty() { (b.author.as_deref().unwrap_or("")) }
             }
             p.actions {
-                a.button href={ "/api/books/" (b.id) "/download" } download { (l.t("web.download")) }
-                " "
-                a.button href={ "/api/books/" (b.id) "/download?format=zip" } download { (l.t("web.download_zip")) }
+                @if b.is_epub() {
+                    a.button href={ "/api/books/" (b.id) "/download" } download { (l.t("web.download_epub")) }
+                } @else {
+                    a.button href={ "/api/books/" (b.id) "/download" } download { (l.t("web.download")) }
+                    " "
+                    a.button href={ "/api/books/" (b.id) "/download?format=zip" } download { (l.t("web.download_zip")) }
+                }
+                @if let Some(url) = &d.librusec_url {
+                    " "
+                    a.librusec href=(url) rel="noopener noreferrer" target="_blank" { (l.t("web.librusec")) }
+                }
+            }
+            @if d.user.is_some() || !d.groups.is_empty() {
+                dl.user {
+                    @if let Some(u) = &d.user {
+                        @if u.rating > 0 {
+                            dt { (l.t("web.my_rating")) }
+                            dd.rating title=(format!("{}/5", u.rating)) { (stars(u.rating)) }
+                        }
+                        @if u.read {
+                            dt { (l.t("web.read_status")) }
+                            dd.read { @match u.read_date.as_deref() { Some(date) => (l.tf("web.read_on", &[date])), None => (l.t("web.read_yes")) } }
+                        }
+                    }
+                    @if !d.groups.is_empty() {
+                        dt { (l.t("web.groups")) }
+                        dd.groups {
+                            @for (i, g) in d.groups.iter().enumerate() {
+                                @if i > 0 { ", " }
+                                a href={ "/?group=" (g.id) } { (api::group_display_name(g.id, &g.name, l)) }
+                            }
+                        }
+                    }
+                }
+                @if let Some(r) = d.user.as_ref().and_then(|u| u.review.as_deref()) {
+                    h2 { (l.t("web.review")) }
+                    p.review { (r) }
+                }
             }
             dl {
                 @if let Some(s) = b.series.as_deref().filter(|s| !s.is_empty()) {
@@ -374,7 +460,9 @@ fn detail_markup(l: Lang, d: &BookDetail) -> Markup {
                     dd { @for (i, g) in d.genres.iter().enumerate() { @if i > 0 { ", " } a href={ "/?genre_code=" (enc(g)) } title=(g) { (genres::display(g, l)) } } }
                 }
                 @if let Some(y) = b.year { dt { (l.t("table.year_publication")) } dd { (y) } }
-                @if let Some(y) = b.year_added { dt { (l.t("table.year_added")) } dd { (y) @if let Some(ld) = &b.lib_date { " (" (ld) ")" } } }
+                @if let Some(ad) = &b.added_date { dt { (l.t("table.year_added")) } dd.added { (ad) } }
+                @if let Some(r) = b.lib_rate { dt { (l.t("web.lib_rate")) } dd.rate title=(format!("{r}/5")) { (stars(r)) } }
+                dt { (l.t("web.format")) } dd.format { (b.format) }
                 @if let Some(x) = b.language.as_deref().filter(|s| !s.is_empty()) { dt { (l.t("table.language")) } dd { (x) } }
                 @if let Some(n) = b.size { dt { (l.t("web.size")) } dd { (human_size(n)) } }
                 @if let Some(k) = d.keywords.as_deref().filter(|s| !s.is_empty()) { dt { (l.t("web.keywords")) } dd { (k) } }
@@ -405,6 +493,29 @@ pub async fn book_page(State(state): State<AppState>, headers: HeaderMap, Path(i
             Ok(r)
         }
     }
+}
+
+/// `/groups`: the user's groups (desktop app) with book counts.
+pub async fn groups_page(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Response> {
+    let ctx = page_ctx(&state, &headers).await?;
+    let l = ctx.lang;
+    let groups = state.pool.run(api::group_list).await?;
+    let body = html! {
+        h1 { (l.t("web.groups")) }
+        @if groups.is_empty() {
+            p.empty { (l.t("web.no_groups")) }
+        } @else {
+            ul.groups {
+                @for g in &groups {
+                    li {
+                        a href={ "/?group=" (g.id) } { (api::group_display_name(g.id, &g.name, l)) }
+                        " " small.count { "(" (g.books) ")" }
+                    }
+                }
+            }
+        }
+    };
+    Ok(html_response(layout(&ctx, l.t("web.groups"), "/groups", body)))
 }
 
 #[derive(Deserialize, Default)]

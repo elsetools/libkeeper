@@ -39,6 +39,8 @@ fn has_parent_component(p: &Path) -> bool {
 
 /// Map `archive_path` to a real file and enforce that it lies inside the library root.
 ///
+/// * `archive_path` — relative to the library root (schema v4). An absolute path is accepted
+///   only when it lies inside `absolute_library_path` (it is then made relative).
 /// * `absolute_library_path` — `settings.absoluteLibraryPath`.
 /// * `mount_override` — where that folder is mounted on this machine (optional).
 pub fn resolve_archive(
@@ -49,18 +51,22 @@ pub fn resolve_archive(
     let lib = absolute_library_path
         .ok_or_else(|| BookError::Forbidden("settings.absoluteLibraryPath is not set".into()))?;
     let archive = Path::new(archive_path);
-    if !archive.is_absolute() || has_parent_component(archive) {
+    if archive_path.is_empty() || has_parent_component(archive) {
         return Err(BookError::Forbidden(format!("suspicious archive path {archive_path:?}")));
     }
-    let (root, candidate) = match mount_override {
-        Some(mount) => {
-            let rel = archive
-                .strip_prefix(lib)
-                .map_err(|_| BookError::Forbidden(format!("{archive_path:?} is outside the library")))?;
-            (mount.to_path_buf(), mount.join(rel))
-        }
-        None => (lib.to_path_buf(), archive.to_path_buf()),
+    let rel: &Path = if archive.is_absolute() {
+        archive
+            .strip_prefix(lib)
+            .map_err(|_| BookError::Forbidden(format!("{archive_path:?} is outside the library")))?
+    } else {
+        archive
     };
+    // Only plain names below the root (no root/prefix components after stripping).
+    if !rel.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
+        return Err(BookError::Forbidden(format!("suspicious archive path {archive_path:?}")));
+    }
+    let root = mount_override.unwrap_or(lib).to_path_buf();
+    let candidate = root.join(rel);
     let root = root
         .canonicalize()
         .map_err(|e| BookError::NotFound(format!("library root {}: {e}", root.display())))?;
@@ -73,7 +79,7 @@ pub fn resolve_archive(
     Ok(candidate)
 }
 
-fn read_limited(mut r: impl Read, what: &str) -> Result<Vec<u8>, BookError> {
+pub(crate) fn read_limited(mut r: impl Read, what: &str) -> Result<Vec<u8>, BookError> {
     let mut buf = Vec::new();
     (&mut r)
         .take(MAX_MEMBER_SIZE + 1)
@@ -85,7 +91,7 @@ fn read_limited(mut r: impl Read, what: &str) -> Result<Vec<u8>, BookError> {
     Ok(buf)
 }
 
-fn read_member<R: Read + std::io::Seek>(archive: R, name: &str, what: &str) -> Result<Vec<u8>, BookError> {
+pub(crate) fn read_member<R: Read + std::io::Seek>(archive: R, name: &str, what: &str) -> Result<Vec<u8>, BookError> {
     let mut zip = zip::ZipArchive::new(archive).map_err(|e| BookError::Io(format!("{what}: {e}")))?;
     let member = match zip.by_name(name) {
         Ok(m) => m,
@@ -97,7 +103,7 @@ fn read_member<R: Read + std::io::Seek>(archive: R, name: &str, what: &str) -> R
     read_limited(member, &format!("{what}::{name}"))
 }
 
-/// Read the `.fb2` bytes of a book stored at `path` (already resolved) / `entry_path`.
+/// Read the book file (`.fb2` or `.epub`) of a book stored at `path` (already resolved) / `entry_path`.
 pub fn read_book(path: &Path, entry_path: &str) -> Result<Vec<u8>, BookError> {
     let what = path.display().to_string();
     let file = File::open(path).map_err(|e| match e.kind() {
