@@ -3,7 +3,7 @@ name = "fb2lib-web"
 version = "0.1.0"
 edition = "2021"
 description = "Read-only web interface and OPDS catalog for fb2lib databases"
-license = "MIT"
+license = "GPL-3.0-or-later"
 publish = false
 
 [[bin]]
