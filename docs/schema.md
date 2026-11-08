@@ -1,4 +1,4 @@
-# fb2lib SQLite schema — contract (schemaVersion 3)
+# fb2lib SQLite schema — contract (schemaVersion 4)
 
 The desktop app (C++/Qt) is the only **writer**. Other programs (the Rust web server in
 `web/`) must open the database **read-only** and must refuse to run if
@@ -19,7 +19,8 @@ CREATE TABLE books (
     year_of_publication   INTEGER,  -- 0/NULL = unknown
     year_added_to_library INTEGER,  -- year the book first appeared in this DB
     language              TEXT,
-    archive_path          TEXT NOT NULL, -- absolute path of the .zip or plain .fb2 on disk
+    archive_path          TEXT NOT NULL, -- path of the .zip / plain .fb2 / plain .epub, RELATIVE to
+                                    -- settings.absoluteLibraryPath, '/' separators (v4; v3 was absolute)
     entry_path            TEXT,     -- '' for a plain .fb2; otherwise zip member path,
                                     -- nested zips separated by U+001F, e.g. "1006.zip\x1f1006.fb2"
     title_lc              TEXT,     -- searchKey(title)
@@ -36,6 +37,12 @@ CREATE TABLE books (
     dup_key               TEXT,     -- title_lc || U+001F || author_lc
     duplicate_of          INTEGER,  -- NULL = this is the preferred copy (or unique);
                                     -- otherwise id of the preferred copy
+    -- v4
+    format                TEXT NOT NULL DEFAULT 'fb2', -- 'fb2' | 'epub'
+    book_key              TEXT NOT NULL, -- stable identity across rescans, see "Book identity"
+    added_date            TEXT,     -- 'YYYY-MM-DD' the book appeared in the library: lib_date when
+                                    -- known (INPX), else the date this DB first saw it
+    lib_rate              INTEGER,  -- Librusec rating 1..5 from INPX LIBRATE, 0/NULL = none
     UNIQUE(archive_path, entry_path)
 );
 
@@ -71,10 +78,57 @@ CREATE TABLE scanned_archives (
 );
 
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+
+-- ---- user data (v4). Keyed by book_key so it survives rescans, full rebuilds and moves. ----
+CREATE TABLE user_books (
+    book_key   TEXT PRIMARY KEY,
+    rating     INTEGER NOT NULL DEFAULT 0,  -- 0 = none, 1..5
+    read       INTEGER NOT NULL DEFAULT 0,  -- 1 = read
+    read_date  TEXT,                        -- 'YYYY-MM-DD' when marked read
+    review     TEXT,                        -- free text
+    updated_at TEXT NOT NULL                -- ISO-8601
+);
+CREATE TABLE user_groups (
+    id      INTEGER PRIMARY KEY,
+    name    TEXT NOT NULL UNIQUE,
+    builtin INTEGER NOT NULL DEFAULT 0      -- id 1 "Favorites" is builtin (cannot be deleted)
+);
+CREATE TABLE user_group_books (
+    group_id INTEGER NOT NULL,
+    book_key TEXT NOT NULL,
+    added_at TEXT NOT NULL,
+    PRIMARY KEY (group_id, book_key)
+);
+-- Metadata corrections made in the desktop app. NULL column = field not edited.
+-- They are re-applied whenever the book is (re)scanned.
+CREATE TABLE user_edits (
+    book_key      TEXT PRIMARY KEY,
+    title         TEXT,
+    authors       TEXT,     -- U+001F separated
+    genres        TEXT,     -- U+001F separated codes
+    series        TEXT,
+    series_number INTEGER,
+    language      TEXT,
+    year          INTEGER,
+    updated_at    TEXT NOT NULL
+);
+-- Author rename / merge and series rename. from_lc = searchKey(old name).
+CREATE TABLE author_aliases (from_lc TEXT PRIMARY KEY, to_name TEXT NOT NULL);
+CREATE TABLE series_aliases (from_lc TEXT PRIMARY KEY, to_name TEXT NOT NULL);
 ```
 
-Indexes (names are stable). Layout version is stored in `settings.browseIndexLayout` (currently 2):
-every sort index ends with `id` and the year columns, so year filters are evaluated inside
+### Book identity (`book_key`)
+
+```
+book_key = 'lib:' || lib_id                                   -- when lib_id is not NULL/''
+         | 'file:' || archive_path || U+001F || entry_path    -- otherwise
+```
+
+User data tables reference `book_key`; a key may currently match no book (file removed) —
+readers must treat such rows as orphans, not errors.
+
+Indexes (names are stable). Layout version is stored in `settings.browseIndexLayout` (currently 3):
+every sort index ends with `id` and the year columns (layout 3: `year_of_publication, added_date`), so year filters are evaluated inside
 the index while it is scanned in sort order.
 
 | index | columns | used for |
@@ -86,6 +140,8 @@ the index while it is scanned in sort order.
 | `idx_books_series` | `series_lc, series_number` | series listing |
 | `idx_books_year_publication` | `year_of_publication, author_lc, title_lc, id, year_added_to_library` | sort/filter by year |
 | `idx_books_year_added` | `year_added_to_library, author_lc, title_lc, id, year_of_publication` | sort/filter by added |
+| `idx_books_book_key` | `book_key` | user data joins |
+| `idx_books_added_date` | `added_date, author_lc, title_lc, id, year_of_publication` | sort/filter by added, "new arrivals" |
 | `idx_books_dup_key` | `dup_key` | duplicate detection |
 | `idx_books_duplicate_of` | `duplicate_of` | "hide duplicates" filter |
 | `idx_book_authors_author` | `book_authors(author_id)` | books by author |
@@ -99,8 +155,10 @@ are deleted or updated (`books_ai`, `books_ad`, `books_au`). Readers never need 
 
 | key | meaning |
 |---|---|
-| `schemaVersion` | `3` |
-| `absoluteLibraryPath` | library root folder; every `archive_path` must be inside it |
+| `schemaVersion` | `4` |
+| `absoluteLibraryPath` | library root folder; `archive_path` is relative to it. Moving the library = changing this value |
+| `inpxPath` | INPX catalog used for enrichment (relative to the library root or absolute), optional |
+| `inpxSignature` | `<size>:<mtime>` of the INPX last applied |
 | `collectionName` | display name |
 | `exportPathTemplate` | desktop export template |
 | `lastScan` | ISO-8601 time of the last finished scan/update |
@@ -123,6 +181,21 @@ id IN (SELECT rowid FROM books_fts WHERE title_lc LIKE ?)   -- trigram index acc
 
 Test vectors shared by C++ and Rust tests: [`search_key_vectors.json`](search_key_vectors.json).
 
+### "Search everything" (`q`)
+
+Split `searchKey(q)` on whitespace into words. A book matches when **every** word is a substring of
+`title_lc`, `author_lc` or `series_lc` (any column, words may hit different columns):
+
+```sql
+-- all words with >= 3 characters, as one FTS5 query: "w1" AND "w2" (each word double-quoted,
+-- inner '"' doubled); the trigram tokenizer makes each phrase a substring match in any column
+id IN (SELECT rowid FROM books_fts WHERE books_fts MATCH ?)
+-- each shorter word (or every word when ftsValid != 1):
+(title_lc LIKE ? ESCAPE '\' OR author_lc LIKE ? ESCAPE '\' OR series_lc LIKE ? ESCAPE '\')
+```
+
+Example: `пуш евг` finds «Евгений Онегин» by Пушкин.
+
 ## Ordering (same in desktop and web)
 
 Every sort ends with `id` in the same direction, so pagination is stable.
@@ -133,17 +206,29 @@ Every sort ends with `id` in the same direction, so pagination is stable.
 | author (default) | `author_lc, title_lc, id` |
 | genre | `genre_lc, author_lc, title_lc, id` |
 | year | `year_of_publication, author_lc, title_lc, id` |
-| added | `year_added_to_library, author_lc, title_lc, id` |
+| added | `added_date, author_lc, title_lc, id` |
 | language | `language_lc, author_lc, title_lc, id` |
 | location | `archive_path, entry_path, id` |
 
 ## Reading a book
 
-1. Check that `archive_path` is inside `settings.absoluteLibraryPath` (after canonicalization).
-2. `entry_path == ''` → the file at `archive_path` is the `.fb2`.
+1. Join `settings.absoluteLibraryPath` and `archive_path`; the canonical result must stay inside
+   the library root.
+2. `entry_path == ''` → that file is the book (`.fb2` or `.epub`, see `format`).
 3. Otherwise split `entry_path` on U+001F. Open `archive_path` as a zip and read member
    `segments[0]`. For every further segment, open the bytes just read as a zip (in memory) and
-   read member `segments[i]`. The last result is the `.fb2`.
+   read member `segments[i]`. The last result is the book file.
+
+### Cover
+
+- `fb2`: `<description><title-info><coverpage><image l:href="#ID"/>` (any namespace prefix for
+  `href`) → the `<binary id="ID" content-type="image/...">` element; its text is base64.
+- `epub`: `META-INF/container.xml` → OPF; cover item = manifest item with
+  `properties~="cover-image"`, else the item whose id is `<meta name="cover" content="ID"/>`.
+
+### Links
+
+- Librusec page: `http://lib.rus.ec/b/<lib_id>` (only when `lib_id` is set).
 
 ## Headless CLI (desktop binary)
 
