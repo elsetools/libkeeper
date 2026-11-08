@@ -52,6 +52,19 @@
 
 namespace {
 
+constexpr int kGenreSearchRole = Qt::UserRole + 2;
+
+// Matches on kGenreSearchRole but inserts the visible label (QCompleter would otherwise put the
+// hidden search text into the line edit when an item is highlighted or chosen).
+class GenreCompleter : public QCompleter {
+public:
+    using QCompleter::QCompleter;
+    QString pathFromIndex(const QModelIndex &index) const override
+    {
+        return index.data(Qt::DisplayRole).toString().trimmed();
+    }
+};
+
 QString intToText(int value)
 {
     return value > 0 ? QString::number(value) : QString();
@@ -893,9 +906,14 @@ void MainWindow::populateGenreCombo()
         const int header = m_genreCombo->count() - 1;
         m_genreCombo->setItemData(header, codesByCategory.value(key), Qt::UserRole + 1);
         m_genreCombo->setItemData(header, bold, Qt::FontRole);
+        m_genreCombo->setItemData(header, GenreCatalog::categorySearchText(key), kGenreSearchRole);
         for (const Item &item : std::as_const(items)) {
             m_genreCombo->addItem(QStringLiteral("    ") + item.label, item.code);
             m_genreCombo->setItemData(m_genreCombo->count() - 1, item.code, Qt::ToolTipRole);
+            m_genreCombo->setItemData(m_genreCombo->count() - 1,
+                                      GenreCatalog::searchText(item.code) + QLatin1Char('\n')
+                                          + BookDatabase::searchKey(item.label),
+                                      kGenreSearchRole);
         }
     }
     const int index = currentCode.isEmpty() ? -1 : m_genreCombo->findData(currentCode);
@@ -1123,8 +1141,12 @@ void MainWindow::buildUi()
     m_genreCombo->setInsertPolicy(QComboBox::NoInsert);
     m_genreCombo->setMinimumContentsLength(18);
     m_genreCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_genreCombo->setCompleter(new GenreCompleter(m_genreCombo->model(), m_genreCombo));
     m_genreCombo->completer()->setCompletionMode(QCompleter::PopupCompletion);
     m_genreCombo->completer()->setFilterMode(Qt::MatchContains);
+    // Match the hidden search text (code + names in every language + category words), not only
+    // the visible label: in English the detective genres are called "Mystery …".
+    m_genreCombo->completer()->setCompletionRole(kGenreSearchRole);
     m_genreCombo->completer()->setCaseSensitivity(Qt::CaseInsensitive);
     m_languageFilterEdit = new QLineEdit(centralWidget);
     m_pubYearFromEdit = new QLineEdit(centralWidget);

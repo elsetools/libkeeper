@@ -619,6 +619,13 @@ void TestLibraryUpdate::genres_categories()
     QVERIFY(codes.contains(QStringLiteral("det_action")));
     QVERIFY(codes.contains(QStringLiteral("thriller")));
     QVERIFY(codes.contains(QStringLiteral("detective")));
+    // English names say "mystery"; the English word people type still finds them.
+    const QStringList english = GenreCatalog::codesMatching(QStringLiteral("dete"));
+    QVERIFY(english.contains(QStringLiteral("det_classic")));
+    QVERIFY(english.contains(QStringLiteral("thriller")));
+    QVERIFY(GenreCatalog::searchText(QStringLiteral("det_police")).contains(QStringLiteral("полицейский")));
+    QVERIFY(GenreCatalog::categorySearchText(GenreCatalog::categoryKey(QStringLiteral("detective")))
+                .contains(QStringLiteral("detective")));
     QCOMPARE(GenreCatalog::categoryKey(QStringLiteral("det_crime")), GenreCatalog::categoryKey(QStringLiteral("thriller")));
     QCOMPARE(GenreCatalog::categoryKey(QStringLiteral("no_such_code")), QStringLiteral("Other"));
 

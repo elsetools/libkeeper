@@ -30,4 +30,8 @@ QString categoryKey(const QString &code);
 // All category ids in display order ("Other" last).
 QStringList categoryKeys();
 QString categoryNameForKey(const QString &key, AppLanguage language);
+// Folded text to match typed input against (code, names in en/ru/be, category names and
+// common words), e.g. for a combo-box completer. Unknown codes: the folded code itself.
+QString searchText(const QString &code);
+QString categorySearchText(const QString &key);
 }

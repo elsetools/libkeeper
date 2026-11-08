@@ -483,6 +483,29 @@ QString fold(const QString &text)
     return result;
 }
 
+// Category names in all languages plus words people type for it ("detective" is not in the
+// English name "Mysteries & thrillers").
+QString categorySearchWords(Category category)
+{
+    if (category == Category::Other) {
+        return QString();
+    }
+    QString text;
+    for (const auto &row : kCategories) {
+        if (row.category == category) {
+            text = str(row.names.en) + QLatin1Char('\n') + str(row.names.ru) + QLatin1Char('\n') + str(row.names.be);
+        }
+    }
+    if (category == Category::Detective) {
+        text += QStringLiteral("\ndetective detectives crime");
+    } else if (category == Category::Sf) {
+        text += QStringLiteral("\nscience fiction sci-fi");
+    } else if (category == Category::Love) {
+        text += QStringLiteral("\nlove");
+    }
+    return text;
+}
+
 struct Index {
     QHash<QString, int> rowByCode;   // canonical code or alias -> index into kGenres
     QStringList known;               // canonical codes in table order
@@ -502,12 +525,7 @@ const Index &index()
         auto haystack = [](const QString &code, const GenreRow &row) {
             QString text = code + QLatin1Char('\n') + str(row.en) + QLatin1Char('\n') + str(row.ru)
                 + QLatin1Char('\n') + str(row.be);
-            for (const auto &category : kCategories) {
-                if (category.category == row.category && row.category != Category::Other) {
-                    text += QLatin1Char('\n') + str(category.names.en) + QLatin1Char('\n') + str(category.names.ru)
-                        + QLatin1Char('\n') + str(category.names.be);
-                }
-            }
+            text += QLatin1Char('\n') + categorySearchWords(row.category);
             return fold(text);
         };
         for (int i = 0; i < count; ++i) {
@@ -633,6 +651,23 @@ QString categoryNameForKey(const QString &key, AppLanguage language)
         }
     }
     return key;
+}
+
+QString searchText(const QString &code)
+{
+    const Index &idx = index();
+    const qsizetype i = idx.searchCodes.indexOf(code.trimmed());
+    return i >= 0 ? idx.searchHaystacks.at(i) : fold(code);
+}
+
+QString categorySearchText(const QString &key)
+{
+    for (const auto &row : kCategories) {
+        if (str(row.names.en) == key) {
+            return fold(categorySearchWords(row.category));
+        }
+    }
+    return fold(key);
 }
 
 } // namespace GenreCatalog
