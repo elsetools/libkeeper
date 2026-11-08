@@ -25,4 +25,9 @@ QStringList knownCodes();
 // Top-level category display name for a code (e.g. "Science fiction & fantasy" for sf_*),
 // for grouping in a combo box. Unknown codes map to the "Other" category.
 QString categoryName(const QString &code, AppLanguage language);
+// Stable category id of a code (its English category name; unknown codes → "Other").
+QString categoryKey(const QString &code);
+// All category ids in display order ("Other" last).
+QStringList categoryKeys();
+QString categoryNameForKey(const QString &key, AppLanguage language);
 }

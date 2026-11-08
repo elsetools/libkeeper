@@ -83,6 +83,8 @@ public:
     QHash<int, BookRecord> loadBooksByIds(const QVector<int> &ids, QString *errorMessage) const;
     int totalBookCount() const;
     QList<QPair<QString, int>> genreCounts() const;          // code, books; most common first
+    // Distinct books per genre group (a book with det_crime + detective counts once).
+    QHash<QString, int> genreGroupCounts(const std::function<QString(const QString &)> &groupOf) const;
     QHash<QString, QSet<QString>> libIdsByArchive() const;    // absolute archive path → lib ids
 
     // Books whose stored metadata came from the library catalog (INPX): lib id → values.

@@ -497,9 +497,18 @@ const Index &index()
         const int count = int(std::size(kGenres));
         result.rowByCode.reserve(count + int(std::size(kAliases)));
         result.known.reserve(count);
+        // Category names are searchable too: "детектив" also finds det_action ("Боевик"),
+        // thriller, … — everything in "Детективы и триллеры".
         auto haystack = [](const QString &code, const GenreRow &row) {
-            return fold(code + QLatin1Char('\n') + str(row.en) + QLatin1Char('\n') + str(row.ru)
-                        + QLatin1Char('\n') + str(row.be));
+            QString text = code + QLatin1Char('\n') + str(row.en) + QLatin1Char('\n') + str(row.ru)
+                + QLatin1Char('\n') + str(row.be);
+            for (const auto &category : kCategories) {
+                if (category.category == row.category && row.category != Category::Other) {
+                    text += QLatin1Char('\n') + str(category.names.en) + QLatin1Char('\n') + str(category.names.ru)
+                        + QLatin1Char('\n') + str(category.names.be);
+                }
+            }
+            return fold(text);
         };
         for (int i = 0; i < count; ++i) {
             const QString code = str(kGenres[i].code);
@@ -600,6 +609,30 @@ QString categoryName(const QString &code, AppLanguage language)
 {
     const GenreRow *row = findRow(code);
     return pick(categoryNames(row ? row->category : Category::Other), language);
+}
+
+QString categoryKey(const QString &code)
+{
+    return categoryName(code, AppLanguage::English);
+}
+
+QStringList categoryKeys()
+{
+    QStringList keys;
+    for (const auto &row : kCategories) {
+        keys << str(row.names.en);
+    }
+    return keys;
+}
+
+QString categoryNameForKey(const QString &key, AppLanguage language)
+{
+    for (const auto &row : kCategories) {
+        if (str(row.names.en) == key) {
+            return pick(row.names, language);
+        }
+    }
+    return key;
 }
 
 } // namespace GenreCatalog

@@ -440,6 +440,18 @@ pub async fn genres(State(state): State<AppState>, headers: HeaderMap) -> AppRes
         feed_start(&mut x, &FeedHead { id: "urn:fb2lib:genres", title, updated: &c.updated, self_href: "/opds/genres", kind: NAV_TYPE })?;
         let items: Vec<(String, i64)> = f.genres.iter().map(|g| (g.value.clone(), g.count)).collect();
         for (cat, group) in genres::grouped(&items, c.lang, c.lang.t("web.genre_other")) {
+            if let Some(key) = group.first().and_then(|(code, _)| genres::category_key(code)) {
+                let label = c.lang.tf("web.genre_all_in", &[&cat]);
+                nav_entry(
+                    &mut x,
+                    &format!("urn:fb2lib:genre:{}", enc(&key)),
+                    &label,
+                    &format!("/opds/genre/{}", enc(&key)),
+                    ACQ_TYPE,
+                    &label,
+                    &c.updated,
+                )?;
+            }
             for (code, count) in group {
                 nav_entry(
                     &mut x,

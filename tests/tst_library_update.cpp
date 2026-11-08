@@ -11,6 +11,7 @@
 #include "archive_scanner.h"
 #include "book_database.h"
 #include "book_files.h"
+#include "genre_catalog.h"
 #include "book_table_model.h"
 
 namespace {
@@ -67,6 +68,7 @@ private slots:
     void v4_searchEverythingAndFolding();
     void v4_userDataBackupRoundTrip();
     void export_kindleFormats();
+    void genres_categories();
     void legacyDatabase_isMigrated();
 };
 
@@ -608,6 +610,46 @@ void TestLibraryUpdate::export_kindleFormats()
         const QByteArray header = file.read(68);
         QCOMPARE(header.mid(60, 8), QByteArray("BOOKMOBI"));
     }
+}
+
+void TestLibraryUpdate::genres_categories()
+{
+    // Typing a category word finds all its codes (det_action is "Боевик", thriller has no "детектив").
+    const QStringList codes = GenreCatalog::codesMatching(QStringLiteral("детектив"));
+    QVERIFY(codes.contains(QStringLiteral("det_action")));
+    QVERIFY(codes.contains(QStringLiteral("thriller")));
+    QVERIFY(codes.contains(QStringLiteral("detective")));
+    QCOMPARE(GenreCatalog::categoryKey(QStringLiteral("det_crime")), GenreCatalog::categoryKey(QStringLiteral("thriller")));
+    QCOMPARE(GenreCatalog::categoryKey(QStringLiteral("no_such_code")), QStringLiteral("Other"));
+
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    BookDatabase db;
+    QString error;
+    QVERIFY(db.open(tmp.filePath("test.sqlite"), &error));
+    const auto book = [](const QString &file, const QStringList &genres) {
+        BookRecord record;
+        record.title = file;
+        record.author = QStringLiteral("A");
+        record.genres = genres;
+        record.archivePath = QStringLiteral("/lib/") + file;
+        return record;
+    };
+    QVERIFY(db.applyScanResult({book("1.fb2", {"detective", "det_crime"}), book("2.fb2", {"det_classic"}),
+                                book("3.fb2", {"thriller"}), book("4.fb2", {"sf"})},
+                               {}, true, {}, QStringLiteral("/lib"), &error));
+    QVERIFY(db.migrate(&error));
+    const QHash<QString, int> counts = db.genreGroupCounts([](const QString &code) { return GenreCatalog::categoryKey(code); });
+    const QString detectives = GenreCatalog::categoryKey(QStringLiteral("detective"));
+    QCOMPARE(counts.value(detectives), 3);  // book 1 has two detective codes: counted once
+    QCOMPARE(counts.value(GenreCatalog::categoryKey(QStringLiteral("sf"))), 1);
+
+    BookFilter filter;
+    filter.genreCodes = {QStringLiteral("detective")};
+    QCOMPARE(countIds(db, filter), 1);  // the old drop-down behaviour: only the plain code
+    filter.genreCodes = {QStringLiteral("detective"), QStringLiteral("det_crime"), QStringLiteral("det_classic"),
+                         QStringLiteral("thriller")};
+    QCOMPARE(countIds(db, filter), 3);  // the category item
 }
 
 void TestLibraryUpdate::legacyDatabase_isMigrated()

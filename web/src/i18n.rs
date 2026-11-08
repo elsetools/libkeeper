@@ -149,6 +149,7 @@ const STRINGS: &[Row] = &[
     // --- web only ---
     ("web.scan_progress", ["Scanning %1 / %2", "Сканирование %1 / %2", "Сканаванне %1 / %2"]),
     ("web.genre_other", ["Other", "Другое", "Іншае"]),
+    ("web.genre_all_in", ["%1 — all", "%1 — все", "%1 — усе"]),
     ("web.search", ["Search", "Поиск", "Пошук"]),
     ("web.search_placeholder", [
         "Title, author or series",

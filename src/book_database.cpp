@@ -1538,6 +1538,44 @@ QList<QPair<QString, int>> BookDatabase::genreCounts() const
     return result;
 }
 
+QHash<QString, int> BookDatabase::genreGroupCounts(const std::function<QString(const QString &)> &groupOf) const
+{
+    QHash<QString, int> counts;
+    if (!isOpen()) {
+        return counts;
+    }
+    QSqlQuery query(m_database);
+    query.setForwardOnly(true);
+    // The primary key (book_id, genre) delivers rows grouped by book without sorting.
+    if (!query.exec(QStringLiteral("SELECT book_id, genre FROM book_genres ORDER BY book_id"))) {
+        return counts;
+    }
+    QHash<QString, QString> groupCache;
+    QSet<QString> groupsOfBook;
+    int currentBook = -1;
+    const auto flush = [&]() {
+        for (const QString &group : std::as_const(groupsOfBook)) {
+            ++counts[group];
+        }
+        groupsOfBook.clear();
+    };
+    while (query.next()) {
+        const int book = query.value(0).toInt();
+        if (book != currentBook) {
+            flush();
+            currentBook = book;
+        }
+        const QString genre = query.value(1).toString();
+        auto cached = groupCache.constFind(genre);
+        if (cached == groupCache.constEnd()) {
+            cached = groupCache.insert(genre, groupOf(genre));
+        }
+        groupsOfBook.insert(*cached);
+    }
+    flush();
+    return counts;
+}
+
 QHash<QString, QSet<QString>> BookDatabase::libIdsByArchive() const
 {
     QHash<QString, QSet<QString>> result;

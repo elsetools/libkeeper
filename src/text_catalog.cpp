@@ -254,6 +254,7 @@ const QHash<QString, QString> &englishText()
         {"tools.profiles", "Library profiles"},
         {"menu.export_as", "Export to the export folder as"},
         {"message.no_converter", "Converter not found: %1\nInstall Calibre (it provides ebook-convert) or set the converter command in Settings."},
+        {"filter.genre_category", "%1 — all (%2)"},
     };
     return values;
 }
@@ -506,6 +507,7 @@ const QHash<QString, QString> &russianText()
         {"tools.profiles", "Профили библиотек"},
         {"menu.export_as", "Экспортировать в папку экспорта как"},
         {"message.no_converter", "Конвертер не найден: %1\nУстановите Calibre (в нём есть ebook-convert) или укажите команду конвертера в Настройках."},
+        {"filter.genre_category", "%1 — все (%2)"},
     };
     return values;
 }
@@ -758,6 +760,7 @@ const QHash<QString, QString> &belarusianText()
         {"tools.profiles", "Профілі бібліятэк"},
         {"menu.export_as", "Экспартаваць у тэчку экспарту як"},
         {"message.no_converter", "Канвертар не знойдзены: %1\nУсталюйце Calibre (у ім ёсць ebook-convert) або пакажыце каманду канвертара ў Наладах."},
+        {"filter.genre_category", "%1 — усе (%2)"},
     };
     return values;
 }

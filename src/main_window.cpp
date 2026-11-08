@@ -27,6 +27,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocale>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
@@ -848,26 +849,54 @@ void MainWindow::populateGenreCombo()
     const QString currentText = m_genreCombo->currentText();
     const QString currentCode = m_genreCombo->currentData().toString();
 
+    // Two levels like MyHomeLib/Libruks: "Детективы и триллеры — все (59 475)" selects every
+    // code of the category; the single codes follow, indented.
     struct Item {
         QString code;
         QString label;
     };
-    QList<Item> items;
+    QHash<QString, QList<Item>> byCategory;
+    QHash<QString, QStringList> codesByCategory;
+    const QLocale locale;
     for (const auto &[code, count] : m_database.genreCounts()) {
+        const QString key = GenreCatalog::categoryKey(code);
         const QString name = GenreCatalog::displayName(code, language);
-        items << Item{code, name == code ? QStringLiteral("%1 (%2)").arg(code).arg(count)
-                                         : QStringLiteral("%1 (%2)").arg(name).arg(count)};
+        byCategory[key] << Item{code, QStringLiteral("%1 (%2)").arg(name, locale.toString(count))};
+        codesByCategory[key] << code;
     }
-    std::sort(items.begin(), items.end(), [](const Item &a, const Item &b) {
-        return QString::localeAwareCompare(a.label, b.label) < 0;
+    const QHash<QString, int> categoryCounts = m_database.genreGroupCounts(
+        [](const QString &code) { return GenreCatalog::categoryKey(code); });
+    QStringList keys = byCategory.keys();
+    const QString other = QStringLiteral("Other");
+    std::sort(keys.begin(), keys.end(), [&](const QString &a, const QString &b) {
+        if ((a == other) != (b == other)) {
+            return b == other;  // "Other" last
+        }
+        return QString::localeAwareCompare(GenreCatalog::categoryNameForKey(a, language),
+                                           GenreCatalog::categoryNameForKey(b, language)) < 0;
     });
 
     const QSignalBlocker blocker(m_genreCombo);
     m_genreCombo->clear();
     m_genreCombo->addItem(Strings::text(QStringLiteral("filter.genre_all"), language), QString());
-    for (const Item &item : items) {
-        m_genreCombo->addItem(item.label, item.code);
-        m_genreCombo->setItemData(m_genreCombo->count() - 1, item.code, Qt::ToolTipRole);
+    QFont bold = m_genreCombo->font();
+    bold.setBold(true);
+    for (const QString &key : std::as_const(keys)) {
+        QList<Item> items = byCategory.value(key);
+        std::sort(items.begin(), items.end(), [](const Item &a, const Item &b) {
+            return QString::localeAwareCompare(a.label, b.label) < 0;
+        });
+        m_genreCombo->addItem(Strings::text(QStringLiteral("filter.genre_category"), language)
+                                  .arg(GenreCatalog::categoryNameForKey(key, language),
+                                       locale.toString(categoryCounts.value(key))),
+                              QStringLiteral("cat:") + key);
+        const int header = m_genreCombo->count() - 1;
+        m_genreCombo->setItemData(header, codesByCategory.value(key), Qt::UserRole + 1);
+        m_genreCombo->setItemData(header, bold, Qt::FontRole);
+        for (const Item &item : std::as_const(items)) {
+            m_genreCombo->addItem(QStringLiteral("    ") + item.label, item.code);
+            m_genreCombo->setItemData(m_genreCombo->count() - 1, item.code, Qt::ToolTipRole);
+        }
     }
     const int index = currentCode.isEmpty() ? -1 : m_genreCombo->findData(currentCode);
     if (index > 0) {
@@ -1048,8 +1077,10 @@ void MainWindow::applyFilters()
 
     const int genreIndex = m_genreCombo->currentIndex();
     const QString genreText = m_genreCombo->currentText().trimmed();
-    if (genreIndex > 0 && genreText == m_genreCombo->itemText(genreIndex)) {
-        filter.genreCodes = {m_genreCombo->itemData(genreIndex).toString()};
+    if (genreIndex > 0 && genreText == m_genreCombo->itemText(genreIndex).trimmed()) {
+        const QStringList categoryCodes = m_genreCombo->itemData(genreIndex, Qt::UserRole + 1).toStringList();
+        filter.genreCodes = categoryCodes.isEmpty() ? QStringList{m_genreCombo->itemData(genreIndex).toString()}
+                                                    : categoryCodes;
     } else if (!genreText.isEmpty() && genreText != m_genreCombo->itemText(0)) {
         filter.genre = genreText;
         filter.genreTextCodes = GenreCatalog::codesMatching(genreText);

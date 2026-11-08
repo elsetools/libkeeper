@@ -54,6 +54,21 @@ pub fn category(code: &str, lang: Lang) -> Option<&'static str> {
     catalog().get(code.trim()).map(|e| e.category.get(lang))
 }
 
+/// Category key ("cat:<English category name>") of a known code, used for "all in category".
+pub fn category_key(code: &str) -> Option<String> {
+    catalog().get(code.trim()).map(|e| format!("cat:{}", e.category.en))
+}
+
+/// All known codes of the category named by a `cat:<English category name>` key.
+/// Same grouping as the desktop's GenreCatalog::categoryKey.
+pub fn category_codes(key: &str) -> Vec<&'static str> {
+    let Some(name) = key.strip_prefix("cat:") else { return Vec::new() };
+    let mut codes: Vec<&'static str> =
+        catalog().iter().filter(|(_, e)| e.category.en == name).map(|(c, _)| c.as_str()).collect();
+    codes.sort_unstable();
+    codes
+}
+
 /// Name for display: the translation, or the input unchanged.
 pub fn display(code: &str, lang: Lang) -> String {
     name(code, lang).map(str::to_owned).unwrap_or_else(|| code.to_owned())
@@ -93,6 +108,18 @@ pub fn grouped<'a>(items: &'a [(String, i64)], lang: Lang, other: &str) -> Vec<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn category_codes_cover_subgenres() {
+        let key = category_key("detective").unwrap();
+        assert_eq!(category_key("det_crime").as_deref(), Some(key.as_str()));
+        let codes = category_codes(&key);
+        for c in ["detective", "det_classic", "det_action", "thriller", "det_crime"] {
+            assert!(codes.contains(&c), "{c} missing");
+        }
+        assert!(!codes.contains(&"sf"));
+        assert!(category_codes("detective").is_empty());
+    }
 
     #[test]
     fn translates_known_codes_and_keeps_unknown() {

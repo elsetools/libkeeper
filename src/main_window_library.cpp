@@ -264,7 +264,11 @@ void MainWindow::setFiltersFrom(const BookFilter &filter)
     m_anyTextEdit->setText(filter.anyText);
     m_annotationEdit->setText(filter.annotation);
     m_keywordsEdit->setText(filter.keywords);
-    const int genreIndex = filter.genreCodes.isEmpty() ? -1 : m_genreCombo->findData(filter.genreCodes.first());
+    // Several codes = a whole category ("cat:<key>" item); one code = that genre.
+    const int genreIndex = filter.genreCodes.isEmpty() ? -1
+        : filter.genreCodes.size() > 1
+        ? m_genreCombo->findData(QStringLiteral("cat:") + GenreCatalog::categoryKey(filter.genreCodes.first()))
+        : m_genreCombo->findData(filter.genreCodes.first());
     if (genreIndex > 0) {
         m_genreCombo->setCurrentIndex(genreIndex);
     } else {

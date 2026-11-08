@@ -177,6 +177,11 @@ fn filter_form(l: Lang, p: &BookParams, facets: &Facets, groups: &[GroupItem]) -
                             option value="" { (l.t("filter.genre_all")) }
                             @for (cat, items) in genres::grouped(&genre_items, l, l.t("web.genre_other")) {
                                 optgroup label=(cat) {
+                                    @if let Some(key) = items.first().and_then(|(code, _)| genres::category_key(code)) {
+                                        option value=(key) selected[val(&p.genre_code) == key.as_str()] {
+                                            (l.tf("web.genre_all_in", &[&cat]))
+                                        }
+                                    }
                                     @for (code, count) in items {
                                         option value=(code) selected[val(&p.genre_code) == code.as_str()] {
                                             (genres::display(code, l)) " (" (count) ")"

@@ -387,12 +387,25 @@ fn filter_sql(f: &Filter, fts_valid: bool, plan: Plan) -> Sql {
         sql.cond("b.language_lc = ?", [Value::Text(search_key(v))]);
     }
     if let Some(v) = &f.genre_code {
-        let cond = match plan {
-            Plan::Set => "b.id IN (SELECT book_id FROM book_genres WHERE genre = ?)",
-            // Scalar subquery (not EXISTS) so SQLite keeps it as a per-row probe in index order.
-            Plan::Scan => "(SELECT 1 FROM book_genres g WHERE g.book_id = b.id AND g.genre = ? LIMIT 1) IS NOT NULL",
+        // "cat:<category>" = every code of that category (e.g. all detectives and thrillers).
+        let codes: Vec<String> = if v.starts_with("cat:") {
+            crate::genres::category_codes(v).into_iter().map(str::to_owned).collect()
+        } else {
+            vec![v.clone()]
         };
-        sql.cond(cond, [Value::Text(v.clone())]);
+        if codes.is_empty() {
+            sql.cond("0", []);
+        } else {
+            let marks = vec!["?"; codes.len()].join(",");
+            let cond = match plan {
+                Plan::Set => format!("b.id IN (SELECT book_id FROM book_genres WHERE genre IN ({marks}))"),
+                // Scalar subquery (not EXISTS) so SQLite keeps it as a per-row probe in index order.
+                Plan::Scan => format!(
+                    "(SELECT 1 FROM book_genres g WHERE g.book_id = b.id AND g.genre IN ({marks}) LIMIT 1) IS NOT NULL"
+                ),
+            };
+            sql.cond(cond, codes.into_iter().map(Value::Text));
+        }
     }
     // An author has few books: always the set form.
     if let Some(v) = f.author_id {
