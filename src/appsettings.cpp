@@ -9,12 +9,153 @@ AppSettings::AppSettings()
 
 bool AppSettings::exportAsZip() const
 {
-    return m_settings.value(QStringLiteral("exportAsZip"), false).toBool();
+    return exportFormat() == QStringLiteral("fb2.zip");
 }
 
 void AppSettings::setExportAsZip(bool value)
 {
-    m_settings.setValue(QStringLiteral("exportAsZip"), value);
+    setExportFormat(value ? QStringLiteral("fb2.zip") : QStringLiteral("fb2"));
+}
+
+// ---- profiles ----------------------------------------------------------------------------
+// Stored as profiles/ids = [p1, p2, …], profile/<id>/name, profile/<id>/<key>.
+// The first run converts the old flat keys into the profile "Default".
+
+void AppSettings::ensureProfiles()
+{
+    if (!m_settings.value(QStringLiteral("profiles/ids")).toStringList().isEmpty()) {
+        return;
+    }
+    const QString id = QStringLiteral("p1");
+    m_settings.setValue(QStringLiteral("profiles/ids"), QStringList{id});
+    m_settings.setValue(QStringLiteral("profiles/current"), id);
+    m_settings.setValue(QStringLiteral("profile/p1/name"),
+                        m_settings.value(QStringLiteral("collectionName"), QStringLiteral("Default")).toString());
+    for (const char *key : {"exportFolder", "exportPathTemplate", "collectionName", "sqlitePath"}) {
+        const QVariant value = m_settings.value(QLatin1String(key));
+        if (value.isValid()) {
+            m_settings.setValue(QStringLiteral("profile/p1/") + QLatin1String(key), value);
+        }
+    }
+    if (m_settings.value(QStringLiteral("exportAsZip"), false).toBool()) {
+        m_settings.setValue(QStringLiteral("profile/p1/exportFormat"), QStringLiteral("fb2.zip"));
+    }
+}
+
+QString AppSettings::profileKey(const QString &key) const
+{
+    const_cast<AppSettings *>(this)->ensureProfiles();
+    return QStringLiteral("profile/%1/%2").arg(currentProfile(), key);
+}
+
+QStringList AppSettings::profileIds() const
+{
+    const_cast<AppSettings *>(this)->ensureProfiles();
+    return m_settings.value(QStringLiteral("profiles/ids")).toStringList();
+}
+
+QString AppSettings::profileName(const QString &id) const
+{
+    return m_settings.value(QStringLiteral("profile/%1/name").arg(id), id).toString();
+}
+
+QString AppSettings::currentProfile() const
+{
+    const QStringList ids = m_settings.value(QStringLiteral("profiles/ids")).toStringList();
+    const QString current = m_settings.value(QStringLiteral("profiles/current")).toString();
+    return ids.contains(current) ? current : ids.value(0, QStringLiteral("p1"));
+}
+
+void AppSettings::setCurrentProfile(const QString &id)
+{
+    if (profileIds().contains(id)) {
+        m_settings.setValue(QStringLiteral("profiles/current"), id);
+    }
+}
+
+QString AppSettings::addProfile(const QString &name)
+{
+    QStringList ids = profileIds();
+    int number = 1;
+    while (ids.contains(QStringLiteral("p%1").arg(number))) {
+        ++number;
+    }
+    const QString id = QStringLiteral("p%1").arg(number);
+    ids << id;
+    m_settings.setValue(QStringLiteral("profiles/ids"), ids);
+    m_settings.setValue(QStringLiteral("profile/%1/name").arg(id), name);
+    return id;
+}
+
+void AppSettings::renameProfile(const QString &id, const QString &name)
+{
+    m_settings.setValue(QStringLiteral("profile/%1/name").arg(id), name);
+}
+
+void AppSettings::removeProfile(const QString &id)
+{
+    QStringList ids = profileIds();
+    if (ids.size() <= 1 || !ids.removeOne(id)) {
+        return;
+    }
+    m_settings.setValue(QStringLiteral("profiles/ids"), ids);
+    m_settings.remove(QStringLiteral("profile/") + id);
+    if (m_settings.value(QStringLiteral("profiles/current")).toString() == id) {
+        m_settings.setValue(QStringLiteral("profiles/current"), ids.first());
+    }
+}
+
+QString AppSettings::exportFormat() const
+{
+    const QString format = m_settings.value(profileKey(QStringLiteral("exportFormat")), QStringLiteral("fb2")).toString();
+    return QStringList{QStringLiteral("fb2"), QStringLiteral("fb2.zip"), QStringLiteral("epub")}.contains(format)
+        ? format
+        : QStringLiteral("fb2");
+}
+
+void AppSettings::setExportFormat(const QString &format)
+{
+    m_settings.setValue(profileKey(QStringLiteral("exportFormat")), format);
+}
+
+bool AppSettings::writeMetadataOnExport() const
+{
+    return m_settings.value(profileKey(QStringLiteral("writeMetadata")), false).toBool();
+}
+
+void AppSettings::setWriteMetadataOnExport(bool value)
+{
+    m_settings.setValue(profileKey(QStringLiteral("writeMetadata")), value);
+}
+
+QVariantMap AppSettings::filterPresets() const
+{
+    return m_settings.value(profileKey(QStringLiteral("filterPresets"))).toMap();
+}
+
+void AppSettings::setFilterPresets(const QVariantMap &presets)
+{
+    m_settings.setValue(profileKey(QStringLiteral("filterPresets")), presets);
+}
+
+QString AppSettings::readerCommand(const QString &format) const
+{
+    return m_settings.value(QStringLiteral("readers/") + format).toString();
+}
+
+void AppSettings::setReaderCommand(const QString &format, const QString &command)
+{
+    m_settings.setValue(QStringLiteral("readers/") + format, command.trimmed());
+}
+
+QString AppSettings::converterCommand() const
+{
+    return m_settings.value(QStringLiteral("converterCommand"), QStringLiteral("ebook-convert %in %out")).toString();
+}
+
+void AppSettings::setConverterCommand(const QString &command)
+{
+    m_settings.setValue(QStringLiteral("converterCommand"), command.trimmed());
 }
 
 QVariant AppSettings::uiValue(const QString &key, const QVariant &defaultValue) const
@@ -29,42 +170,42 @@ void AppSettings::setUiValue(const QString &key, const QVariant &value)
 
 QString AppSettings::exportFolder() const
 {
-    return m_settings.value(QStringLiteral("exportFolder")).toString();
+    return m_settings.value(profileKey(QStringLiteral("exportFolder"))).toString();
 }
 
 void AppSettings::setExportFolder(const QString &path)
 {
-    m_settings.setValue(QStringLiteral("exportFolder"), path);
+    m_settings.setValue(profileKey(QStringLiteral("exportFolder")), path);
 }
 
 QString AppSettings::exportPathTemplate() const
 {
-    return m_settings.value(QStringLiteral("exportPathTemplate"), QStringLiteral("%author/%title.fb2")).toString();
+    return m_settings.value(profileKey(QStringLiteral("exportPathTemplate")), QStringLiteral("%author/%title.fb2")).toString();
 }
 
 void AppSettings::setExportPathTemplate(const QString &templateString)
 {
-    m_settings.setValue(QStringLiteral("exportPathTemplate"), templateString);
+    m_settings.setValue(profileKey(QStringLiteral("exportPathTemplate")), templateString);
 }
 
 QString AppSettings::collectionName() const
 {
-    return m_settings.value(QStringLiteral("collectionName"), QStringLiteral("Default")).toString();
+    return m_settings.value(profileKey(QStringLiteral("collectionName")), QStringLiteral("Default")).toString();
 }
 
 void AppSettings::setCollectionName(const QString &name)
 {
-    m_settings.setValue(QStringLiteral("collectionName"), name);
+    m_settings.setValue(profileKey(QStringLiteral("collectionName")), name);
 }
 
 QString AppSettings::sqlitePath() const
 {
-    return m_settings.value(QStringLiteral("sqlitePath")).toString();
+    return m_settings.value(profileKey(QStringLiteral("sqlitePath"))).toString();
 }
 
 void AppSettings::setSqlitePath(const QString &path)
 {
-    m_settings.setValue(QStringLiteral("sqlitePath"), path);
+    m_settings.setValue(profileKey(QStringLiteral("sqlitePath")), path);
 }
 
 AppLanguage AppSettings::language() const

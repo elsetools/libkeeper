@@ -29,8 +29,34 @@ public:
     AppTheme theme() const;
     void setTheme(AppTheme theme);
 
-    bool exportAsZip() const;
+    bool exportAsZip() const;          // exportFormat() == "fb2.zip"
     void setExportAsZip(bool value);
+
+    // ---- library profiles: each has its own DB, export folder/template/format, presets ----
+    QStringList profileIds() const;
+    QString profileName(const QString &id) const;
+    QString currentProfile() const;     // id
+    void setCurrentProfile(const QString &id);
+    QString addProfile(const QString &name);  // returns the new id
+    void renameProfile(const QString &id, const QString &name);
+    void removeProfile(const QString &id);    // never the last one
+
+    // "fb2" | "fb2.zip" | "epub" (epub = fb2 converted with converterCommand())
+    QString exportFormat() const;
+    void setExportFormat(const QString &format);
+    bool writeMetadataOnExport() const;  // write corrected metadata into exported .fb2
+    void setWriteMetadataOnExport(bool value);
+    QVariantMap filterPresets() const;   // name → BookFilter::toVariantMap()
+    void setFilterPresets(const QVariantMap &presets);
+
+    // ---- global ----
+    // Command to open a book of `format` ("fb2"/"epub"); "" = system default application.
+    // %f is replaced by the file path (appended when missing).
+    QString readerCommand(const QString &format) const;
+    void setReaderCommand(const QString &format, const QString &command);
+    // fb2 → epub converter; %in / %out are replaced by the file paths.
+    QString converterCommand() const;
+    void setConverterCommand(const QString &command);
 
     // Window/table state (geometry, column widths, sort, filters) under the "ui/" group.
     QVariant uiValue(const QString &key, const QVariant &defaultValue = {}) const;
@@ -39,5 +65,7 @@ public:
     void applyTheme(QApplication &app) const;
 
 private:
+    QString profileKey(const QString &key) const;
+    void ensureProfiles();
     QSettings m_settings;
 };

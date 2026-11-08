@@ -1,6 +1,8 @@
 #include "main_window.h"
 
 #include "archive_scanner.h"
+#include "book_details_panel.h"
+#include "book_files.h"
 #include "book_table_model.h"
 #include "create_db_dialog.h"
 #include "database_load_worker.h"
@@ -35,6 +37,8 @@
 #include <QSaveFile>
 #include <QShortcut>
 #include <QShowEvent>
+#include <QSplitter>
+#include <QToolButton>
 #include <QTableView>
 #include <QThread>
 #include <QTimer>
@@ -799,6 +803,19 @@ void MainWindow::onDatabaseLoadFinished(const QString &workerError)
     }
     applyDatabaseSettings(m_pendingDatabasePath);
     attachModel();
+    checkLibraryLocation();
+
+    // Debug aid: FB2LIB_SCREENSHOT=/path/shot.png saves the window once loaded and quits.
+    const QString screenshot = qEnvironmentVariable("FB2LIB_SCREENSHOT");
+    if (!screenshot.isEmpty()) {
+        QTimer::singleShot(2500, this, [this, screenshot]() {
+            m_tableView->setCurrentIndex(m_model->index(0, BookDatabase::TitleColumn));
+            QTimer::singleShot(1500, this, [this, screenshot]() {
+                grab().save(screenshot);
+                QApplication::quit();
+            });
+        });
+    }
 }
 
 void MainWindow::attachModel()
@@ -809,7 +826,9 @@ void MainWindow::attachModel()
     }
     m_model->setAsyncDatabasePath(m_database.databasePath());
     m_model->setDatabase(&m_database);
+    m_detailsPanel->setDatabase(&m_database);
     populateGenreCombo();
+    populateGroupCombo();
     applyFilters();
     updateBooksInViewStatus();
 }
@@ -817,6 +836,9 @@ void MainWindow::attachModel()
 void MainWindow::detachModel()
 {
     m_model->setDatabase(nullptr);
+    if (m_detailsPanel) {
+        m_detailsPanel->setDatabase(nullptr);
+    }
     updateBooksInViewStatus();
 }
 
@@ -889,7 +911,10 @@ void MainWindow::exportSelectedBooks()
     auto shared = std::make_shared<Shared>();
     const QString dbPath = m_database.databasePath();
     const QString pathTemplate = m_exportTemplate;
-    const bool asZip = m_settings.exportAsZip();
+    BookFiles::ExportOptions options;
+    options.format = m_settings.exportFormat();
+    options.writeMetadata = m_settings.writeMetadataOnExport();
+    options.converterCommand = m_settings.converterCommand();
 
     QProgressDialog progress(Strings::text(QStringLiteral("message.export_progress"), language).arg(0).arg(ids.size()),
                              Strings::text(QStringLiteral("settings.cancel"), language), 0, int(ids.size()), this);
@@ -897,7 +922,7 @@ void MainWindow::exportSelectedBooks()
     progress.setMinimumDuration(300);
 
     // Export runs on its own thread + DB connection; the GUI stays responsive.
-    QThread *thread = QThread::create([shared, ids, dbPath, pathTemplate, asZip, exportFolder]() {
+    QThread *thread = QThread::create([shared, ids, dbPath, pathTemplate, options, exportFolder]() {
         BookDatabase database;
         QString error;
         if (!database.open(dbPath, &error)) {
@@ -917,7 +942,7 @@ void MainWindow::exportSelectedBooks()
                     QString exportError;
                     if (relative.isEmpty()) {
                         shared->failures << QStringLiteral("No export filename for record: %1").arg(it->title);
-                    } else if (ArchiveScanner::exportBook(*it, QDir(exportFolder).filePath(relative), &exportError, asZip)) {
+                    } else if (BookFiles::exportBook(*it, QDir(exportFolder).filePath(relative), options, &exportError)) {
                         shared->exportedIds.insert(id);
                     } else {
                         shared->failures << exportError;
@@ -969,7 +994,11 @@ void MainWindow::openSettings()
     m_settings.setCollectionName(dialog.collectionName());
     m_settings.setExportFolder(dialog.exportFolder());
     m_settings.setExportPathTemplate(dialog.exportPathTemplate());
-    m_settings.setExportAsZip(dialog.exportAsZip());
+    m_settings.setExportFormat(dialog.exportFormat());
+    m_settings.setWriteMetadataOnExport(dialog.writeMetadata());
+    m_settings.setConverterCommand(dialog.converterCommand());
+    m_settings.setReaderCommand(QStringLiteral("fb2"), dialog.readerCommand(QStringLiteral("fb2")));
+    m_settings.setReaderCommand(QStringLiteral("epub"), dialog.readerCommand(QStringLiteral("epub")));
     m_settings.setTheme(dialog.theme());
     m_settings.setLanguage(dialog.language());
     m_settings.setSqlitePath(dialog.sqlitePath());
@@ -1001,6 +1030,7 @@ void MainWindow::applyFilters()
     filter.addedYearFrom = yearFromText(m_addedYearFromEdit->text());
     filter.addedYearTo = yearFromText(m_addedYearToEdit->text());
     filter.hideDuplicates = m_hideDuplicatesCheck->isChecked();
+    fillLibraryFilter(filter);
 
     const int genreIndex = m_genreCombo->currentIndex();
     const QString genreText = m_genreCombo->currentText().trimmed();
@@ -1032,6 +1062,7 @@ void MainWindow::buildUi()
     toolsMenu->addSeparator();
     m_compactAction = toolsMenu->addAction(QString(), this, &MainWindow::compactDatabase);
     m_toolsButton->setMenu(toolsMenu);
+    m_toolsMenu = toolsMenu;
 
     for (QPushButton *button : {m_createDbButton, m_updateDbButton, m_openDbButton, m_exportButton, m_toolsButton,
                                 m_settingsButton}) {
@@ -1108,20 +1139,20 @@ void MainWindow::buildUi()
     statusLayout->addStretch();
     statusLayout->addWidget(m_messageLabel);
 
-    rootLayout->addLayout(buttonLayout);
-    rootLayout->addLayout(filtersLayout);
-    rootLayout->addLayout(yearsLayout);
-    rootLayout->addWidget(m_tableView);
-    rootLayout->addLayout(statusLayout);
-
-    setCentralWidget(centralWidget);
-    resize(1320, 760);
-
     // Filters hit SQLite, so wait until typing pauses.
     m_filterTimer = new QTimer(this);
     m_filterTimer->setSingleShot(true);
     m_filterTimer->setInterval(250);
     connect(m_filterTimer, &QTimer::timeout, this, &MainWindow::applyFilters);
+
+    rootLayout->addLayout(buttonLayout);
+    rootLayout->addLayout(filtersLayout);
+    rootLayout->addLayout(yearsLayout);
+    buildLibraryUi(centralWidget, rootLayout, buttonLayout, yearsLayout);  // + table/details splitter
+    rootLayout->addLayout(statusLayout);
+
+    setCentralWidget(centralWidget);
+    resize(1440, 820);
 
     connect(m_createDbButton, &QPushButton::clicked, this, &MainWindow::createDatabase);
     connect(m_updateDbButton, &QPushButton::clicked, this, &MainWindow::updateDatabase);
@@ -1207,8 +1238,11 @@ void MainWindow::retranslateUi()
         Strings::text(QStringLiteral("table.year_publication"), language),
         Strings::text(QStringLiteral("table.year_added"), language),
         Strings::text(QStringLiteral("table.language"), language),
+        Strings::text(QStringLiteral("table.rating"), language),
+        Strings::text(QStringLiteral("table.read"), language),
         Strings::text(QStringLiteral("table.location"), language),
     });
+    retranslateLibraryUi();
     // Genre names are language dependent.
     m_model->setGenreFormatter([this](const QString &codes) {
         return GenreCatalog::displayList(codes, m_settings.language());
@@ -1284,6 +1318,13 @@ void MainWindow::saveUiState()
     m_settings.setUiValue(QStringLiteral("filter/addedFrom"), m_addedYearFromEdit->text());
     m_settings.setUiValue(QStringLiteral("filter/addedTo"), m_addedYearToEdit->text());
     m_settings.setUiValue(QStringLiteral("filter/hideDuplicates"), m_hideDuplicatesCheck->isChecked());
+    m_settings.setUiValue(QStringLiteral("splitter"), m_splitter->saveState());
+    m_settings.setUiValue(QStringLiteral("moreFilters"), m_moreFiltersButton->isChecked());
+    BookFilter extra;
+    fillLibraryFilter(extra);
+    extra.addedSince.clear();  // relative ("last N days") → saved as the combo index
+    m_settings.setUiValue(QStringLiteral("filter/extra"), extra.toVariantMap());
+    m_settings.setUiValue(QStringLiteral("filter/addedSinceIndex"), m_addedSinceCombo->currentIndex());
 }
 
 void MainWindow::restoreUiState()
@@ -1305,6 +1346,33 @@ void MainWindow::restoreUiState()
     m_addedYearFromEdit->setText(m_settings.uiValue(QStringLiteral("filter/addedFrom")).toString());
     m_addedYearToEdit->setText(m_settings.uiValue(QStringLiteral("filter/addedTo")).toString());
     m_hideDuplicatesCheck->setChecked(m_settings.uiValue(QStringLiteral("filter/hideDuplicates"), false).toBool());
+    const QByteArray splitter = m_settings.uiValue(QStringLiteral("splitter")).toByteArray();
+    if (!splitter.isEmpty()) {
+        m_splitter->restoreState(splitter);
+    } else {
+        m_splitter->setSizes({1100, 340});
+    }
+    {
+        const BookFilter extra = BookFilter::fromVariantMap(m_settings.uiValue(QStringLiteral("filter/extra")).toMap());
+        m_anyTextEdit->setText(extra.anyText);
+        m_annotationEdit->setText(extra.annotation);
+        m_keywordsEdit->setText(extra.keywords);
+        const auto select = [](QComboBox *combo, const QVariant &value) {
+            combo->setCurrentIndex(qMax(0, combo->findData(value)));
+        };
+        select(m_formatCombo, extra.format);
+        select(m_libRateCombo, extra.libRateMin);
+        select(m_myRatingCombo, extra.userRatingMin);
+        select(m_readCombo, extra.readState);
+        m_addedSinceCombo->setCurrentIndex(
+            qBound(0, m_settings.uiValue(QStringLiteral("filter/addedSinceIndex"), 0).toInt(), m_addedSinceCombo->count() - 1));
+        // The group combo is filled once the database is open; remember the id meanwhile.
+        if (extra.groupId > 0) {
+            m_groupCombo->addItem(QString::number(extra.groupId), extra.groupId);
+            m_groupCombo->setCurrentIndex(m_groupCombo->count() - 1);
+        }
+        m_moreFiltersButton->setChecked(m_settings.uiValue(QStringLiteral("moreFilters"), false).toBool());
+    }
     const QString genreCode = m_settings.uiValue(QStringLiteral("filter/genreCode")).toString();
     const QString genreText = m_settings.uiValue(QStringLiteral("filter/genre")).toString();
     if (!genreCode.isEmpty()) {

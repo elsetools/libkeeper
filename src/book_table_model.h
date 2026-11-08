@@ -34,6 +34,8 @@ public:
     BookFilter filter() const;
     void setHeaderLabels(const QStringList &labels);
     void refresh();  // re-runs the id query, keeps check marks
+    // Drops cached rows (e.g. after a rating change) without re-running the id query.
+    void reloadRows();
 
     // Run filter/sort queries on a background thread with its own connection to
     // `databasePath` (empty = synchronous on the caller's connection, used by tests).

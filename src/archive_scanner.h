@@ -48,6 +48,8 @@ public:
     static bool exportBook(const BookRecord &record, const QString &destinationPath, QString *errorMessage,
                            bool asZip = false, QString *finalPath = nullptr);
 
+    // destinationPath, or name_1.ext, name_2.ext … when it is taken.
+    static QString uniqueFilePath(const QString &destinationPath);
     static QString displayEntryPath(const QString &entryPath);
     static QString leafEntryName(const QString &entryPath);
     static QStringList splitEntryPath(const QString &entryPath);

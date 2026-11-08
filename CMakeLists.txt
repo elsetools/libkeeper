@@ -21,6 +21,7 @@ add_library(fb2lib_core STATIC
     src/archive_scanner.cpp
     src/book_content.cpp
     src/book_database.cpp
+    src/book_files.cpp
     src/book_table_model.cpp
     src/genre_catalog.cpp
     src/inpx_catalog.cpp
@@ -36,10 +37,13 @@ target_link_libraries(fb2lib_core PUBLIC Qt6::Core Qt6::Sql ZLIB::ZLIB SQLite::S
 qt_add_executable(fb2lib
     src/main.cpp
     src/appsettings.cpp
+    src/book_details_panel.cpp
+    src/book_edit_dialog.cpp
     src/cli.cpp
     src/create_db_dialog.cpp
     src/database_load_worker.cpp
     src/main_window.cpp
+    src/main_window_library.cpp
     src/settings_dialog.cpp
 )
 

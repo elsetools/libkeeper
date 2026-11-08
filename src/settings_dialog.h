@@ -23,6 +23,10 @@ public:
     AppTheme theme() const;
     AppLanguage language() const;
     bool exportAsZip() const;
+    QString exportFormat() const;
+    bool writeMetadata() const;
+    QString converterCommand() const;
+    QString readerCommand(const QString &format) const;
     void setLanguageContext(AppLanguage language);
 
 private slots:
@@ -40,6 +44,15 @@ private:
     QLineEdit *m_collectionNameEdit = nullptr;
     QLineEdit *m_sqlitePathEdit = nullptr;
     QCheckBox *m_exportZipCheck = nullptr;
+    QComboBox *m_exportFormatCombo = nullptr;
+    QCheckBox *m_writeMetadataCheck = nullptr;
+    QLineEdit *m_converterEdit = nullptr;
+    QLineEdit *m_fb2ReaderEdit = nullptr;
+    QLineEdit *m_epubReaderEdit = nullptr;
+    QLabel *m_exportFormatLabel = nullptr;
+    QLabel *m_converterLabel = nullptr;
+    QLabel *m_fb2ReaderLabel = nullptr;
+    QLabel *m_epubReaderLabel = nullptr;
     QComboBox *m_themeCombo = nullptr;
     QComboBox *m_languageCombo = nullptr;
     QLabel *m_exportFolderLabel = nullptr;

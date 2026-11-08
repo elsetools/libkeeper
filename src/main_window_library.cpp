@@ -1,0 +1,1094 @@
+// Library features of the main window: details panel, user data (ratings, read marks,
+// groups), metadata corrections, extra filters and presets, profiles, statistics, backups.
+#include "main_window.h"
+
+#include "archive_scanner.h"
+#include "book_details_panel.h"
+#include "book_edit_dialog.h"
+#include "book_files.h"
+#include "book_table_model.h"
+#include "genre_catalog.h"
+#include "inpx_catalog.h"
+#include "text_catalog.h"
+
+#include <QAction>
+#include <QApplication>
+#include <QCheckBox>
+#include <QClipboard>
+#include <QComboBox>
+#include <QCompleter>
+#include <QDate>
+#include <QDesktopServices>
+#include <QDialogButtonBox>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QInputDialog>
+#include <QJsonDocument>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QLocale>
+#include <QMenu>
+#include <QMessageBox>
+#include <QProcess>
+#include <QPushButton>
+#include <QSaveFile>
+#include <QShortcut>
+#include <QSplitter>
+#include <QTableView>
+#include <QTextBrowser>
+#include <QThread>
+#include <QTimer>
+#include <QToolButton>
+#include <QUrl>
+#include <QVBoxLayout>
+
+QString MainWindow::tr2(const char *key) const
+{
+    return Strings::text(QString::fromLatin1(key), m_settings.language());
+}
+
+// ---- construction ------------------------------------------------------------------------------
+
+void MainWindow::buildLibraryUi(QWidget *central, QVBoxLayout *rootLayout, QHBoxLayout *buttonLayout,
+                                QHBoxLayout *yearsLayout)
+{
+    // Profile selector and "search everything" sit in the button row.
+    m_profileLabel = new QLabel(central);
+    m_profileCombo = new QComboBox(central);
+    m_profileCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    m_anyTextEdit = new QLineEdit(central);
+    m_anyTextEdit->setClearButtonEnabled(true);
+    m_anyTextEdit->setMinimumWidth(320);
+    buttonLayout->addWidget(m_anyTextEdit, 2);
+    buttonLayout->addWidget(m_profileLabel);
+    buttonLayout->addWidget(m_profileCombo);
+
+    m_moreFiltersButton = new QToolButton(central);
+    m_moreFiltersButton->setCheckable(true);
+    m_moreFiltersButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_moreFiltersButton->setArrowType(Qt::DownArrow);
+    yearsLayout->insertWidget(yearsLayout->count() - 1, m_moreFiltersButton);
+
+    m_presetCombo = new QComboBox(central);
+    m_presetCombo->setMinimumContentsLength(16);
+    m_presetCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_savePresetButton = new QPushButton(central);
+    m_deletePresetButton = new QPushButton(central);
+    yearsLayout->addWidget(m_presetCombo);
+    yearsLayout->addWidget(m_savePresetButton);
+    yearsLayout->addWidget(m_deletePresetButton);
+
+    m_moreFiltersWidget = new QWidget(central);
+    auto *more = new QHBoxLayout(m_moreFiltersWidget);
+    more->setContentsMargins(0, 0, 0, 0);
+    m_annotationEdit = new QLineEdit(m_moreFiltersWidget);
+    m_keywordsEdit = new QLineEdit(m_moreFiltersWidget);
+    m_formatCombo = new QComboBox(m_moreFiltersWidget);
+    m_addedSinceCombo = new QComboBox(m_moreFiltersWidget);
+    m_libRateCombo = new QComboBox(m_moreFiltersWidget);
+    m_myRatingCombo = new QComboBox(m_moreFiltersWidget);
+    m_readCombo = new QComboBox(m_moreFiltersWidget);
+    m_groupCombo = new QComboBox(m_moreFiltersWidget);
+    for (QLineEdit *edit : {m_annotationEdit, m_keywordsEdit}) {
+        edit->setClearButtonEnabled(true);
+        more->addWidget(edit, 2);
+    }
+    for (QComboBox *combo : {m_formatCombo, m_addedSinceCombo, m_libRateCombo, m_myRatingCombo, m_readCombo, m_groupCombo}) {
+        more->addWidget(combo);
+    }
+    more->addStretch();
+    m_moreFiltersWidget->setVisible(false);
+    rootLayout->addWidget(m_moreFiltersWidget);
+
+    // Table | details panel.
+    m_splitter = new QSplitter(Qt::Horizontal, central);
+    m_detailsPanel = new BookDetailsPanel(m_settings, m_splitter);
+    m_splitter->addWidget(m_tableView);
+    m_splitter->addWidget(m_detailsPanel);
+    m_splitter->setStretchFactor(0, 4);
+    m_splitter->setStretchFactor(1, 1);
+    m_splitter->setChildrenCollapsible(true);
+    rootLayout->addWidget(m_splitter, 1);
+
+    // Tools menu additions.
+    const auto addAction = [this](QMenu *menu, const char *key, auto slot) {
+        QAction *action = menu->addAction(QString(), this, slot);
+        m_translatedActions << qMakePair(action, QString::fromLatin1(key));
+        return action;
+    };
+    m_toolsMenu->addSeparator();
+    addAction(m_toolsMenu, "tools.sync_inpx", &MainWindow::syncInpxNow);
+    addAction(m_toolsMenu, "tools.relocate", &MainWindow::relocateLibrary);
+    m_toolsMenu->addSeparator();
+    addAction(m_toolsMenu, "tools.rename_author", &MainWindow::renameAuthor);
+    addAction(m_toolsMenu, "tools.rename_series", &MainWindow::renameSeries);
+    addAction(m_toolsMenu, "tools.groups", &MainWindow::manageGroups);
+    m_toolsMenu->addSeparator();
+    addAction(m_toolsMenu, "tools.statistics", &MainWindow::showStatistics);
+    addAction(m_toolsMenu, "tools.export_list", &MainWindow::exportBookList);
+    addAction(m_toolsMenu, "tools.export_userdata", &MainWindow::exportUserData);
+    addAction(m_toolsMenu, "tools.import_userdata", &MainWindow::importUserData);
+    m_toolsMenu->addSeparator();
+    m_profileMenu = m_toolsMenu->addMenu(QString());
+    addAction(m_profileMenu, "profile.new", &MainWindow::newProfile);
+    addAction(m_profileMenu, "profile.rename", &MainWindow::renameProfile);
+    addAction(m_profileMenu, "profile.delete", &MainWindow::deleteProfile);
+
+    // Signals.
+    connect(m_anyTextEdit, &QLineEdit::textChanged, m_filterTimer, qOverload<>(&QTimer::start));
+    for (QLineEdit *edit : {m_annotationEdit, m_keywordsEdit}) {
+        // Unindexed (full scan): only on Enter / focus loss.
+        connect(edit, &QLineEdit::editingFinished, this, &MainWindow::applyFilters);
+    }
+    connect(m_anyTextEdit, &QLineEdit::returnPressed, this, [this]() {
+        m_filterTimer->stop();
+        applyFilters();
+    });
+    for (QComboBox *combo : {m_formatCombo, m_addedSinceCombo, m_libRateCombo, m_myRatingCombo, m_readCombo, m_groupCombo}) {
+        connect(combo, &QComboBox::activated, this, &MainWindow::applyFilters);
+    }
+    connect(m_moreFiltersButton, &QToolButton::toggled, this, [this](bool on) {
+        m_moreFiltersWidget->setVisible(on);
+        m_moreFiltersButton->setArrowType(on ? Qt::UpArrow : Qt::DownArrow);
+    });
+    connect(m_presetCombo, &QComboBox::activated, this, &MainWindow::applyPreset);
+    connect(m_savePresetButton, &QPushButton::clicked, this, &MainWindow::savePreset);
+    connect(m_deletePresetButton, &QPushButton::clicked, this, &MainWindow::deletePreset);
+    connect(m_profileCombo, &QComboBox::activated, this, &MainWindow::switchProfile);
+
+    m_tableView->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_tableView, &QTableView::customContextMenuRequested, this, &MainWindow::showTableContextMenu);
+    connect(m_tableView->selectionModel(), &QItemSelectionModel::currentRowChanged, this,
+            &MainWindow::onCurrentBookChanged);
+    connect(m_model, &QAbstractItemModel::modelReset, this, &MainWindow::onCurrentBookChanged);
+    connect(m_detailsPanel, &BookDetailsPanel::userDataChanged, this, &MainWindow::userDataChanged);
+    connect(m_detailsPanel, &BookDetailsPanel::openRequested, this, &MainWindow::openCurrentBook);
+    connect(m_detailsPanel, &BookDetailsPanel::editRequested, this, &MainWindow::editSelectedBooks);
+
+    auto *openShortcut = new QShortcut(QKeySequence(Qt::Key_Return), m_tableView);
+    openShortcut->setContext(Qt::WidgetShortcut);
+    connect(openShortcut, &QShortcut::activated, this, &MainWindow::openCurrentBook);
+    auto *editShortcut = new QShortcut(QKeySequence(Qt::Key_F2), m_tableView);
+    editShortcut->setContext(Qt::WidgetShortcut);
+    connect(editShortcut, &QShortcut::activated, this, &MainWindow::editSelectedBooks);
+    for (int rating = 0; rating <= 5; ++rating) {
+        auto *shortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key(Qt::Key_0 + rating)), m_tableView);
+        shortcut->setContext(Qt::WidgetShortcut);
+        connect(shortcut, &QShortcut::activated, this, [this, rating]() { setRatingOfSelected(rating); });
+    }
+
+    BookFiles::clearReadingFolder();  // books extracted for reading in the previous session
+    populateProfiles();
+}
+
+void MainWindow::retranslateLibraryUi()
+{
+    m_anyTextEdit->setPlaceholderText(tr2("search.any"));
+    m_anyTextEdit->setToolTip(tr2("search.any_tooltip"));
+    m_profileLabel->setText(tr2("profile.label"));
+    m_moreFiltersButton->setText(tr2("filter.more"));
+    m_annotationEdit->setPlaceholderText(tr2("filter.annotation"));
+    m_keywordsEdit->setPlaceholderText(tr2("filter.keywords"));
+    m_annotationEdit->setToolTip(tr2("filter.slow_tooltip"));
+    m_keywordsEdit->setToolTip(tr2("filter.slow_tooltip"));
+    m_savePresetButton->setText(tr2("filter.preset_save"));
+    m_deletePresetButton->setText(tr2("filter.preset_delete"));
+    m_profileMenu->setTitle(tr2("tools.profiles"));
+    for (const auto &[action, key] : std::as_const(m_translatedActions)) {
+        action->setText(Strings::text(key, m_settings.language()));
+    }
+
+    const auto fill = [](QComboBox *combo, const QList<QPair<QString, QVariant>> &items) {
+        const int index = qMax(0, combo->currentIndex());
+        const QSignalBlocker blocker(combo);
+        combo->clear();
+        for (const auto &[label, value] : items) {
+            combo->addItem(label, value);
+        }
+        combo->setCurrentIndex(qMin(index, combo->count() - 1));
+    };
+    fill(m_formatCombo, {{tr2("filter.format_any"), QString()}, {QStringLiteral("FB2"), QStringLiteral("fb2")},
+                         {QStringLiteral("EPUB"), QStringLiteral("epub")}});
+    fill(m_addedSinceCombo, {{tr2("filter.added_any"), 0}, {tr2("filter.added_7"), 7}, {tr2("filter.added_30"), 30},
+                             {tr2("filter.added_90"), 90}, {tr2("filter.added_365"), 365}});
+    QList<QPair<QString, QVariant>> libRates{{tr2("filter.librate_any"), 0}};
+    QList<QPair<QString, QVariant>> myRates{{tr2("filter.myrating_any"), 0}};
+    for (int value = 1; value <= 5; ++value) {
+        libRates << qMakePair(tr2("filter.librate_min").arg(QString(value, QChar(0x2606))), QVariant(value));
+        myRates << qMakePair(tr2("filter.myrating_min").arg(QString(value, QChar(0x2605))), QVariant(value));
+    }
+    fill(m_libRateCombo, libRates);
+    fill(m_myRatingCombo, myRates);
+    fill(m_readCombo, {{tr2("filter.read_any"), 0}, {tr2("filter.read_yes"), 1}, {tr2("filter.read_no"), 2}});
+    populateGroupCombo();
+    populatePresets();
+    m_detailsPanel->retranslate();
+}
+
+// ---- filters & presets ------------------------------------------------------------------------
+
+void MainWindow::fillLibraryFilter(BookFilter &filter) const
+{
+    filter.anyText = m_anyTextEdit->text().trimmed();
+    filter.annotation = m_annotationEdit->text().trimmed();
+    filter.keywords = m_keywordsEdit->text().trimmed();
+    filter.format = m_formatCombo->currentData().toString();
+    const int days = m_addedSinceCombo->currentData().toInt();
+    filter.addedSince = days > 0 ? QDate::currentDate().addDays(-days).toString(Qt::ISODate) : QString();
+    filter.libRateMin = m_libRateCombo->currentData().toInt();
+    filter.userRatingMin = m_myRatingCombo->currentData().toInt();
+    filter.readState = m_readCombo->currentData().toInt();
+    filter.groupId = m_groupCombo->currentData().toInt();
+}
+
+void MainWindow::setFiltersFrom(const BookFilter &filter)
+{
+    // Applied once at the end by the caller (applyFilters), not per field.
+    const QSignalBlocker b1(m_titleFilterEdit), b2(m_authorFilterEdit), b3(m_seriesFilterEdit),
+        b4(m_languageFilterEdit), b5(m_pubYearFromEdit), b6(m_pubYearToEdit), b7(m_addedYearFromEdit),
+        b8(m_addedYearToEdit), b9(m_hideDuplicatesCheck), b10(m_anyTextEdit), b11(m_genreCombo);
+    const auto year = [](int value) { return value > 0 ? QString::number(value) : QString(); };
+    m_titleFilterEdit->setText(filter.title);
+    m_authorFilterEdit->setText(filter.author);
+    m_seriesFilterEdit->setText(filter.series);
+    m_languageFilterEdit->setText(filter.language);
+    m_pubYearFromEdit->setText(year(filter.publicationYearFrom));
+    m_pubYearToEdit->setText(year(filter.publicationYearTo));
+    m_addedYearFromEdit->setText(year(filter.addedYearFrom));
+    m_addedYearToEdit->setText(year(filter.addedYearTo));
+    m_hideDuplicatesCheck->setChecked(filter.hideDuplicates);
+    m_anyTextEdit->setText(filter.anyText);
+    m_annotationEdit->setText(filter.annotation);
+    m_keywordsEdit->setText(filter.keywords);
+    const int genreIndex = filter.genreCodes.isEmpty() ? -1 : m_genreCombo->findData(filter.genreCodes.first());
+    if (genreIndex > 0) {
+        m_genreCombo->setCurrentIndex(genreIndex);
+    } else {
+        m_genreCombo->setCurrentIndex(0);
+        m_genreCombo->setEditText(filter.genre);
+    }
+    const auto select = [](QComboBox *combo, const QVariant &value) {
+        const int index = combo->findData(value);
+        combo->setCurrentIndex(index >= 0 ? index : 0);
+    };
+    select(m_formatCombo, filter.format);
+    // A saved "added since" date is relative ("last N days") in the UI.
+    int days = 0;
+    if (!filter.addedSince.isEmpty()) {
+        days = int(QDate::fromString(filter.addedSince, Qt::ISODate).daysTo(QDate::currentDate()));
+    }
+    int addedIndex = 0;
+    for (int i = 1; i < m_addedSinceCombo->count(); ++i) {
+        if (days > 0 && m_addedSinceCombo->itemData(i).toInt() >= days) {
+            addedIndex = i;
+            break;
+        }
+    }
+    m_addedSinceCombo->setCurrentIndex(addedIndex);
+    select(m_libRateCombo, filter.libRateMin);
+    select(m_myRatingCombo, filter.userRatingMin);
+    select(m_readCombo, filter.readState);
+    select(m_groupCombo, filter.groupId);
+    const bool moreUsed = !filter.annotation.isEmpty() || !filter.keywords.isEmpty() || !filter.format.isEmpty()
+        || days > 0 || filter.libRateMin > 0 || filter.userRatingMin > 0 || filter.readState > 0 || filter.groupId > 0;
+    if (moreUsed) {
+        m_moreFiltersButton->setChecked(true);
+    }
+}
+
+void MainWindow::populateGroupCombo()
+{
+    if (!m_groupCombo) {
+        return;
+    }
+    const int current = m_groupCombo->currentData().toInt();
+    const QSignalBlocker blocker(m_groupCombo);
+    m_groupCombo->clear();
+    m_groupCombo->addItem(tr2("filter.group_any"), 0);
+    if (m_database.isOpen()) {
+        for (const UserGroup &group : m_database.groups()) {
+            m_groupCombo->addItem(QStringLiteral("%1 (%2)").arg(group.builtin ? tr2("group.favorites") : group.name)
+                                      .arg(group.bookCount),
+                                  group.id);
+        }
+    }
+    const int index = m_groupCombo->findData(current);
+    m_groupCombo->setCurrentIndex(index >= 0 ? index : 0);
+}
+
+void MainWindow::populatePresets()
+{
+    const QSignalBlocker blocker(m_presetCombo);
+    m_presetCombo->clear();
+    m_presetCombo->addItem(tr2("filter.preset_none"));
+    const QVariantMap presets = m_settings.filterPresets();
+    for (auto it = presets.cbegin(); it != presets.cend(); ++it) {
+        m_presetCombo->addItem(it.key());
+    }
+    m_deletePresetButton->setEnabled(presets.size() > 0);
+}
+
+void MainWindow::savePreset()
+{
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, tr2("filter.preset_save"), tr2("filter.preset_name"),
+                                               QLineEdit::Normal,
+                                               m_presetCombo->currentIndex() > 0 ? m_presetCombo->currentText() : QString(),
+                                               &ok)
+                             .trimmed();
+    if (!ok || name.isEmpty()) {
+        return;
+    }
+    QVariantMap presets = m_settings.filterPresets();
+    presets.insert(name, m_model->filter().toVariantMap());
+    m_settings.setFilterPresets(presets);
+    populatePresets();
+    m_presetCombo->setCurrentIndex(m_presetCombo->findText(name));
+}
+
+void MainWindow::deletePreset()
+{
+    if (m_presetCombo->currentIndex() <= 0) {
+        return;
+    }
+    QVariantMap presets = m_settings.filterPresets();
+    presets.remove(m_presetCombo->currentText());
+    m_settings.setFilterPresets(presets);
+    populatePresets();
+}
+
+void MainWindow::applyPreset(int index)
+{
+    if (index <= 0) {
+        return;
+    }
+    const QVariantMap presets = m_settings.filterPresets();
+    setFiltersFrom(BookFilter::fromVariantMap(presets.value(m_presetCombo->itemText(index)).toMap()));
+    applyFilters();
+}
+
+// ---- selection helpers ------------------------------------------------------------------------
+
+QVector<int> MainWindow::selectedIds() const
+{
+    QVector<int> ids;
+    const auto *selection = m_tableView->selectionModel();
+    if (selection) {
+        for (const QModelIndex &index : selection->selectedRows()) {
+            const int id = m_model->bookIdAt(index.row());
+            if (id >= 0) {
+                ids << id;
+            }
+        }
+        if (ids.isEmpty() && selection->currentIndex().isValid()) {
+            const int id = m_model->bookIdAt(selection->currentIndex().row());
+            if (id >= 0) {
+                ids << id;
+            }
+        }
+    }
+    return ids;
+}
+
+QList<BookRecord> MainWindow::selectedBooks() const
+{
+    QList<BookRecord> books;
+    QString error;
+    const QVector<int> ids = selectedIds();
+    const QHash<int, BookRecord> records = m_database.loadBooksByIds(ids, &error);
+    for (int id : ids) {
+        if (records.contains(id)) {
+            books << records.value(id);
+        }
+    }
+    return books;
+}
+
+QStringList MainWindow::selectedKeys() const
+{
+    QStringList keys;
+    for (const BookRecord &book : selectedBooks()) {
+        if (!keys.contains(book.bookKey)) {
+            keys << book.bookKey;
+        }
+    }
+    return keys;
+}
+
+void MainWindow::onCurrentBookChanged()
+{
+    const QModelIndex current = m_tableView->selectionModel() ? m_tableView->selectionModel()->currentIndex()
+                                                              : QModelIndex();
+    if (!current.isValid() || !m_database.isOpen()) {
+        m_detailsPanel->clear();
+        return;
+    }
+    const int id = m_model->bookIdAt(current.row());
+    QString error;
+    const QHash<int, BookRecord> records = m_database.loadBooksByIds({id}, &error);
+    if (records.contains(id)) {
+        m_detailsPanel->showBook(records.value(id));
+    } else {
+        m_detailsPanel->clear();
+    }
+}
+
+void MainWindow::userDataChanged()
+{
+    m_model->reloadRows();
+    populateGroupCombo();
+    // Filters on rating/read/group depend on the data that just changed.
+    if (m_myRatingCombo->currentIndex() > 0 || m_readCombo->currentIndex() > 0 || m_groupCombo->currentIndex() > 0) {
+        m_model->refresh();
+    }
+}
+
+// ---- book actions -----------------------------------------------------------------------------
+
+void MainWindow::openCurrentBook()
+{
+    const QList<BookRecord> books = selectedBooks();
+    if (books.isEmpty()) {
+        return;
+    }
+    const BookRecord &book = books.first();
+    QString error;
+    const QString path = BookFiles::extractForReading(book, &error);
+    if (path.isEmpty()) {
+        QMessageBox::warning(this, tr2("app.title"), tr2("message.open_failed").arg(error));
+        return;
+    }
+    const QString command = m_settings.readerCommand(book.format);
+    bool started = false;
+    if (command.isEmpty()) {
+        started = QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+    } else {
+        QStringList arguments = QProcess::splitCommand(command);
+        bool hasPlaceholder = false;
+        for (QString &argument : arguments) {
+            hasPlaceholder = hasPlaceholder || argument.contains(QStringLiteral("%f"));
+            argument.replace(QStringLiteral("%f"), path);
+        }
+        if (!hasPlaceholder) {
+            arguments << path;
+        }
+        const QString program = arguments.isEmpty() ? QString() : arguments.takeFirst();
+        started = !program.isEmpty() && QProcess::startDetached(program, arguments);
+    }
+    if (!started) {
+        QMessageBox::warning(this, tr2("app.title"), tr2("message.open_failed").arg(path));
+    }
+}
+
+void MainWindow::editSelectedBooks()
+{
+    const QList<BookRecord> books = selectedBooks();
+    if (books.isEmpty()) {
+        return;
+    }
+    BookEditDialog dialog(books, m_settings.language(), this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const BookEdit edit = dialog.edit();
+    if (edit.isEmpty()) {
+        return;
+    }
+    QString error;
+    QVector<int> ids;
+    for (const BookRecord &book : books) {
+        ids << book.id;
+    }
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    const bool ok = m_database.editBooks(ids, edit, &error);
+    QApplication::restoreOverrideCursor();
+    if (!ok) {
+        QMessageBox::critical(this, tr2("app.title"), error);
+        return;
+    }
+    m_model->reloadRows();
+    onCurrentBookChanged();
+    updateStatus(tr2("message.edited").arg(ids.size()));
+}
+
+void MainWindow::clearSelectedEdits()
+{
+    const QVector<int> ids = selectedIds();
+    if (ids.isEmpty()) {
+        return;
+    }
+    QString error;
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    const bool ok = m_database.clearEdits(ids, &error);
+    QApplication::restoreOverrideCursor();
+    if (!ok) {
+        QMessageBox::critical(this, tr2("app.title"), error);
+        return;
+    }
+    m_model->reloadRows();
+    onCurrentBookChanged();
+    updateStatus(tr2("message.edits_cleared").arg(ids.size()));
+}
+
+namespace {
+// Text prompt with a "contains" completer over existing names.
+QString askName(QWidget *parent, const QString &title, const QString &label, const QString &initial,
+                const QStringList &suggestions, bool *ok)
+{
+    QInputDialog dialog(parent);
+    dialog.setWindowTitle(title);
+    dialog.setLabelText(label);
+    dialog.setTextValue(initial);
+    dialog.resize(520, dialog.height());
+    if (auto *edit = dialog.findChild<QLineEdit *>()) {
+        auto *completer = new QCompleter(suggestions, edit);
+        completer->setFilterMode(Qt::MatchContains);
+        completer->setCaseSensitivity(Qt::CaseInsensitive);
+        edit->setCompleter(completer);
+    }
+    *ok = dialog.exec() == QDialog::Accepted;
+    return dialog.textValue().trimmed();
+}
+} // namespace
+
+void MainWindow::renameAuthor()
+{
+    if (!m_database.isOpen()) {
+        return;
+    }
+    const QList<BookRecord> books = selectedBooks();
+    const QString initial = books.isEmpty() ? QString() : books.first().authors.value(0, books.first().author);
+    const QStringList names = m_database.authorNames(QString(), 200000);
+    bool ok = false;
+    const QString from = askName(this, tr2("tools.rename_author"), tr2("message.rename_author_from"), initial, names, &ok);
+    if (!ok || from.isEmpty()) {
+        return;
+    }
+    const QString to = askName(this, tr2("tools.rename_author"), tr2("message.rename_to").arg(from), from, names, &ok);
+    if (!ok || to.isEmpty() || to == from) {
+        return;
+    }
+    int changed = 0;
+    QString error;
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    const bool done = m_database.renameAuthor(from, to, &changed, &error);
+    QApplication::restoreOverrideCursor();
+    if (!done) {
+        QMessageBox::critical(this, tr2("app.title"), error);
+        return;
+    }
+    m_model->refresh();
+    updateStatus(tr2("message.renamed").arg(changed));
+}
+
+void MainWindow::renameSeries()
+{
+    if (!m_database.isOpen()) {
+        return;
+    }
+    const QList<BookRecord> books = selectedBooks();
+    const QString initial = books.isEmpty() ? QString() : books.first().series;
+    const QStringList names = m_database.seriesNames(QString(), 200000);
+    bool ok = false;
+    const QString from = askName(this, tr2("tools.rename_series"), tr2("message.rename_series_from"), initial, names, &ok);
+    if (!ok || from.isEmpty()) {
+        return;
+    }
+    const QString to = askName(this, tr2("tools.rename_series"), tr2("message.rename_to").arg(from), from, names, &ok);
+    if (!ok || to.isEmpty() || to == from) {
+        return;
+    }
+    int changed = 0;
+    QString error;
+    if (!m_database.renameSeries(from, to, &changed, &error)) {
+        QMessageBox::critical(this, tr2("app.title"), error);
+        return;
+    }
+    m_model->refresh();
+    updateStatus(tr2("message.renamed").arg(changed));
+}
+
+void MainWindow::setRatingOfSelected(int rating)
+{
+    const QStringList keys = selectedKeys();
+    QString error;
+    if (keys.isEmpty() || !m_database.setRating(keys, rating, &error)) {
+        return;
+    }
+    userDataChanged();
+    onCurrentBookChanged();
+}
+
+void MainWindow::setReadOfSelected(bool read)
+{
+    const QStringList keys = selectedKeys();
+    QString error;
+    if (keys.isEmpty() || !m_database.setRead(keys, read, &error)) {
+        return;
+    }
+    userDataChanged();
+    onCurrentBookChanged();
+}
+
+void MainWindow::addSelectedToGroup(int groupId)
+{
+    const QStringList keys = selectedKeys();
+    QString error;
+    if (!keys.isEmpty() && m_database.addToGroup(groupId, keys, &error)) {
+        userDataChanged();
+        onCurrentBookChanged();
+    }
+}
+
+void MainWindow::removeSelectedFromGroup(int groupId)
+{
+    const QStringList keys = selectedKeys();
+    QString error;
+    if (!keys.isEmpty() && m_database.removeFromGroup(groupId, keys, &error)) {
+        userDataChanged();
+        onCurrentBookChanged();
+    }
+}
+
+void MainWindow::addSelectedToNewGroup()
+{
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, tr2("group.new"), tr2("group.name_prompt"), QLineEdit::Normal,
+                                               QString(), &ok)
+                             .trimmed();
+    if (!ok || name.isEmpty()) {
+        return;
+    }
+    QString error;
+    const int id = m_database.createGroup(name, &error);
+    if (id < 0) {
+        QMessageBox::warning(this, tr2("app.title"), error);
+        return;
+    }
+    addSelectedToGroup(id);
+}
+
+void MainWindow::manageGroups()
+{
+    if (!m_database.isOpen()) {
+        return;
+    }
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr2("tools.groups"));
+    dialog.resize(420, 360);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *list = new QListWidget(&dialog);
+    layout->addWidget(list);
+    const auto reload = [&]() {
+        list->clear();
+        for (const UserGroup &group : m_database.groups()) {
+            auto *item = new QListWidgetItem(
+                QStringLiteral("%1 (%2)").arg(group.builtin ? tr2("group.favorites") : group.name).arg(group.bookCount),
+                list);
+            item->setData(Qt::UserRole, group.id);
+            item->setData(Qt::UserRole + 1, group.builtin);
+            item->setData(Qt::UserRole + 2, group.name);
+        }
+    };
+    reload();
+    auto *buttons = new QHBoxLayout;
+    auto *add = new QPushButton(tr2("group.new"), &dialog);
+    auto *rename = new QPushButton(tr2("group.rename"), &dialog);
+    auto *remove = new QPushButton(tr2("group.delete"), &dialog);
+    auto *show = new QPushButton(tr2("group.show"), &dialog);
+    for (QPushButton *button : {add, rename, remove, show}) {
+        buttons->addWidget(button);
+    }
+    layout->addLayout(buttons);
+    auto *close = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    layout->addWidget(close);
+    connect(close, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    QString error;
+    connect(add, &QPushButton::clicked, &dialog, [&]() {
+        bool ok = false;
+        const QString name = QInputDialog::getText(&dialog, tr2("group.new"), tr2("group.name_prompt"),
+                                                   QLineEdit::Normal, QString(), &ok);
+        if (ok && m_database.createGroup(name, &error) < 0) {
+            QMessageBox::warning(&dialog, tr2("app.title"), error);
+        }
+        reload();
+    });
+    connect(rename, &QPushButton::clicked, &dialog, [&]() {
+        QListWidgetItem *item = list->currentItem();
+        if (!item || item->data(Qt::UserRole + 1).toBool()) {
+            return;
+        }
+        bool ok = false;
+        const QString name = QInputDialog::getText(&dialog, tr2("group.rename"), tr2("group.name_prompt"),
+                                                   QLineEdit::Normal, item->data(Qt::UserRole + 2).toString(), &ok);
+        if (ok && !m_database.renameGroup(item->data(Qt::UserRole).toInt(), name, &error)) {
+            QMessageBox::warning(&dialog, tr2("app.title"), error);
+        }
+        reload();
+    });
+    connect(remove, &QPushButton::clicked, &dialog, [&]() {
+        QListWidgetItem *item = list->currentItem();
+        if (!item
+            || QMessageBox::question(&dialog, tr2("app.title"), tr2("group.delete_confirm").arg(item->text()))
+                != QMessageBox::Yes) {
+            return;
+        }
+        m_database.deleteGroup(item->data(Qt::UserRole).toInt(), &error);
+        reload();
+    });
+    connect(show, &QPushButton::clicked, &dialog, [&]() {
+        if (QListWidgetItem *item = list->currentItem()) {
+            populateGroupCombo();
+            const int index = m_groupCombo->findData(item->data(Qt::UserRole).toInt());
+            m_groupCombo->setCurrentIndex(qMax(0, index));
+            m_moreFiltersButton->setChecked(true);
+            dialog.accept();
+        }
+    });
+    dialog.exec();
+    populateGroupCombo();
+    applyFilters();
+    onCurrentBookChanged();
+}
+
+void MainWindow::showTableContextMenu(const QPoint &position)
+{
+    if (!m_database.isOpen() || !m_tableView->indexAt(position).isValid()) {
+        return;
+    }
+    const QList<BookRecord> books = selectedBooks();
+    if (books.isEmpty()) {
+        return;
+    }
+    QMenu menu(this);
+    menu.addAction(tr2("menu.open"), this, &MainWindow::openCurrentBook);
+    menu.addAction(tr2("menu.toggle_export"), this, &MainWindow::toggleSelectedRowsForExport);
+    menu.addSeparator();
+    QMenu *ratingMenu = menu.addMenu(tr2("menu.rating"));
+    for (int rating = 5; rating >= 1; --rating) {
+        ratingMenu->addAction(QString(rating, QChar(0x2605)), this, [this, rating]() { setRatingOfSelected(rating); });
+    }
+    ratingMenu->addAction(tr2("menu.rating_none"), this, [this]() { setRatingOfSelected(0); });
+    menu.addAction(tr2("menu.mark_read"), this, [this]() { setReadOfSelected(true); });
+    menu.addAction(tr2("menu.mark_unread"), this, [this]() { setReadOfSelected(false); });
+    QMenu *addMenu = menu.addMenu(tr2("menu.add_group"));
+    QMenu *removeMenu = menu.addMenu(tr2("menu.remove_group"));
+    for (const UserGroup &group : m_database.groups()) {
+        const QString name = group.builtin ? tr2("group.favorites") : group.name;
+        addMenu->addAction(name, this, [this, id = group.id]() { addSelectedToGroup(id); });
+        removeMenu->addAction(name, this, [this, id = group.id]() { removeSelectedFromGroup(id); });
+    }
+    addMenu->addSeparator();
+    addMenu->addAction(tr2("menu.new_group"), this, &MainWindow::addSelectedToNewGroup);
+    menu.addSeparator();
+    menu.addAction(tr2("menu.edit"), this, &MainWindow::editSelectedBooks);
+    menu.addAction(tr2("menu.clear_edits"), this, &MainWindow::clearSelectedEdits);
+    menu.addAction(tr2("tools.rename_author"), this, &MainWindow::renameAuthor);
+    if (!books.first().series.isEmpty()) {
+        menu.addAction(tr2("tools.rename_series"), this, &MainWindow::renameSeries);
+    }
+    menu.addSeparator();
+    if (!books.first().libId.isEmpty()) {
+        menu.addAction(tr2("menu.librusec"), this, [id = books.first().libId]() {
+            QDesktopServices::openUrl(QUrl(QStringLiteral("http://lib.rus.ec/b/%1").arg(id)));
+        });
+    }
+    menu.addAction(tr2("menu.copy_path"), this, [book = books.first()]() {
+        QApplication::clipboard()->setText(
+            book.entryPath.isEmpty() ? book.archivePath
+                                     : book.archivePath + QLatin1Char('/') + ArchiveScanner::displayEntryPath(book.entryPath));
+    });
+    menu.exec(m_tableView->viewport()->mapToGlobal(position));
+}
+
+// ---- tools ------------------------------------------------------------------------------------
+
+void MainWindow::showStatistics()
+{
+    if (!m_database.isOpen()) {
+        return;
+    }
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    const BookDatabase::Statistics stats = m_database.statistics();
+    QApplication::restoreOverrideCursor();
+    const QLocale locale;
+    QString html = QStringLiteral("<h3>%1</h3><table cellspacing=4>").arg(
+        m_database.databaseSetting(QStringLiteral("collectionName")).toHtmlEscaped());
+    const auto row = [&](const char *key, const QString &value) {
+        html += QStringLiteral("<tr><td>%1</td><td align=right><b>%2</b></td></tr>").arg(tr2(key).toHtmlEscaped(), value);
+    };
+    row("stats.books", locale.toString(stats.books));
+    row("stats.authors", locale.toString(stats.authors));
+    row("stats.series", locale.toString(stats.series));
+    row("stats.genres", locale.toString(stats.genres));
+    row("stats.archives", locale.toString(stats.archives));
+    row("stats.size", locale.formattedDataSize(stats.totalSize));
+    row("stats.duplicates", locale.toString(stats.duplicates));
+    row("stats.epub", locale.toString(stats.epub));
+    row("stats.read", locale.toString(stats.read));
+    row("stats.rated", locale.toString(stats.rated));
+    row("stats.in_groups", locale.toString(stats.inGroups));
+    row("stats.edited", locale.toString(stats.edited));
+    row("stats.last_scan", stats.lastScan.toHtmlEscaped());
+    html += QStringLiteral("</table><h4>%1</h4><table cellspacing=4>").arg(tr2("stats.languages").toHtmlEscaped());
+    for (const auto &[language, count] : stats.languages) {
+        html += QStringLiteral("<tr><td>%1</td><td align=right>%2</td></tr>").arg(language.toHtmlEscaped(), locale.toString(count));
+    }
+    html += QStringLiteral("</table><h4>%1</h4><table cellspacing=4>").arg(tr2("stats.added_by_year").toHtmlEscaped());
+    for (const auto &[year, count] : stats.addedByYear) {
+        html += QStringLiteral("<tr><td>%1</td><td align=right>%2</td></tr>").arg(year.toHtmlEscaped(), locale.toString(count));
+    }
+    html += QStringLiteral("</table>");
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr2("tools.statistics"));
+    dialog.resize(460, 620);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *browser = new QTextBrowser(&dialog);
+    browser->setHtml(html);
+    layout->addWidget(browser);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    dialog.exec();
+}
+
+void MainWindow::exportBookList()
+{
+    if (!m_database.isOpen() || m_model->rowCount() == 0) {
+        return;
+    }
+    QString selectedFilter;
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr2("tools.export_list"), QDir(m_settings.exportFolder()).filePath(QStringLiteral("books.html")),
+        QStringLiteral("HTML (*.html);;CSV (*.csv)"), &selectedFilter);
+    if (path.isEmpty()) {
+        return;
+    }
+    const QString format = path.endsWith(QStringLiteral(".csv"), Qt::CaseInsensitive) || selectedFilter.startsWith(QStringLiteral("CSV"))
+        ? QStringLiteral("csv")
+        : QStringLiteral("html");
+    QVector<int> ids;
+    ids.reserve(m_model->rowCount());
+    for (int row = 0; row < m_model->rowCount(); ++row) {
+        ids << m_model->bookIdAt(row);
+    }
+    QString error;
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    const AppLanguage language = m_settings.language();
+    const bool ok = BookFiles::exportBookList(m_database, ids, format, path,
+                                              [language](const QString &codes) {
+                                                  return GenreCatalog::displayList(codes, language);
+                                              },
+                                              &error);
+    QApplication::restoreOverrideCursor();
+    if (!ok) {
+        QMessageBox::critical(this, tr2("app.title"), error);
+        return;
+    }
+    updateStatus(tr2("message.list_exported").arg(ids.size()).arg(path));
+}
+
+void MainWindow::exportUserData()
+{
+    if (!m_database.isOpen()) {
+        return;
+    }
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr2("tools.export_userdata"),
+        QDir::home().filePath(QStringLiteral("fb2lib-userdata-%1.json").arg(QDate::currentDate().toString(Qt::ISODate))),
+        QStringLiteral("JSON (*.json)"));
+    if (path.isEmpty()) {
+        return;
+    }
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)
+        || file.write(QJsonDocument(m_database.exportUserData()).toJson(QJsonDocument::Indented)) < 0 || !file.commit()) {
+        QMessageBox::critical(this, tr2("app.title"), file.errorString());
+        return;
+    }
+    updateStatus(tr2("message.userdata_exported").arg(path));
+}
+
+void MainWindow::importUserData()
+{
+    if (!m_database.isOpen()) {
+        return;
+    }
+    const QString path = QFileDialog::getOpenFileName(this, tr2("tools.import_userdata"), QDir::homePath(),
+                                                      QStringLiteral("JSON (*.json)"));
+    if (path.isEmpty()) {
+        return;
+    }
+    QFile file(path);
+    QJsonParseError parseError;
+    const QJsonDocument document = file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll(), &parseError)
+                                                                  : QJsonDocument();
+    QString error = document.isObject() ? QString() : parseError.errorString();
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    const bool ok = document.isObject() && m_database.importUserData(document.object(), &error);
+    QApplication::restoreOverrideCursor();
+    if (!ok) {
+        QMessageBox::critical(this, tr2("app.title"), error);
+        return;
+    }
+    populateGroupCombo();
+    m_model->refresh();
+    updateStatus(tr2("message.userdata_imported").arg(path));
+}
+
+void MainWindow::relocateLibrary()
+{
+    if (!m_database.isOpen()) {
+        return;
+    }
+    const QString current = m_database.libraryRoot();
+    const QString folder = QFileDialog::getExistingDirectory(this, tr2("tools.relocate"),
+                                                             QFileInfo::exists(current) ? current : QDir::homePath());
+    if (folder.isEmpty()) {
+        return;
+    }
+    QString error;
+    if (!m_database.relocateLibrary(ArchiveScanner::canonicalDirectory(folder), &error)) {
+        QMessageBox::warning(this, tr2("app.title"), tr2("message.relocate_failed").arg(error));
+        return;
+    }
+    m_lastLibraryDirectory = m_database.libraryRoot();
+    m_model->reloadRows();
+    onCurrentBookChanged();
+    updateStatus(tr2("message.relocate_done").arg(m_database.libraryRoot()));
+}
+
+void MainWindow::checkLibraryLocation()
+{
+    const QString root = m_database.libraryRoot();
+    if (!m_database.isOpen() || root.isEmpty() || QFileInfo::exists(root) || m_database.totalBookCount() == 0) {
+        return;
+    }
+    if (QMessageBox::question(this, tr2("app.title"), tr2("message.relocate_prompt").arg(root)) == QMessageBox::Yes) {
+        relocateLibrary();
+    }
+}
+
+void MainWindow::syncInpxNow()
+{
+    if (!m_database.isOpen()) {
+        return;
+    }
+    const QString root = m_database.libraryRoot();
+    const QString dbPath = m_database.databasePath();
+    Inpx::SyncResult result;
+    QString error;
+    bool ok = false;
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    QEventLoop loop;
+    QThread *thread = QThread::create([&]() {
+        BookDatabase connection;
+        ok = connection.open(dbPath, &error) && Inpx::syncCatalog(connection, root, true, &result, &error);
+    });
+    connect(thread, &QThread::finished, &loop, &QEventLoop::quit);
+    updateStatus(tr2("stage.catalog") + QStringLiteral("…"));
+    thread->start();
+    loop.exec(QEventLoop::ExcludeUserInputEvents);
+    thread->wait();
+    delete thread;
+    QApplication::restoreOverrideCursor();
+    if (!ok) {
+        QMessageBox::critical(this, tr2("app.title"), error);
+        return;
+    }
+    if (result.inpxPath.isEmpty()) {
+        QMessageBox::information(this, tr2("app.title"), tr2("message.inpx_sync_none"));
+        return;
+    }
+    m_model->reloadRows();
+    updateStatus(tr2("message.inpx_sync_done").arg(QFileInfo(result.inpxPath).fileName()).arg(result.updatedBooks));
+}
+
+// ---- profiles ---------------------------------------------------------------------------------
+
+void MainWindow::populateProfiles()
+{
+    const QSignalBlocker blocker(m_profileCombo);
+    m_profileCombo->clear();
+    for (const QString &id : m_settings.profileIds()) {
+        m_profileCombo->addItem(m_settings.profileName(id), id);
+    }
+    m_profileCombo->setCurrentIndex(qMax(0, m_profileCombo->findData(m_settings.currentProfile())));
+    const bool several = m_profileCombo->count() > 1;
+    m_profileCombo->setVisible(several);
+    m_profileLabel->setVisible(several);
+}
+
+void MainWindow::switchProfile(int index)
+{
+    const QString id = m_profileCombo->itemData(index).toString();
+    if (id.isEmpty() || id == m_settings.currentProfile()) {
+        return;
+    }
+    saveUiState();
+    detachModel();
+    m_model->setAsyncDatabasePath(QString());
+    m_database.close();
+    m_detailsPanel->setDatabase(nullptr);
+    m_settings.setCurrentProfile(id);
+    m_exportTemplate = m_settings.exportPathTemplate();
+    m_lastLibraryDirectory.clear();
+    populatePresets();
+    populateGroupCombo();
+    updateBooksInViewStatus();
+    if (!m_settings.sqlitePath().isEmpty() && QFileInfo::exists(m_settings.sqlitePath())) {
+        startDatabaseLoad(m_settings.sqlitePath());
+    } else {
+        updateStatus(tr2("profile.new_hint"));
+    }
+}
+
+void MainWindow::newProfile()
+{
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, tr2("profile.new"), tr2("profile.name_prompt"), QLineEdit::Normal,
+                                               QString(), &ok)
+                             .trimmed();
+    if (!ok || name.isEmpty()) {
+        return;
+    }
+    const QString id = m_settings.addProfile(name);
+    populateProfiles();
+    switchProfile(m_profileCombo->findData(id));
+    m_profileCombo->setCurrentIndex(m_profileCombo->findData(id));
+}
+
+void MainWindow::renameProfile()
+{
+    bool ok = false;
+    const QString id = m_settings.currentProfile();
+    const QString name = QInputDialog::getText(this, tr2("profile.rename"), tr2("profile.name_prompt"),
+                                               QLineEdit::Normal, m_settings.profileName(id), &ok)
+                             .trimmed();
+    if (ok && !name.isEmpty()) {
+        m_settings.renameProfile(id, name);
+        populateProfiles();
+    }
+}
+
+void MainWindow::deleteProfile()
+{
+    const QString id = m_settings.currentProfile();
+    if (m_settings.profileIds().size() <= 1
+        || QMessageBox::question(this, tr2("app.title"), tr2("profile.delete_confirm").arg(m_settings.profileName(id)))
+            != QMessageBox::Yes) {
+        return;
+    }
+    QStringList ids = m_settings.profileIds();
+    ids.removeOne(id);
+    const QString next = ids.first();
+    m_settings.removeProfile(id);
+    populateProfiles();
+    const int index = m_profileCombo->findData(next);
+    m_settings.setCurrentProfile(QString());  // force switchProfile to load `next`
+    switchProfile(index);
+}

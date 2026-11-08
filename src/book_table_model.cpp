@@ -138,6 +138,15 @@ void BookTableModel::setHeaderLabels(const QStringList &labels)
     emit headerDataChanged(Qt::Horizontal, 0, BookDatabase::ColumnCount - 1);
 }
 
+void BookTableModel::reloadRows()
+{
+    m_pages.clear();
+    m_pageLru.clear();
+    if (!m_ids.isEmpty()) {
+        emit dataChanged(index(0, 0), index(int(m_ids.size()) - 1, BookDatabase::ColumnCount - 1));
+    }
+}
+
 void BookTableModel::refresh()
 {
     if (!m_asyncPath.isEmpty() && m_database && m_database->isOpen()) {
@@ -191,6 +200,9 @@ QVariant BookTableModel::data(const QModelIndex &index, int role) const
         if (index.column() == BookDatabase::YearPublicationColumn || index.column() == BookDatabase::YearAddedColumn) {
             return int(Qt::AlignRight | Qt::AlignVCenter);
         }
+        if (index.column() == BookDatabase::ReadColumn) {
+            return int(Qt::AlignCenter);
+        }
         return {};
     }
 
@@ -212,7 +224,9 @@ QVariant BookTableModel::data(const QModelIndex &index, int role) const
             }
             return lines.join(QLatin1Char('\n'));
         }
-        return book->title;
+        // Old scans used "<archive>.zip\x1f<name>" as the fallback title of untitled books.
+        return book->title.contains(QChar(0x1f)) ? QString(book->title).replace(QChar(0x1f), QStringLiteral(" › "))
+                                                 : book->title;
     case BookDatabase::AuthorColumn:
         return book->author;
     case BookDatabase::GenreColumn:
@@ -220,7 +234,19 @@ QVariant BookTableModel::data(const QModelIndex &index, int role) const
     case BookDatabase::YearPublicationColumn:
         return yearText(book->yearOfPublication);
     case BookDatabase::YearAddedColumn:
-        return yearText(book->yearAddedToLibrary);
+        return book->addedDate.isEmpty() ? yearText(book->yearAddedToLibrary) : book->addedDate;
+    case BookDatabase::RatingColumn: {
+        // Own rating; the Librusec rating (hollow stars) when there is none.
+        if (role == Qt::ToolTipRole) {
+            return book->libRate > 0 ? QStringLiteral("lib.rus.ec: %1/5").arg(book->libRate) : QVariant();
+        }
+        if (book->userRating > 0) {
+            return QString(book->userRating, QChar(0x2605));
+        }
+        return book->libRate > 0 ? QString(book->libRate, QChar(0x2606)) : QString();
+    }
+    case BookDatabase::ReadColumn:
+        return book->userRead ? QString(QChar(0x2713)) : QString();
     case BookDatabase::LanguageColumn:
         return book->language;
     case BookDatabase::LocationColumn:

@@ -7,8 +7,13 @@
 #include <QList>
 #include <QMainWindow>
 #include <QModelIndex>
+#include <QPair>
 
 class QCheckBox;
+class QVBoxLayout;
+class QHBoxLayout;
+class QMenu;
+class QAction;
 class QComboBox;
 class QLineEdit;
 class QLabel;
@@ -19,6 +24,9 @@ class QShowEvent;
 class QCloseEvent;
 class QTimer;
 class BookTableModel;
+class BookDetailsPanel;
+class QSplitter;
+class QToolButton;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -41,6 +49,34 @@ private slots:
     void compactDatabase();
     void onDatabaseLoadFinished(const QString &errorMessage);
 
+    // ---- library features (main_window_library.cpp) ----
+    void openCurrentBook();
+    void editSelectedBooks();
+    void clearSelectedEdits();
+    void renameAuthor();
+    void renameSeries();
+    void setRatingOfSelected(int rating);
+    void setReadOfSelected(bool read);
+    void addSelectedToGroup(int groupId);
+    void removeSelectedFromGroup(int groupId);
+    void addSelectedToNewGroup();
+    void manageGroups();
+    void showStatistics();
+    void exportBookList();
+    void exportUserData();
+    void importUserData();
+    void relocateLibrary();
+    void syncInpxNow();
+    void savePreset();
+    void deletePreset();
+    void applyPreset(int index);
+    void switchProfile(int index);
+    void newProfile();
+    void renameProfile();
+    void deleteProfile();
+    void showTableContextMenu(const QPoint &position);
+    void onCurrentBookChanged();
+
 private:
     void buildUi();
     void retranslateUi();
@@ -59,6 +95,20 @@ private:
     void toggleRowExportByIndex(const QModelIndex &index);
     void saveUiState();
     void restoreUiState();
+    // library features
+    void buildLibraryUi(QWidget *central, QVBoxLayout *rootLayout, QHBoxLayout *buttonLayout, QHBoxLayout *yearsLayout);
+    void retranslateLibraryUi();
+    void populateGroupCombo();
+    void populatePresets();
+    void populateProfiles();
+    void fillLibraryFilter(BookFilter &filter) const;
+    void setFiltersFrom(const BookFilter &filter);
+    void userDataChanged();
+    void checkLibraryLocation();
+    QList<BookRecord> selectedBooks() const;
+    QStringList selectedKeys() const;
+    QVector<int> selectedIds() const;
+    QString tr2(const char *key) const;
     void showEvent(QShowEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
 
@@ -87,6 +137,27 @@ private:
     QLineEdit *m_addedYearFromEdit = nullptr;
     QLineEdit *m_addedYearToEdit = nullptr;
     QCheckBox *m_hideDuplicatesCheck = nullptr;
+    QLineEdit *m_anyTextEdit = nullptr;
+    QToolButton *m_moreFiltersButton = nullptr;
+    QWidget *m_moreFiltersWidget = nullptr;
+    QLineEdit *m_annotationEdit = nullptr;
+    QLineEdit *m_keywordsEdit = nullptr;
+    QComboBox *m_formatCombo = nullptr;
+    QComboBox *m_addedSinceCombo = nullptr;
+    QComboBox *m_libRateCombo = nullptr;
+    QComboBox *m_myRatingCombo = nullptr;
+    QComboBox *m_readCombo = nullptr;
+    QComboBox *m_groupCombo = nullptr;
+    QComboBox *m_presetCombo = nullptr;
+    QPushButton *m_savePresetButton = nullptr;
+    QPushButton *m_deletePresetButton = nullptr;
+    QComboBox *m_profileCombo = nullptr;
+    QLabel *m_profileLabel = nullptr;
+    QSplitter *m_splitter = nullptr;
+    BookDetailsPanel *m_detailsPanel = nullptr;
+    QMenu *m_toolsMenu = nullptr;
+    QMenu *m_profileMenu = nullptr;
+    QList<QPair<QAction *, QString>> m_translatedActions;  // action, text key
     QLabel *m_statusLabel = nullptr;
     QLabel *m_messageLabel = nullptr;
     QTableView *m_tableView = nullptr;

@@ -434,6 +434,11 @@ bool ArchiveScanner::exportBook(const BookRecord &record, const QString &destina
     return true;
 }
 
+QString ArchiveScanner::uniqueFilePath(const QString &destinationPath)
+{
+    return uniqueDestination(destinationPath);
+}
+
 QString ArchiveScanner::displayEntryPath(const QString &entryPath)
 {
     return splitEntryPath(entryPath).join(QStringLiteral(" :: "));
