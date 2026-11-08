@@ -23,6 +23,7 @@ struct InpxRecord {
     QString date;         // YYYY-MM-DD
     QString language;
     QString keywords;
+    int libRate = 0;      // LIBRATE 1..5, 0 = none
     qint64 size = 0;
     bool deleted = false;
     QString inpName;      // per-archive .inp the record came from ("" for online.inp)
@@ -34,6 +35,7 @@ public:
 
     QString collectionName() const { return m_collectionName; }
     QString version() const { return m_version; }
+    QString sourcePath() const { return m_sourcePath; }
     int recordCount() const { return int(m_records.size()); }
     int deletedCount() const { return m_deletedCount; }
     // Lookup by file name without extension (e.g. "81280").
@@ -47,6 +49,7 @@ private:
     QHash<QString, InpxRecord> m_records;
     QString m_collectionName;
     QString m_version;
+    QString m_sourcePath;
     int m_deletedCount = 0;
 };
 
@@ -86,4 +89,20 @@ InpxVerifyReport verify(const InpxCatalog &catalog, const BookDatabase &database
 // not fully scanned).
 bool importToDatabase(const InpxCatalog &catalog, BookDatabase &database, const QString &libraryPath,
                       int *importedBooks, QString *errorMessage, const Progress &progress = nullptr);
+
+// Newest *.inpx (by modification time) in the library folder or its parent ("" if none).
+// Torrent updates of Librusec/Libruks ship a new dated .inpx next to the archive folder.
+QString latestCatalog(const QString &libraryPath);
+// "<size>:<mtime>:<file name>" — changes when a catalog is replaced or updated.
+QString catalogSignature(const QString &inpxPath);
+
+struct SyncResult {
+    QString inpxPath;     // catalog used ("" = none found)
+    bool skipped = false; // unchanged since the last sync
+    int updatedBooks = 0;
+};
+// Auto-update from INPX: fills lib_date/added_date, lib_rate and keywords of known books from
+// the newest catalog (or settings.inpxPath), unless that catalog was already applied.
+bool syncCatalog(BookDatabase &database, const QString &libraryPath, bool force, SyncResult *result,
+                 QString *errorMessage);
 }

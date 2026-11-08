@@ -18,7 +18,7 @@
 namespace {
 
 const QStringList kCommands{QStringLiteral("--update"), QStringLiteral("--rebuild"), QStringLiteral("--import-inpx"),
-                            QStringLiteral("--verify-inpx"), QStringLiteral("--vacuum"), QStringLiteral("--genres-json"),
+                            QStringLiteral("--verify-inpx"), QStringLiteral("--vacuum"), QStringLiteral("--sync-inpx"), QStringLiteral("--genres-json"),
                             QStringLiteral("--help")};
 
 QTextStream &out()
@@ -41,6 +41,7 @@ int usage()
              "  fb2lib --import-inpx <db.sqlite> <file.inpx> <library-folder>\n"
              "  fb2lib --verify-inpx <db.sqlite> <file.inpx> [--mark-rescan]\n"
              "  fb2lib --vacuum <db.sqlite>\n"
+             "  fb2lib --sync-inpx <db.sqlite> [--force]  (enrich from the newest .inpx next to the library)\n"
              "  fb2lib --genres-json            (genre names en/ru/be as JSON, for the web UI)\n"
              "Output: PROGRESS <done> <total>, STAGE <name> <done> <total>, WARNING <text>,\n"
              "        DONE books=<n> files=<n> removed=<n> warnings=<n>\n";
@@ -84,6 +85,24 @@ QStringList positional(const QStringList &args)
         result << arg;
     }
     return result;
+}
+
+int syncInpx(BookDatabase &database, const QString &libraryPath, bool force)
+{
+    Inpx::SyncResult sync;
+    QString errorMessage;
+    if (!Inpx::syncCatalog(database, libraryPath, force, &sync, &errorMessage)) {
+        err() << "ERROR " << errorMessage << '\n';
+        return 1;
+    }
+    if (sync.inpxPath.isEmpty()) {
+        out() << "CATALOG none\n";
+    } else if (sync.skipped) {
+        out() << "CATALOG unchanged " << sync.inpxPath << '\n';
+    } else {
+        out() << "CATALOG updated=" << sync.updatedBooks << ' ' << sync.inpxPath << '\n';
+    }
+    return 0;
 }
 
 int runUpdater(BookDatabase &database, const LibraryUpdater::Job &job)
@@ -238,9 +257,15 @@ int Cli::run(const QStringList &args)
         job.threadCount = threads;
         if (job.files.isEmpty() && job.removedRelativePaths.isEmpty()) {
             out() << "DONE books=0 files=0 removed=0 warnings=0\n";
-            return 0;
+            return syncInpx(database, library, false);
         }
-        return runUpdater(database, job);
+        const int code = runUpdater(database, job);
+        return code != 0 ? code : syncInpx(database, job.libraryPath, false);
+    }
+
+    if (command == QStringLiteral("--sync-inpx")) {
+        const QString library = database.databaseSetting(QStringLiteral("absoluteLibraryPath"));
+        return syncInpx(database, library, args.contains(QStringLiteral("--force")));
     }
 
     if (command == QStringLiteral("--rebuild")) {

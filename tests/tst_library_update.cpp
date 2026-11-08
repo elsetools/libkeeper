@@ -3,6 +3,7 @@
 #include <QFileInfo>
 #include <QSqlDatabase>
 #include <QSqlQuery>
+#include <QJsonObject>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -58,6 +59,11 @@ private slots:
     void model_keepsOnlyAFewPagesInMemory();
     void filter_isUnicodeCaseInsensitive();
     void filter_yearBounds();
+    void v4_relativePathsAndRelocate();
+    void v4_userDataSurvivesRebuild();
+    void v4_editsAndAliasesSurviveRescan();
+    void v4_searchEverythingAndFolding();
+    void v4_userDataBackupRoundTrip();
     void legacyDatabase_isMigrated();
 };
 
@@ -284,6 +290,256 @@ void TestLibraryUpdate::filter_yearBounds()
     QCOMPARE(count(filter), 3);
     filter.publicationYearTo = 2000;
     QCOMPARE(count(filter), 2);
+}
+
+namespace {
+BookRecord makeBook(const QString &root, const QString &file, const QString &title, const QString &author,
+                    const QString &libId = QString())
+{
+    BookRecord book;
+    book.title = title;
+    book.author = author;
+    book.authors = {author};
+    book.series = QStringLiteral("Серия");
+    book.archivePath = root + QLatin1Char('/') + file;
+    book.libId = libId;
+    book.annotation = QStringLiteral("Роман о ЛЮБВИ и войне");
+    return book;
+}
+
+int countIds(BookDatabase &db, const BookFilter &filter)
+{
+    QString error;
+    return int(db.queryBookIds(filter, BookDatabase::AuthorColumn, Qt::AscendingOrder, &error).size());
+}
+} // namespace
+
+void TestLibraryUpdate::v4_relativePathsAndRelocate()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString lib = tmp.filePath("lib");
+    QVERIFY(writeFile(lib + "/a/one.fb2", fb2("One", "First")));
+    BookDatabase db;
+    QString error;
+    QVERIFY(db.open(tmp.filePath("test.sqlite"), &error));
+    QCOMPARE(scanAndApply(db, lib, {lib + "/a/one.fb2"}, true), 1);
+    QCOMPARE(db.libraryRoot(), QDir::cleanPath(lib));
+
+    {
+        QSqlDatabase raw = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("raw"));
+        raw.setDatabaseName(tmp.filePath("test.sqlite"));
+        QVERIFY(raw.open());
+        QSqlQuery q(raw);
+        QVERIFY(q.exec("SELECT archive_path, book_key, added_date, format FROM books") && q.next());
+        QCOMPARE(q.value(0).toString(), QStringLiteral("a/one.fb2"));
+        QCOMPARE(q.value(1).toString(), QStringLiteral("file:a/one.fb2") + QChar(0x1f));
+        QCOMPARE(q.value(2).toString(), QDate::currentDate().toString(Qt::ISODate));
+        QCOMPARE(q.value(3).toString(), QStringLiteral("fb2"));
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("raw"));
+
+    // Move the library: paths stay valid after pointing the DB at the new folder.
+    const QString moved = tmp.filePath("moved");
+    QVERIFY(QDir().rename(lib, moved));
+    QVERIFY(!db.relocateLibrary(tmp.filePath("nowhere"), &error));
+    QVERIFY2(db.relocateLibrary(moved, &error), qPrintable(error));
+    const QVector<int> ids = db.queryBookIds({}, BookDatabase::AuthorColumn, Qt::AscendingOrder, &error);
+    const BookRecord book = db.loadBooksByIds(ids, &error).value(ids.first());
+    QCOMPARE(book.archivePath, QDir::cleanPath(moved + "/a/one.fb2"));
+    QVERIFY(!ArchiveScanner::readBook(book, &error).isEmpty());
+
+    // Incremental update after the move finds nothing new.
+    const IncrementalScanPlan plan = ArchiveScanner::planIncrementalScan(moved, db.knownFiles(moved));
+    QCOMPARE(plan.filesToScan().size(), 0);
+    QCOMPARE(plan.missingFiles.size(), 0);
+}
+
+void TestLibraryUpdate::v4_userDataSurvivesRebuild()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    BookDatabase db;
+    QString error;
+    QVERIFY(db.open(tmp.filePath("test.sqlite"), &error));
+    const QString root = QStringLiteral("/lib");
+    QVERIFY(db.applyScanResult({makeBook(root, "1.fb2", "Alpha", "Ann", "100"), makeBook(root, "2.fb2", "Beta", "Bob")},
+                               {}, true, {}, root, &error));
+    QVERIFY(db.migrate(&error));
+    QVector<int> ids = db.queryBookIds({}, BookDatabase::TitleColumn, Qt::AscendingOrder, &error);
+    QHash<int, BookRecord> books = db.loadBooksByIds(ids, &error);
+    const QString alphaKey = books.value(ids[0]).bookKey;
+    const QString betaKey = books.value(ids[1]).bookKey;
+    QCOMPARE(alphaKey, QStringLiteral("lib:100"));
+
+    QVERIFY(db.setRating({alphaKey}, 4, &error));
+    QVERIFY(db.setRead({alphaKey, betaKey}, true, &error));
+    QVERIFY(db.setReview(betaKey, QStringLiteral("Хорошая"), &error));
+    const int group = db.createGroup(QStringLiteral("To read"), &error);
+    QVERIFY(group > 1);
+    QVERIFY(db.addToGroup(group, {betaKey}, &error));
+    QVERIFY(db.addToGroup(1, {alphaKey}, &error));
+
+    // Full rebuild deletes and re-inserts every row (new ids); user data is keyed by book_key.
+    QVERIFY(db.applyScanResult({makeBook(root, "1.fb2", "Alpha", "Ann", "100"), makeBook(root, "2.fb2", "Beta", "Bob")},
+                               {}, true, {}, root, &error));
+    QVERIFY(db.migrate(&error));
+    ids = db.queryBookIds({}, BookDatabase::TitleColumn, Qt::AscendingOrder, &error);
+    books = db.loadBooksByIds(ids, &error);
+    QCOMPARE(books.value(ids[0]).userRating, 4);
+    QVERIFY(books.value(ids[0]).userRead);
+    QCOMPARE(db.userData(betaKey).review, QStringLiteral("Хорошая"));
+    QCOMPARE(db.userData(betaKey).groupIds, QList<int>{group});
+
+    BookFilter filter;
+    filter.userRatingMin = 3;
+    QCOMPARE(countIds(db, filter), 1);
+    filter = {};
+    filter.groupId = 1;
+    QCOMPARE(countIds(db, filter), 1);
+    filter = {};
+    filter.readState = 2;
+    QCOMPARE(countIds(db, filter), 0);
+    QVERIFY(db.setRead({betaKey}, false, &error));
+    QCOMPARE(countIds(db, filter), 1);
+
+    // Sorting by rating works (and puts the rated book last in ascending order).
+    const QVector<int> byRating = db.queryBookIds({}, BookDatabase::RatingColumn, Qt::AscendingOrder, &error);
+    QCOMPARE(db.loadBooksByIds({byRating.last()}, &error).value(byRating.last()).bookKey, alphaKey);
+
+    QVERIFY(db.deleteGroup(1, &error));  // builtin: emptied, not removed
+    QCOMPARE(db.groups().first().id, 1);
+    QCOMPARE(db.groups().first().bookCount, 0);
+}
+
+void TestLibraryUpdate::v4_editsAndAliasesSurviveRescan()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString lib = tmp.filePath("lib");
+    QVERIFY(writeFile(lib + "/1.fb2", fb2("Original", "Tolstoy")));
+    QVERIFY(writeFile(lib + "/2.fb2", fb2("Second", "Tolstoy")));
+    BookDatabase db;
+    QString error;
+    QVERIFY(db.open(tmp.filePath("test.sqlite"), &error));
+    QCOMPARE(scanAndApply(db, lib, {lib + "/1.fb2", lib + "/2.fb2"}, true), 2);
+
+    BookFilter filter;
+    filter.title = QStringLiteral("Original");
+    const QVector<int> ids = db.queryBookIds(filter, BookDatabase::TitleColumn, Qt::AscendingOrder, &error);
+    QCOMPARE(ids.size(), 1);
+    BookEdit edit;
+    edit.title = QStringLiteral("Исправленное");
+    edit.series = QStringLiteral("Цикл");
+    edit.seriesNumber = 2;
+    QVERIFY2(db.editBooks(ids, edit, &error), qPrintable(error));
+
+    int changed = 0;
+    QVERIFY2(db.renameAuthor(QStringLiteral("A Tolstoy"), QStringLiteral("Лев Толстой"), &changed, &error), qPrintable(error));
+    QCOMPARE(changed, 2);
+
+    // Rescan both files: the corrections are re-applied to the new rows.
+    QCOMPARE(scanAndApply(db, lib, {lib + "/1.fb2", lib + "/2.fb2"}, false), 2);
+    filter = {};
+    filter.title = QStringLiteral("исправл");
+    QVector<int> found = db.queryBookIds(filter, BookDatabase::TitleColumn, Qt::AscendingOrder, &error);
+    QCOMPARE(found.size(), 1);
+    const BookRecord book = db.loadBooksByIds(found, &error).value(found.first());
+    QCOMPARE(book.series, QStringLiteral("Цикл"));
+    QCOMPARE(book.seriesNumber, 2);
+    QCOMPARE(book.author, QStringLiteral("Лев Толстой"));
+    filter = {};
+    filter.author = QStringLiteral("толстой");
+    QCOMPARE(countIds(db, filter), 2);
+    QVERIFY(db.authorNames(QStringLiteral("tolstoy"), 10).isEmpty());  // merged away
+
+    // Clearing the edit restores the file's title (the author alias still applies).
+    QVERIFY2(db.clearEdits(found, &error), qPrintable(error));
+    filter = {};
+    filter.title = QStringLiteral("original");
+    found = db.queryBookIds(filter, BookDatabase::TitleColumn, Qt::AscendingOrder, &error);
+    QCOMPARE(found.size(), 1);
+    QCOMPARE(db.loadBooksByIds(found, &error).value(found.first()).author, QStringLiteral("Лев Толстой"));
+
+    QVERIFY(db.renameSeries(QStringLiteral("серия-нет"), QStringLiteral("x"), &changed, &error));
+    QCOMPARE(changed, 0);
+}
+
+void TestLibraryUpdate::v4_searchEverythingAndFolding()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    BookDatabase db;
+    QString error;
+    QVERIFY(db.open(tmp.filePath("test.sqlite"), &error));
+    const QString root = QStringLiteral("/lib");
+    BookRecord onegin = makeBook(root, "1.fb2", QStringLiteral("Евгений Онегин"), QStringLiteral("Александр Пушкин"));
+    BookRecord other = makeBook(root, "2.fb2", QStringLiteral("Мёртвые души"), QStringLiteral("Николай Гоголь"));
+    other.annotation = QStringLiteral("Поэма");
+    other.keywords = QStringLiteral("ПОЭМА, классика");
+    QVERIFY(db.applyScanResult({onegin, other}, {}, true, {}, root, &error));
+    QVERIFY(db.migrate(&error));
+
+    BookFilter filter;
+    filter.anyText = QStringLiteral("пуш евг");
+    QCOMPARE(countIds(db, filter), 1);
+    filter.anyText = QStringLiteral("ПУШ гоголь");
+    QCOMPARE(countIds(db, filter), 0);
+    filter.anyText = QStringLiteral("ни мерт");  // 2-letter word goes through LIKE, ё folded
+    QCOMPARE(countIds(db, filter), 1);
+    filter.anyText = QStringLiteral("серия");    // series column
+    QCOMPARE(countIds(db, filter), 2);
+
+    filter = {};
+    filter.annotation = QStringLiteral("любв");  // Cyrillic case folding via fold()
+    QCOMPARE(countIds(db, filter), 1);
+    filter = {};
+    filter.keywords = QStringLiteral("поэма");
+    QCOMPARE(countIds(db, filter), 1);
+
+    // Presets round-trip.
+    BookFilter preset;
+    preset.anyText = QStringLiteral("x");
+    preset.readState = 2;
+    preset.genreCodes = {QStringLiteral("sf")};
+    QCOMPARE(BookFilter::fromVariantMap(preset.toVariantMap()), preset);
+}
+
+void TestLibraryUpdate::v4_userDataBackupRoundTrip()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString root = QStringLiteral("/lib");
+    QJsonObject backup;
+    {
+        BookDatabase db;
+        QString error;
+        QVERIFY(db.open(tmp.filePath("a.sqlite"), &error));
+        QVERIFY(db.applyScanResult({makeBook(root, "1.fb2", "Alpha", "Ann", "100")}, {}, true, {}, root, &error));
+        QVERIFY(db.migrate(&error));
+        QVERIFY(db.setRating({QStringLiteral("lib:100")}, 5, &error));
+        QVERIFY(db.addToGroup(db.createGroup(QStringLiteral("Shelf"), &error), {QStringLiteral("lib:100")}, &error));
+        const QVector<int> ids = db.queryBookIds({}, BookDatabase::TitleColumn, Qt::AscendingOrder, &error);
+        BookEdit edit;
+        edit.title = QStringLiteral("Alpha (fixed)");
+        QVERIFY(db.editBooks(ids, edit, &error));
+        int changed = 0;
+        QVERIFY(db.renameSeries(QStringLiteral("Серия"), QStringLiteral("Series"), &changed, &error));
+        backup = db.exportUserData();
+    }
+    BookDatabase db;
+    QString error;
+    QVERIFY(db.open(tmp.filePath("b.sqlite"), &error));
+    QVERIFY(db.applyScanResult({makeBook(root, "1.fb2", "Alpha", "Ann", "100")}, {}, true, {}, root, &error));
+    QVERIFY(db.migrate(&error));
+    QVERIFY2(db.importUserData(backup, &error), qPrintable(error));
+    const QVector<int> ids = db.queryBookIds({}, BookDatabase::TitleColumn, Qt::AscendingOrder, &error);
+    const BookRecord book = db.loadBooksByIds(ids, &error).value(ids.first());
+    QCOMPARE(book.title, QStringLiteral("Alpha (fixed)"));
+    QCOMPARE(book.series, QStringLiteral("Series"));
+    QCOMPARE(book.userRating, 5);
+    QCOMPARE(db.groups().size(), 2);
+    QVERIFY(!db.importUserData(QJsonObject{{QStringLiteral("format"), QStringLiteral("other")}}, &error));
 }
 
 void TestLibraryUpdate::legacyDatabase_isMigrated()

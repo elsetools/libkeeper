@@ -2,7 +2,9 @@
 
 #include "book_types.h"
 
+#include <QDate>
 #include <QHash>
+#include <QJsonObject>
 #include <QList>
 #include <QPair>
 #include <QSet>
@@ -15,7 +17,7 @@
 // (the contract shared with the web server).
 class BookDatabase {
 public:
-    static constexpr int kSchemaVersion = 3;
+    static constexpr int kSchemaVersion = 4;
 
     // Table columns as shown in the UI; used for sorting.
     enum Column {
@@ -26,6 +28,8 @@ public:
         YearPublicationColumn,
         YearAddedColumn,
         LanguageColumn,
+        RatingColumn,
+        ReadColumn,
         LocationColumn,
         ColumnCount
     };
@@ -46,8 +50,8 @@ public:
     // True when post-processing is pending: legacy data to migrate, missing indexes,
     // full-text index out of date or duplicate marks stale.
     bool needsMigration() const;
-    // Runs all pending post-processing steps. Stage names: "search", "links", "indexes",
-    // "fulltext", "duplicates". Safe to call any time; cheap when nothing is pending.
+    // Runs all pending post-processing steps. Stage names: "search", "links", "paths",
+    // "indexes", "fulltext", "duplicates". Safe to call any time; cheap when nothing is pending.
     bool migrate(QString *errorMessage, const StageCallback &progress = nullptr);
     bool vacuum(QString *errorMessage);
 
@@ -81,6 +85,59 @@ public:
     QList<QPair<QString, int>> genreCounts() const;          // code, books; most common first
     QHash<QString, QSet<QString>> libIdsByArchive() const;    // absolute archive path → lib ids
 
+    // Books whose stored metadata came from the library catalog (INPX): lib id → values.
+    struct CatalogMeta {
+        QString date;      // YYYY-MM-DD
+        int rate = 0;
+        QString keywords;
+    };
+    // Fills lib_date / added_date / lib_rate / keywords from a catalog. *updated = rows changed.
+    bool applyCatalogMetadata(const QHash<QString, CatalogMeta> &meta, int *updated, QString *errorMessage);
+
+    // ---- library location --------------------------------------------------------------
+    // archive_path is stored relative to this folder (absoluteLibraryPath setting).
+    QString libraryRoot() const { return m_libraryRoot; }
+    // Points the database at a moved library. Fails unless `sample` books exist there.
+    bool relocateLibrary(const QString &newRoot, QString *errorMessage, int sample = 20);
+    QString absoluteArchivePath(const QString &storedPath) const;
+    QString storedArchivePath(const QString &absolutePath) const;
+
+    // ---- user data (survives rescans; keyed by book_key) -------------------------------
+    BookUserData userData(const QString &bookKey) const;
+    bool setRating(const QStringList &bookKeys, int rating, QString *errorMessage);
+    bool setRead(const QStringList &bookKeys, bool read, QString *errorMessage);
+    bool setReview(const QString &bookKey, const QString &review, QString *errorMessage);
+    QList<UserGroup> groups() const;
+    int createGroup(const QString &name, QString *errorMessage);   // -1 on error
+    bool renameGroup(int groupId, const QString &name, QString *errorMessage);
+    bool deleteGroup(int groupId, QString *errorMessage);          // builtin groups: cleared only
+    bool addToGroup(int groupId, const QStringList &bookKeys, QString *errorMessage);
+    bool removeFromGroup(int groupId, const QStringList &bookKeys, QString *errorMessage);
+    // JSON backup of user data, edits and aliases (format "fb2lib-userdata", version 1).
+    QJsonObject exportUserData() const;
+    bool importUserData(const QJsonObject &data, QString *errorMessage);
+
+    // ---- metadata corrections ----------------------------------------------------------
+    // Stored in user_edits (re-applied on rescans) and applied to the rows immediately.
+    bool editBooks(const QVector<int> &bookIds, const BookEdit &edit, QString *errorMessage);
+    bool clearEdits(const QVector<int> &bookIds, QString *errorMessage);
+    // Rename/merge: every book by `from` gets `to` instead (stored in author_aliases).
+    bool renameAuthor(const QString &from, const QString &to, int *changedBooks, QString *errorMessage);
+    bool renameSeries(const QString &from, const QString &to, int *changedBooks, QString *errorMessage);
+    QStringList authorNames(const QString &contains, int limit) const;
+    QStringList seriesNames(const QString &contains, int limit) const;
+
+    // ---- statistics --------------------------------------------------------------------
+    struct Statistics {
+        int books = 0, authors = 0, series = 0, genres = 0, archives = 0, duplicates = 0;
+        int epub = 0, read = 0, rated = 0, inGroups = 0, edited = 0;
+        qint64 totalSize = 0;
+        QList<QPair<QString, int>> languages;   // top 15
+        QList<QPair<QString, int>> addedByYear; // year of added_date
+        QString lastScan;
+    };
+    Statistics statistics() const;
+
     QStringList notFullyScannedArchives() const;
     QString databasePath() const;
     QStringList archivePathOptions() const;
@@ -95,13 +152,20 @@ private:
     bool dropBrowseIndexes(QString *errorMessage);
     bool createFtsTriggers(QString *errorMessage);
     bool dropFtsTriggers(QString *errorMessage);
-    bool insertBook(const BookRecord &book, int yearAdded, QString *errorMessage);
+    bool insertBook(BookRecord book, int yearAdded, const QString &previousAddedDate, QString *errorMessage);
     int authorId(const QString &name, QString *errorMessage);
     bool migrateSearchColumns(QString *errorMessage, const StageCallback &progress);
     bool migrateLinks(QString *errorMessage, const StageCallback &progress);
     bool rebuildFullText(QString *errorMessage, const StageCallback &progress);
     bool recomputeDuplicates(QString *errorMessage, const StageCallback &progress);
     bool exec(const QString &sql, QString *errorMessage) const;
+    bool migrateToV4(QString *errorMessage, const StageCallback &progress);
+    bool registerFunctions();
+    void loadAliasesAndEdits();
+    void applyAliasesAndEdits(BookRecord &book) const;
+    bool rewriteBookRow(int bookId, const BookRecord &values, QString *errorMessage);
+    QString makeBookKey(const QString &libId, const QString &storedPath, const QString &entryPath) const;
+    void setLibraryRootFromPath(const QString &libraryPath);
 
     QString m_connectionName;
     QSqlDatabase m_database;
@@ -110,4 +174,9 @@ private:
     bool m_batchFullRebuild = false;
     bool m_batchChangedBooks = false;
     QHash<QString, int> m_authorIds;  // cache during a batch
+    mutable QString m_libraryRoot;    // cleaned absoluteLibraryPath, "" = paths stay absolute
+    // Loaded at beginBatch; applied to every inserted book.
+    QHash<QString, QString> m_authorAliases;  // searchKey(from) → to
+    QHash<QString, QString> m_seriesAliases;
+    QHash<QString, BookEdit> m_edits;         // book_key → edit
 };

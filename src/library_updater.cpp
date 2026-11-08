@@ -2,6 +2,7 @@
 
 #include "archive_scanner.h"
 #include "book_database.h"
+#include "inpx_catalog.h"
 #include "scan_distribution.h"
 #include "scan_worker.h"
 
@@ -194,6 +195,37 @@ void LibraryUpdater::finish()
         })) {
         m_summary.error = errorMessage;
     }
-    m_running = false;
-    emit finished(m_summary);
+    if (!m_summary.error.isEmpty()) {
+        m_running = false;
+        emit finished(m_summary);
+        return;
+    }
+    // Auto-update from INPX: newest catalog next to the library, applied once per version.
+    // Loading a full Librusec catalog takes ~25 s, so it runs on its own thread/connection.
+    emit stage(QStringLiteral("catalog"), 0, 0);
+    const QString databasePath = m_database->databasePath();
+    const QString libraryPath = m_job.libraryPath;
+    auto *result = new Inpx::SyncResult;
+    auto *error = new QString;
+    auto *ok = new bool(false);
+    QThread *thread = QThread::create([=]() {
+        BookDatabase connection;
+        *ok = connection.open(databasePath, error)
+            && Inpx::syncCatalog(connection, libraryPath, false, result, error);
+    });
+    connect(thread, &QThread::finished, this, [=]() {
+        if (*ok) {
+            m_summary.catalogPath = result->inpxPath;
+            m_summary.catalogUpdated = result->skipped ? -1 : result->updatedBooks;
+        } else {
+            m_summary.warnings << QStringLiteral("INPX: %1").arg(*error);
+        }
+        delete result;
+        delete error;
+        delete ok;
+        thread->deleteLater();
+        m_running = false;
+        emit finished(m_summary);
+    });
+    thread->start();
 }

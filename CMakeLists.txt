@@ -11,6 +11,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets Sql Test)
 find_package(ZLIB REQUIRED)
+find_package(SQLite3 REQUIRED)  # same libsqlite3 the Qt SQL plugin uses: custom SQL functions
 
 qt_standard_project_setup()
 include(CTest)
@@ -29,7 +30,7 @@ add_library(fb2lib_core STATIC
     src/zip_reader.cpp
 )
 target_include_directories(fb2lib_core PUBLIC src)
-target_link_libraries(fb2lib_core PUBLIC Qt6::Core Qt6::Sql ZLIB::ZLIB)
+target_link_libraries(fb2lib_core PUBLIC Qt6::Core Qt6::Sql ZLIB::ZLIB SQLite::SQLite3)
 
 qt_add_executable(fb2lib
     src/main.cpp

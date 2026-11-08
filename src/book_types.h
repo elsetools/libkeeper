@@ -4,6 +4,9 @@
 #include <QList>
 #include <QStringList>
 #include <QMetaType>
+#include <QVariantMap>
+
+#include <optional>
 
 struct BookRecord {
     int id = -1;
@@ -33,6 +36,41 @@ struct BookRecord {
     QString bookKey;          // stable identity (docs/schema.md "Book identity"); set by BookDatabase
     QString addedDate;        // YYYY-MM-DD the book appeared in the library
     int libRate = 0;          // Librusec rating 1..5 (INPX), 0 = none
+    int userRating = 0;       // user_books.rating (0 = none)
+    bool userRead = false;    // user_books.read
+};
+
+// A user group ("Favorites" is builtin, id 1).
+struct UserGroup {
+    int id = 0;
+    QString name;
+    bool builtin = false;
+    int bookCount = 0;
+};
+
+// Per-book user data (user_books + group membership).
+struct BookUserData {
+    int rating = 0;
+    bool read = false;
+    QString readDate;
+    QString review;
+    QList<int> groupIds;
+};
+
+// Metadata correction for one or more books. Unset fields are left as they are.
+struct BookEdit {
+    std::optional<QString> title;
+    std::optional<QStringList> authors;
+    std::optional<QStringList> genres;
+    std::optional<QString> series;
+    std::optional<int> seriesNumber;
+    std::optional<QString> language;
+    std::optional<int> year;
+
+    bool isEmpty() const
+    {
+        return !title && !authors && !genres && !series && !seriesNumber && !language && !year;
+    }
 };
 
 // One scanned source file (a .zip archive or a plain .fb2 file).
@@ -78,7 +116,22 @@ struct BookFilter {
     QStringList genreTextCodes;  // codes whose translated name matches `genre` text (UI fills it)
     bool hideDuplicates = false;
 
+    // v4
+    QString anyText;             // "search everything": every word in title/author/series
+    QString annotation;          // contains (Unicode-folded)
+    QString keywords;            // contains (Unicode-folded)
+    QString format;              // "" = any, "fb2", "epub"
+    QString addedSince;          // YYYY-MM-DD, "" = no bound ("new arrivals")
+    int libRateMin = 0;          // Librusec rating >= (0 = any)
+    int userRatingMin = 0;       // own rating >= (0 = any)
+    int readState = 0;           // 0 = any, 1 = read, 2 = unread
+    int groupId = 0;             // 0 = any, otherwise user_groups.id
+
     bool operator==(const BookFilter &other) const = default;
+
+    // Saved search presets.
+    QVariantMap toVariantMap() const;
+    static BookFilter fromVariantMap(const QVariantMap &map);
 };
 
 Q_DECLARE_METATYPE(BookRecord)

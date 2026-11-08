@@ -5,6 +5,7 @@
 #include "zip_reader.h"
 
 #include <QDate>
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -80,6 +81,7 @@ InpxRecord InpxCatalog::parseLine(const QString &line, const QStringList &fieldO
     record.date = field("DATE");
     record.language = field("LANG");
     record.keywords = field("KEYWORDS");
+    record.libRate = qBound(0, field("LIBRATE").toInt(), 5);
     if (record.file.isEmpty()) {
         record.file = record.libId;
     }
@@ -88,6 +90,7 @@ InpxRecord InpxCatalog::parseLine(const QString &line, const QStringList &fieldO
 
 bool InpxCatalog::load(const QString &inpxPath, QString *errorMessage)
 {
+    m_sourcePath = QFileInfo(inpxPath).absoluteFilePath();
     m_records.clear();
     m_deletedCount = 0;
 
@@ -355,6 +358,9 @@ bool Inpx::importToDatabase(const InpxCatalog &catalog, BookDatabase &database, 
             book.bookSize = record->size;
             book.libId = record->libId.isEmpty() ? record->file : record->libId;
             book.libDate = record->date;
+            book.libRate = record->libRate;
+            book.format = record->ext.compare(QStringLiteral("epub"), Qt::CaseInsensitive) == 0 ? QStringLiteral("epub")
+                                                                                                : QStringLiteral("fb2");
             book.yearAddedToLibrary = currentYear;
             book.archivePath = path;
             // Librusec layout: "81280.zip" holds "81280.fb2"; plain members are used directly.
@@ -381,6 +387,10 @@ bool Inpx::importToDatabase(const InpxCatalog &catalog, BookDatabase &database, 
     if (!catalog.collectionName().isEmpty()) {
         database.setDatabaseSetting(QStringLiteral("inpxCollection"), catalog.collectionName(), errorMessage);
     }
+    if (!catalog.sourcePath().isEmpty()) {
+        database.setDatabaseSetting(QStringLiteral("inpxPath"), catalog.sourcePath(), errorMessage);
+        database.setDatabaseSetting(QStringLiteral("inpxSignature"), catalogSignature(catalog.sourcePath()), errorMessage);
+    }
     if (importedBooks) {
         *importedBooks = imported;
     }
@@ -388,4 +398,80 @@ bool Inpx::importToDatabase(const InpxCatalog &catalog, BookDatabase &database, 
         progress(processed, int(files.size()));
     }
     return true;
+}
+
+QString Inpx::latestCatalog(const QString &libraryPath)
+{
+    QString best;
+    QDateTime bestTime;
+    const QDir root(libraryPath);
+    QStringList folders{root.absolutePath()};
+    QDir parent = root;
+    if (parent.cdUp()) {
+        folders << parent.absolutePath();
+    }
+    for (const QString &folder : folders) {
+        const QFileInfoList files = QDir(folder).entryInfoList({QStringLiteral("*.inpx"), QStringLiteral("*.INPX")},
+                                                               QDir::Files | QDir::Readable);
+        for (const QFileInfo &info : files) {
+            if (best.isEmpty() || info.lastModified() > bestTime
+                || (info.lastModified() == bestTime && info.fileName() > QFileInfo(best).fileName())) {
+                best = info.absoluteFilePath();
+                bestTime = info.lastModified();
+            }
+        }
+    }
+    return best;
+}
+
+QString Inpx::catalogSignature(const QString &inpxPath)
+{
+    const QFileInfo info(inpxPath);
+    if (!info.exists()) {
+        return QString();
+    }
+    return QStringLiteral("%1:%2:%3").arg(info.size()).arg(info.lastModified().toSecsSinceEpoch()).arg(info.fileName());
+}
+
+bool Inpx::syncCatalog(BookDatabase &database, const QString &libraryPath, bool force, SyncResult *result,
+                       QString *errorMessage)
+{
+    SyncResult local;
+    SyncResult &out = result ? *result : local;
+    QString path = latestCatalog(libraryPath);
+    const QString configured = database.databaseSetting(QStringLiteral("inpxPath"));
+    if (path.isEmpty() && QFileInfo::exists(configured)) {
+        path = configured;  // catalog kept somewhere else (chosen in Import/Verify)
+    } else if (!path.isEmpty() && QFileInfo::exists(configured)
+               && QFileInfo(configured).lastModified() > QFileInfo(path).lastModified()) {
+        path = configured;
+    }
+    out.inpxPath = path;
+    if (path.isEmpty()) {
+        return true;
+    }
+    const QString signature = catalogSignature(path);
+    if (!force && signature == database.databaseSetting(QStringLiteral("inpxSignature"))) {
+        out.skipped = true;
+        return true;
+    }
+    InpxCatalog catalog;
+    if (!catalog.load(path, errorMessage)) {
+        return false;
+    }
+    QHash<QString, BookDatabase::CatalogMeta> meta;
+    meta.reserve(catalog.recordCount());
+    for (auto it = catalog.records().cbegin(); it != catalog.records().cend(); ++it) {
+        const InpxRecord &record = it.value();
+        const QString libId = record.libId.isEmpty() ? record.file : record.libId;
+        if (libId.isEmpty() || record.deleted) {
+            continue;
+        }
+        meta.insert(libId, BookDatabase::CatalogMeta{record.date, record.libRate, record.keywords});
+    }
+    if (!database.applyCatalogMetadata(meta, &out.updatedBooks, errorMessage)) {
+        return false;
+    }
+    return database.setDatabaseSetting(QStringLiteral("inpxPath"), path, errorMessage)
+        && database.setDatabaseSetting(QStringLiteral("inpxSignature"), signature, errorMessage);
 }

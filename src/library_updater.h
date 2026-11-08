@@ -35,6 +35,8 @@ public:
         bool canceled = false;
         bool stopped = false;
         QString error;
+        QString catalogPath;     // INPX used for enrichment ("" = none found)
+        int catalogUpdated = -1; // books enriched from it; -1 = catalog unchanged / not run
     };
 
     explicit LibraryUpdater(BookDatabase *database, QObject *parent = nullptr);
