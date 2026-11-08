@@ -41,7 +41,8 @@ public:
     void renameProfile(const QString &id, const QString &name);
     void removeProfile(const QString &id);    // never the last one
 
-    // "fb2" | "fb2.zip" | "epub" (epub = fb2 converted with converterCommand())
+    // "fb2" | "fb2.zip" | "epub" | "azw3" | "mobi" (epub/azw3/mobi = converted with converterCommand();
+    // azw3 = Kindle KF8, mobi = older Kindles)
     QString exportFormat() const;
     void setExportFormat(const QString &format);
     bool writeMetadataOnExport() const;  // write corrected metadata into exported .fb2

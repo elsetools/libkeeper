@@ -213,7 +213,7 @@ const QHash<QString, QString> &englishText()
         {"profile.delete_confirm", "Delete profile %1? Its database file is not deleted."},
         {"profile.new_hint", "This profile has no database yet: create or open one."},
         {"settings.export_format", "Export as"},
-        {"settings.export_format_tooltip", ".epub uses the converter command below (e.g. Calibre's ebook-convert)"},
+        {"settings.export_format_tooltip", ".epub, .azw3 (Kindle) and .mobi (older Kindle) use the converter command below (Calibre's ebook-convert). For a Kindle connected by USB, set the export folder to its documents folder."},
         {"settings.write_metadata", "Write my corrections into exported .fb2 files"},
         {"settings.write_metadata_tooltip", "Title, authors, genres, series, language and year from the database replace those in <title-info>"},
         {"settings.converter", "FB2 → EPUB converter"},
@@ -252,6 +252,8 @@ const QHash<QString, QString> &englishText()
         {"tools.export_userdata", "Back up my data (ratings, groups, corrections)…"},
         {"tools.import_userdata", "Restore my data…"},
         {"tools.profiles", "Library profiles"},
+        {"menu.export_as", "Export to the export folder as"},
+        {"message.no_converter", "Converter not found: %1\nInstall Calibre (it provides ebook-convert) or set the converter command in Settings."},
     };
     return values;
 }
@@ -463,7 +465,7 @@ const QHash<QString, QString> &russianText()
         {"profile.delete_confirm", "Удалить профиль %1? Файл базы данных не удаляется."},
         {"profile.new_hint", "У этого профиля ещё нет базы: создайте или откройте её."},
         {"settings.export_format", "Экспортировать как"},
-        {"settings.export_format_tooltip", ".epub использует команду конвертера ниже (например ebook-convert из Calibre)"},
+        {"settings.export_format_tooltip", ".epub, .azw3 (Kindle) и .mobi (старые Kindle) используют команду конвертера ниже (ebook-convert из Calibre). Для Kindle по USB укажите папкой экспорта его папку documents."},
         {"settings.write_metadata", "Записывать мои исправления в экспортируемые .fb2"},
         {"settings.write_metadata_tooltip", "Название, авторы, жанры, серия, язык и год из базы заменяют данные в <title-info>"},
         {"settings.converter", "Конвертер FB2 → EPUB"},
@@ -502,6 +504,8 @@ const QHash<QString, QString> &russianText()
         {"tools.export_userdata", "Сохранить мои данные (оценки, группы, исправления)…"},
         {"tools.import_userdata", "Восстановить мои данные…"},
         {"tools.profiles", "Профили библиотек"},
+        {"menu.export_as", "Экспортировать в папку экспорта как"},
+        {"message.no_converter", "Конвертер не найден: %1\nУстановите Calibre (в нём есть ebook-convert) или укажите команду конвертера в Настройках."},
     };
     return values;
 }
@@ -713,7 +717,7 @@ const QHash<QString, QString> &belarusianText()
         {"profile.delete_confirm", "Выдаліць профіль %1? Файл базы даных не выдаляецца."},
         {"profile.new_hint", "У гэтага профілю яшчэ няма базы: стварыце ці адкрыйце яе."},
         {"settings.export_format", "Экспартаваць як"},
-        {"settings.export_format_tooltip", ".epub выкарыстоўвае каманду канвертара ніжэй (напрыклад ebook-convert з Calibre)"},
+        {"settings.export_format_tooltip", ".epub, .azw3 (Kindle) і .mobi (старыя Kindle) выкарыстоўваюць каманду канвертара ніжэй (ebook-convert з Calibre). Для Kindle праз USB пакажыце тэчкай экспарту яго тэчку documents."},
         {"settings.write_metadata", "Запісваць мае выпраўленні ў экспартаваныя .fb2"},
         {"settings.write_metadata_tooltip", "Назва, аўтары, жанры, серыя, мова і год з базы замяняюць даныя ў <title-info>"},
         {"settings.converter", "Канвертар FB2 → EPUB"},
@@ -752,6 +756,8 @@ const QHash<QString, QString> &belarusianText()
         {"tools.export_userdata", "Захаваць мае даныя (адзнакі, групы, выпраўленні)…"},
         {"tools.import_userdata", "Аднавіць мае даныя…"},
         {"tools.profiles", "Профілі бібліятэк"},
+        {"menu.export_as", "Экспартаваць у тэчку экспарту як"},
+        {"message.no_converter", "Канвертар не знойдзены: %1\nУсталюйце Calibre (у ім ёсць ebook-convert) або пакажыце каманду канвертара ў Наладах."},
     };
     return values;
 }

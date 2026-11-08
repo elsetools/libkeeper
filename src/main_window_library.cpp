@@ -767,6 +767,17 @@ void MainWindow::showTableContextMenu(const QPoint &position)
     QMenu menu(this);
     menu.addAction(tr2("menu.open"), this, &MainWindow::openCurrentBook);
     menu.addAction(tr2("menu.toggle_export"), this, &MainWindow::toggleSelectedRowsForExport);
+    QMenu *exportMenu = menu.addMenu(tr2("menu.export_as"));
+    const QList<QPair<QString, QString>> formats{
+        {QStringLiteral("FB2"), QStringLiteral("fb2")},
+        {QStringLiteral("FB2.ZIP"), QStringLiteral("fb2.zip")},
+        {QStringLiteral("EPUB"), QStringLiteral("epub")},
+        {QStringLiteral("AZW3 — Kindle"), QStringLiteral("azw3")},
+        {QStringLiteral("MOBI — Kindle (old)"), QStringLiteral("mobi")},
+    };
+    for (const auto &[label, format] : formats) {
+        exportMenu->addAction(label, this, [this, format]() { exportBooks(selectedIds(), format); });
+    }
     menu.addSeparator();
     QMenu *ratingMenu = menu.addMenu(tr2("menu.rating"));
     for (int rating = 5; rating >= 1; --rating) {

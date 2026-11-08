@@ -108,7 +108,8 @@ void AppSettings::removeProfile(const QString &id)
 QString AppSettings::exportFormat() const
 {
     const QString format = m_settings.value(profileKey(QStringLiteral("exportFormat")), QStringLiteral("fb2")).toString();
-    return QStringList{QStringLiteral("fb2"), QStringLiteral("fb2.zip"), QStringLiteral("epub")}.contains(format)
+    return QStringList{QStringLiteral("fb2"), QStringLiteral("fb2.zip"), QStringLiteral("epub"), QStringLiteral("azw3"),
+                QStringLiteral("mobi")}.contains(format)
         ? format
         : QStringLiteral("fb2");
 }

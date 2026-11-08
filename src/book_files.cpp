@@ -19,7 +19,7 @@ QString withExtension(const QString &path, const QString &extension)
 {
     // Strip any known book extension(s) and append the wanted one.
     QString base = path;
-    for (const char *suffix : {".fb2.zip", ".zip", ".fb2", ".epub"}) {
+    for (const char *suffix : {".fb2.zip", ".zip", ".fb2", ".epub", ".azw3", ".mobi"}) {
         if (base.endsWith(QLatin1String(suffix), Qt::CaseInsensitive)) {
             base.chop(int(qstrlen(suffix)));
             break;
@@ -139,8 +139,10 @@ bool runConverter(const QString &command, const QString &input, const QString &o
 bool exportBook(const BookRecord &record, const QString &destinationPath, const ExportOptions &options,
                 QString *errorMessage, QString *finalPath)
 {
-    const bool isFb2 = record.format != QStringLiteral("epub");
-    if (!isFb2 || (!options.writeMetadata && options.format != QStringLiteral("epub"))) {
+    const bool isEpub = record.format == QStringLiteral("epub");
+    // EPUB → EPUB is a plain copy; every other converter target is converted (fb2 or epub input).
+    const bool convert = needsConverter(options.format) && !(isEpub && options.format == QStringLiteral("epub"));
+    if (!convert && (isEpub || !options.writeMetadata)) {
         return ArchiveScanner::exportBook(record, destinationPath, errorMessage,
                                           options.format == QStringLiteral("fb2.zip"), finalPath);
     }
@@ -148,12 +150,13 @@ bool exportBook(const BookRecord &record, const QString &destinationPath, const 
     if (data.isEmpty()) {
         return false;
     }
-    if (options.writeMetadata) {
+    if (options.writeMetadata && !isEpub) {
         data = bytesWithMetadata(record, data);
     }
     const QString fb2Name = QFileInfo(withExtension(destinationPath, QStringLiteral(".fb2"))).fileName();
 
-    if (options.format == QStringLiteral("epub")) {
+    if (convert) {
+        const QString extension = QLatin1Char('.') + options.format;
         QTemporaryDir temp;
         if (!temp.isValid()) {
             if (errorMessage) {
@@ -161,13 +164,14 @@ bool exportBook(const BookRecord &record, const QString &destinationPath, const 
             }
             return false;
         }
-        const QString input = temp.filePath(QStringLiteral("book.fb2"));
-        const QString output = temp.filePath(QStringLiteral("book.epub"));
+        // The converter picks the formats from the file extensions.
+        const QString input = temp.filePath(isEpub ? QStringLiteral("book.epub") : QStringLiteral("book.fb2"));
+        const QString output = temp.filePath(QStringLiteral("book") + extension);
         if (!writeFile(input, data, errorMessage)
             || !runConverter(options.converterCommand, input, output, options.converterTimeoutMs, errorMessage)) {
             return false;
         }
-        const QString target = ArchiveScanner::uniqueFilePath(withExtension(destinationPath, QStringLiteral(".epub")));
+        const QString target = ArchiveScanner::uniqueFilePath(withExtension(destinationPath, extension));
         QDir().mkpath(QFileInfo(target).absolutePath());
         if (!QFile::copy(output, target)) {
             if (errorMessage) {
@@ -202,6 +206,22 @@ bool exportBook(const BookRecord &record, const QString &destinationPath, const 
         *finalPath = target;
     }
     return true;
+}
+
+bool needsConverter(const QString &format)
+{
+    return format == QStringLiteral("epub") || format == QStringLiteral("azw3") || format == QStringLiteral("mobi");
+}
+
+bool converterAvailable(const QString &command)
+{
+    const QStringList arguments = QProcess::splitCommand(command);
+    if (arguments.isEmpty()) {
+        return false;
+    }
+    const QString program = arguments.first();
+    return QFileInfo(program).isAbsolute() ? QFileInfo(program).isExecutable()
+                                           : !QStandardPaths::findExecutable(program).isEmpty();
 }
 
 QString readingFolder()

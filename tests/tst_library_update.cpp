@@ -2,6 +2,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSqlDatabase>
+#include <QStandardPaths>
 #include <QSqlQuery>
 #include <QJsonObject>
 #include <QTemporaryDir>
@@ -9,6 +10,7 @@
 
 #include "archive_scanner.h"
 #include "book_database.h"
+#include "book_files.h"
 #include "book_table_model.h"
 
 namespace {
@@ -64,6 +66,7 @@ private slots:
     void v4_editsAndAliasesSurviveRescan();
     void v4_searchEverythingAndFolding();
     void v4_userDataBackupRoundTrip();
+    void export_kindleFormats();
     void legacyDatabase_isMigrated();
 };
 
@@ -540,6 +543,71 @@ void TestLibraryUpdate::v4_userDataBackupRoundTrip()
     QCOMPARE(book.userRating, 5);
     QCOMPARE(db.groups().size(), 2);
     QVERIFY(!db.importUserData(QJsonObject{{QStringLiteral("format"), QStringLiteral("other")}}, &error));
+}
+
+void TestLibraryUpdate::export_kindleFormats()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString lib = tmp.filePath("lib");
+    QVERIFY(writeFile(lib + "/1.fb2", fb2("Kindle Book", "Author")));
+    BookDatabase db;
+    QString error;
+    QVERIFY(db.open(tmp.filePath("test.sqlite"), &error));
+    QCOMPARE(scanAndApply(db, lib, {lib + "/1.fb2"}, true), 1);
+    const QVector<int> ids = db.queryBookIds({}, BookDatabase::TitleColumn, Qt::AscendingOrder, &error);
+    const BookRecord book = db.loadBooksByIds(ids, &error).value(ids.first());
+
+    QVERIFY(BookFiles::needsConverter(QStringLiteral("azw3")));
+    QVERIFY(BookFiles::needsConverter(QStringLiteral("mobi")));
+    QVERIFY(!BookFiles::needsConverter(QStringLiteral("fb2.zip")));
+    QVERIFY(!BookFiles::converterAvailable(QStringLiteral("no-such-converter-xyz %in %out")));
+
+    // A stand-in converter (cp) checks the plumbing: input/output paths, extension, unique names.
+    if (!QStandardPaths::findExecutable(QStringLiteral("cp")).isEmpty()) {
+        BookFiles::ExportOptions options;
+        options.format = QStringLiteral("azw3");
+        options.converterCommand = QStringLiteral("cp %in %out");
+        QString finalPath;
+        QVERIFY2(BookFiles::exportBook(book, tmp.filePath("out/Author/Kindle Book.fb2"), options, &error, &finalPath),
+                 qPrintable(error));
+        QCOMPARE(finalPath, tmp.filePath("out/Author/Kindle Book.azw3"));
+        QVERIFY2(BookFiles::exportBook(book, tmp.filePath("out/Author/Kindle Book.fb2"), options, &error, &finalPath),
+                 qPrintable(error));
+        QCOMPARE(finalPath, tmp.filePath("out/Author/Kindle Book_1.azw3"));
+        options.format = QStringLiteral("mobi");
+        QVERIFY(BookFiles::exportBook(book, tmp.filePath("out/x.fb2"), options, &error, &finalPath));
+        QCOMPARE(finalPath, tmp.filePath("out/x.mobi"));
+
+        // EPUB books are converted too (input keeps the .epub extension for the converter).
+        BookRecord epub = book;
+        epub.format = QStringLiteral("epub");
+        epub.archivePath = tmp.filePath("book.epub");
+        QVERIFY(writeFile(epub.archivePath, QByteArray("PK fake epub")));
+        epub.entryPath.clear();
+        options.format = QStringLiteral("azw3");
+        options.converterCommand = QStringLiteral("sh -c \"case '%in' in *.epub) cp '%in' '%out';; *) exit 3;; esac\"");
+        QVERIFY2(BookFiles::exportBook(epub, tmp.filePath("out/e.epub"), options, &error, &finalPath), qPrintable(error));
+        QCOMPARE(finalPath, tmp.filePath("out/e.azw3"));
+
+        // A failing converter reports its output.
+        options.converterCommand = QStringLiteral("sh -c \"echo boom; exit 2\"");
+        QVERIFY(!BookFiles::exportBook(book, tmp.filePath("out/y.fb2"), options, &error));
+        QVERIFY2(error.contains(QStringLiteral("boom")), qPrintable(error));
+    }
+
+    // Real conversion when Calibre is installed: AZW3 = MOBI container, KF8 (version 8).
+    if (BookFiles::converterAvailable(QStringLiteral("ebook-convert"))) {
+        BookFiles::ExportOptions options;
+        options.format = QStringLiteral("azw3");
+        options.converterCommand = QStringLiteral("ebook-convert %in %out");
+        QString finalPath;
+        QVERIFY2(BookFiles::exportBook(book, tmp.filePath("real/book.fb2"), options, &error, &finalPath), qPrintable(error));
+        QFile file(finalPath);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray header = file.read(68);
+        QCOMPARE(header.mid(60, 8), QByteArray("BOOKMOBI"));
+    }
 }
 
 void TestLibraryUpdate::legacyDatabase_isMigrated()

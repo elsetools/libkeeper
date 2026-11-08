@@ -42,6 +42,7 @@ private slots:
     void updateDatabase();
     void openDatabase();
     void exportSelectedBooks();
+    void exportBooks(const QVector<int> &ids, const QString &format);
     void openSettings();
     void applyFilters();
     void importFromInpx();

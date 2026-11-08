@@ -13,9 +13,9 @@ class BookDatabase;
 namespace BookFiles {
 
 struct ExportOptions {
-    QString format = QStringLiteral("fb2");  // "fb2" | "fb2.zip" | "epub"
+    QString format = QStringLiteral("fb2");  // "fb2" | "fb2.zip" | "epub" | "azw3" | "mobi"
     bool writeMetadata = false;              // write DB metadata into exported .fb2
-    QString converterCommand;                // for format "epub": "%in" / "%out" placeholders
+    QString converterCommand;                // epub/azw3/mobi: "%in" / "%out" placeholders
     int converterTimeoutMs = 120000;
 };
 
@@ -23,6 +23,11 @@ struct ExportOptions {
 // taken). EPUB books are copied as they are whatever the format.
 bool exportBook(const BookRecord &record, const QString &destinationPath, const ExportOptions &options,
                 QString *errorMessage, QString *finalPath = nullptr);
+
+// Formats produced by the external converter (Kindle: azw3 = KF8, mobi = older devices).
+bool needsConverter(const QString &format);
+// The converter's program exists (absolute path or found in PATH).
+bool converterAvailable(const QString &command);
 
 // Book bytes with the DB metadata written into <title-info> when it differs from the file
 // (fb2 only; other formats and failures return the original bytes).

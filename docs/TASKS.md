@@ -41,7 +41,7 @@ Notes
 | Open in reader | done | system default or a command per format (`%f`) |
 | New arrivals | done | `added_date` = Librusec date (INPX) or first seen; "added in last N days", OPDS `/opds/new` |
 | lib.rus.ec link | done | details panel, context menu, web |
-| Export as EPUB | done | external converter (`ebook-convert %in %out` by default) |
+| Export as EPUB / Kindle (AZW3, MOBI) | done | external converter (`ebook-convert %in %out` by default, ≈ 2 s per book); Settings → Export as, or right-click → Export as; EPUB books convert to Kindle formats too |
 | Write corrections into exported .fb2 | done | rewrites `<title-info>` only when DB metadata differs |
 | Edit book details, rename/merge authors and series | done | `user_edits`, `author_aliases`, `series_aliases`; re-applied on rescan; "undo my corrections" |
 | Saved searches + more filters | done | annotation/keywords (`fold()` SQL function, full scan), format, ratings, read, group |

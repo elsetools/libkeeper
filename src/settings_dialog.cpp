@@ -28,6 +28,8 @@ SettingsDialog::SettingsDialog(const AppSettings &settings, QWidget *parent)
     m_exportFormatCombo->addItem(QStringLiteral(".fb2"), QStringLiteral("fb2"));
     m_exportFormatCombo->addItem(QStringLiteral(".fb2.zip"), QStringLiteral("fb2.zip"));
     m_exportFormatCombo->addItem(QStringLiteral(".epub"), QStringLiteral("epub"));
+    m_exportFormatCombo->addItem(QStringLiteral(".azw3 (Kindle)"), QStringLiteral("azw3"));
+    m_exportFormatCombo->addItem(QStringLiteral(".mobi (Kindle, old)"), QStringLiteral("mobi"));
     m_exportFormatCombo->setCurrentIndex(qMax(0, m_exportFormatCombo->findData(settings.exportFormat())));
     m_writeMetadataCheck = new QCheckBox(this);
     m_writeMetadataCheck->setChecked(settings.writeMetadataOnExport());

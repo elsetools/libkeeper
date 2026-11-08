@@ -886,6 +886,18 @@ void MainWindow::populateGenreCombo()
 
 void MainWindow::exportSelectedBooks()
 {
+    const QSet<int> checked = m_model->checkedIds();
+    if (checked.isEmpty() || !m_database.isOpen()) {
+        updateStatus(Strings::text(QStringLiteral("message.nothing_selected"), m_settings.language()));
+        return;
+    }
+    QVector<int> ids(checked.cbegin(), checked.cend());
+    std::sort(ids.begin(), ids.end());
+    exportBooks(ids, m_settings.exportFormat());
+}
+
+void MainWindow::exportBooks(const QVector<int> &ids, const QString &format)
+{
     const AppLanguage language = m_settings.language();
     const QString exportFolder = m_settings.exportFolder();
     if (exportFolder.isEmpty() || !QDir().mkpath(exportFolder)) {
@@ -893,14 +905,16 @@ void MainWindow::exportSelectedBooks()
                              Strings::text(QStringLiteral("message.no_export_folder"), language));
         return;
     }
-    const QSet<int> checked = m_model->checkedIds();
-    if (checked.isEmpty() || !m_database.isOpen()) {
+    if (ids.isEmpty() || !m_database.isOpen()) {
         updateStatus(Strings::text(QStringLiteral("message.nothing_selected"), language));
         return;
     }
-
-    QVector<int> ids(checked.cbegin(), checked.cend());
-    std::sort(ids.begin(), ids.end());
+    if (BookFiles::needsConverter(format) && !BookFiles::converterAvailable(m_settings.converterCommand())) {
+        QMessageBox::warning(this, Strings::text(QStringLiteral("app.title"), language),
+                             Strings::text(QStringLiteral("message.no_converter"), language)
+                                 .arg(m_settings.converterCommand()));
+        return;
+    }
 
     struct Shared {
         std::atomic<int> processed{0};
@@ -912,7 +926,7 @@ void MainWindow::exportSelectedBooks()
     const QString dbPath = m_database.databasePath();
     const QString pathTemplate = m_exportTemplate;
     BookFiles::ExportOptions options;
-    options.format = m_settings.exportFormat();
+    options.format = format;
     options.writeMetadata = m_settings.writeMetadataOnExport();
     options.converterCommand = m_settings.converterCommand();
 
