@@ -26,8 +26,8 @@ async fn large_library_pages_are_fast() {
                 .prepare(
                     "INSERT INTO books (title, author, genre, series, series_number, year_of_publication, \
                      year_added_to_library, language, archive_path, entry_path, title_lc, author_lc, genre_lc, \
-                     language_lc, series_lc, dup_key, duplicate_of, book_key, added_date) \
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+                     language_lc, series_lc, duplicate_of, book_key, added_date) \
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?17,?18,?19)",
                 )
                 .unwrap();
             let mut bg = tx.prepare("INSERT INTO book_genres VALUES (?1, ?2)").unwrap();

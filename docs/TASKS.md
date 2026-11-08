@@ -51,7 +51,13 @@ Notes
 | INPX auto-update | done | newest `.inpx` next to the library applied after each update (once per file); `--sync-inpx`; 471,221 books dated in 27 s |
 | Moved library | done | `archive_path` relative to the library root; Tools → Library folder moved…, prompt on open |
 
-v3 → v4 migration on the real DB: 17 s, size unchanged (≈ 870 MB).
+v3 → v4 migration on the real DB: 17 s.
+
+Size (index layout 4): dropped `dup_key` (+ index, duplicates grouped by `title_lc, author_lc`) and the
+genre/language sort indexes: 871 → 658 MB (705 MB after the INPX data is filled in). Cost: sorting the
+whole table by genre/language 145 → 785 ms in the desktop, a 50-row web page sorted by genre ≈ 120 ms.
+On btrfs, per-file zstd compression stores it in ≈ 236 MB (`btrfs property set <db> compression zstd`
++ `btrfs filesystem defragment -czstd <db>`).
 
 ## Web interface (Rust, `web/`) — see [web.md](web.md)
 
@@ -74,5 +80,3 @@ v3 → v4 migration on the real DB: 17 s, size unchanged (≈ 870 MB).
 - Try the OPDS catalog (now with covers and groups) in KOReader / PocketBook / FBReader.
 - Export as EPUB needs a converter installed (Calibre's `ebook-convert`); not bundled.
 - Build and run the Docker image.
-- Optional: smaller DB (drop the tie-breaker columns from sort indexes) if disk matters more
-  than ~80 ms sorts.

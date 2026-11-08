@@ -22,17 +22,16 @@ const QString kSchemaVersionKey = QStringLiteral("schemaVersion");
 const QString kFtsValidKey = QStringLiteral("ftsValid");
 const QString kDuplicatesValidKey = QStringLiteral("dupsValid");
 const QString kBrowseIndexLayoutKey = QStringLiteral("browseIndexLayout");
-const int kBrowseIndexLayout = 3;
+const int kBrowseIndexLayout = 4;
 const QChar kKeySeparator(0x1f);
 const int kIdChunkSize = 500;
 const int kMinFtsNeedle = 3;  // trigram tokenizer needs >= 3 characters
 
 const QStringList kBrowseIndexNames{
-    QStringLiteral("idx_books_author"), QStringLiteral("idx_books_title"), QStringLiteral("idx_books_genre"),
-    QStringLiteral("idx_books_language"), QStringLiteral("idx_books_series"),
+    QStringLiteral("idx_books_author"), QStringLiteral("idx_books_title"), QStringLiteral("idx_books_series"),
     QStringLiteral("idx_books_year_publication"), QStringLiteral("idx_books_added_date"),
     QStringLiteral("idx_books_book_key"),
-    QStringLiteral("idx_books_dup_key"), QStringLiteral("idx_books_duplicate_of"),
+    QStringLiteral("idx_books_duplicate_of"),
 };
 
 void setError(QString *errorMessage, const QString &value)
@@ -125,11 +124,6 @@ BookRecord readBookRow(const QSqlQuery &query)
     record.authors = record.author.split(QStringLiteral(", "), Qt::SkipEmptyParts);
     record.genres = record.genre.split(QStringLiteral(", "), Qt::SkipEmptyParts);
     return record;
-}
-
-QString dupKey(const QString &titleKey, const QString &authorKey)
-{
-    return titleKey + QChar(0x1f) + authorKey;
 }
 
 QVariant nullString()
@@ -276,7 +270,6 @@ bool BookDatabase::ensureSchema(QString *errorMessage)
         {QStringLiteral("lib_id"), QStringLiteral("TEXT")},
         {QStringLiteral("lib_date"), QStringLiteral("TEXT")},
         {QStringLiteral("keywords"), QStringLiteral("TEXT")},
-        {QStringLiteral("dup_key"), QStringLiteral("TEXT")},
         {QStringLiteral("duplicate_of"), QStringLiteral("INTEGER")},
         {QStringLiteral("format"), QStringLiteral("TEXT NOT NULL DEFAULT 'fb2'")},
         {QStringLiteral("book_key"), QStringLiteral("TEXT NOT NULL DEFAULT ''")},
@@ -393,10 +386,25 @@ bool BookDatabase::ensureBrowseIndexes(QString *errorMessage, bool *rebuilt)
     // and look up ~470k table rows: 800 ms -> 60 ms on Librusec.
     if (databaseSetting(kBrowseIndexLayoutKey).toInt() < kBrowseIndexLayout) {
         for (const char *name : {"idx_books_author", "idx_books_title", "idx_books_genre", "idx_books_language",
-                                 "idx_books_year_publication", "idx_books_year_added", "idx_books_added_date"}) {
+                                 "idx_books_year_publication", "idx_books_year_added", "idx_books_added_date",
+                                 "idx_books_dup_key"}) {
             if (!exec(QStringLiteral("DROP INDEX IF EXISTS %1").arg(QLatin1String(name)), errorMessage)) {
                 return false;
             }
+        }
+        // Layout 4 (size): no genre/language sort indexes (~120 MB on Librusec; those sorts
+        // take ~0.8 s instead of 0.15 s) and no dup_key column + index (~87 MB; duplicates
+        // are grouped by title_lc, author_lc through idx_books_title instead).
+        QSqlQuery columns(m_database);
+        bool hasDupKey = false;
+        if (columns.exec(QStringLiteral("PRAGMA table_info(books)"))) {
+            while (columns.next()) {
+                hasDupKey = hasDupKey || columns.value(1).toString() == QStringLiteral("dup_key");
+            }
+        }
+        columns.finish();
+        if (hasDupKey && !exec(QStringLiteral("ALTER TABLE books DROP COLUMN dup_key"), errorMessage)) {
+            return false;
         }
         if (rebuilt) {
             *rebuilt = true;
@@ -409,17 +417,12 @@ bool BookDatabase::ensureBrowseIndexes(QString *errorMessage, bool *rebuilt)
                        "(author_lc, title_lc, id, year_of_publication, added_date)"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_title ON books"
                        "(title_lc, author_lc, id, year_of_publication, added_date)"),
-        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_genre ON books"
-                       "(genre_lc, author_lc, title_lc, id, year_of_publication, added_date)"),
-        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_language ON books"
-                       "(language_lc, author_lc, title_lc, id, year_of_publication, added_date)"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_series ON books(series_lc, series_number)"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_year_publication ON books"
                        "(year_of_publication, author_lc, title_lc, id, added_date)"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_added_date ON books"
                        "(added_date, author_lc, title_lc, id, year_of_publication)"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_book_key ON books(book_key)"),
-        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_dup_key ON books(dup_key)"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_duplicate_of ON books(duplicate_of)"),
     };
     for (const QString &sql : statements) {
@@ -498,9 +501,11 @@ bool BookDatabase::migrate(QString *errorMessage, const StageCallback &progress)
     if (progress) {
         progress(QStringLiteral("indexes"), 0, 0);
     }
-    if (!ensureBrowseIndexes(errorMessage, &changed)) {
+    bool indexesRebuilt = false;
+    if (!ensureBrowseIndexes(errorMessage, &indexesRebuilt)) {
         return false;
     }
+    changed = changed || indexesRebuilt;
 
     if (databaseSetting(kFtsValidKey) != QStringLiteral("1")) {
         if (!rebuildFullText(errorMessage, progress)) {
@@ -518,6 +523,15 @@ bool BookDatabase::migrate(QString *errorMessage, const StageCallback &progress)
 
     if (changed) {
         QSqlQuery(m_database).exec(QStringLiteral("ANALYZE"));
+    }
+    if (indexesRebuilt && totalBookCount() > 10000) {
+        // Dropped indexes/columns only become free pages; give the space back once.
+        // Best effort: another connection reading the file makes VACUUM fail (SQLITE_BUSY).
+        if (progress) {
+            progress(QStringLiteral("compact"), 0, 0);
+        }
+        QString vacuumError;
+        vacuum(&vacuumError);
     }
     return true;
 }
@@ -696,7 +710,7 @@ bool BookDatabase::migrateLinks(QString *errorMessage, const StageCallback &prog
         QSqlQuery linkGenre(m_database);
         linkGenre.prepare(QStringLiteral("INSERT OR IGNORE INTO book_genres (book_id, genre) VALUES (?, ?)"));
         QSqlQuery update(m_database);
-        update.prepare(QStringLiteral("UPDATE books SET lib_id = COALESCE(lib_id, ?), dup_key = ? WHERE id = ?"));
+        update.prepare(QStringLiteral("UPDATE books SET lib_id = COALESCE(lib_id, ?) WHERE id = ?"));
 
         for (const Row &row : rows) {
             int position = 0;
@@ -722,7 +736,6 @@ bool BookDatabase::migrateLinks(QString *errorMessage, const StageCallback &prog
             bool numeric = false;
             leaf.toLongLong(&numeric);
             update.addBindValue(numeric ? QVariant(leaf) : nullString());
-            update.addBindValue(dupKey(row.titleKey, row.authorKey));
             update.addBindValue(row.id);
             if (!update.exec()) {
                 setError(errorMessage, update.lastError().text());
@@ -763,10 +776,10 @@ bool BookDatabase::recomputeDuplicates(QString *errorMessage, const StageCallbac
     const QStringList statements{
         QStringLiteral("DROP TABLE IF EXISTS temp.dup_rank"),
         QStringLiteral("CREATE TEMP TABLE dup_rank AS "
-                       "SELECT id, FIRST_VALUE(id) OVER (PARTITION BY dup_key "
+                       "SELECT id, FIRST_VALUE(id) OVER (PARTITION BY title_lc, author_lc "
                        "ORDER BY COALESCE(book_size, 0) DESC, id DESC) AS keep "
-                       "FROM books WHERE dup_key IN ("
-                       "SELECT dup_key FROM books WHERE dup_key IS NOT NULL GROUP BY dup_key HAVING COUNT(*) > 1)"),
+                       "FROM books WHERE (title_lc, author_lc) IN ("
+                       "SELECT title_lc, author_lc FROM books GROUP BY title_lc, author_lc HAVING COUNT(*) > 1)"),
         QStringLiteral("CREATE INDEX temp.idx_dup_rank ON dup_rank(id)"),
         QStringLiteral("UPDATE books SET duplicate_of = NULL WHERE duplicate_of IS NOT NULL"),
         QStringLiteral("UPDATE books SET duplicate_of = (SELECT keep FROM dup_rank WHERE dup_rank.id = books.id) "
@@ -878,9 +891,9 @@ bool BookDatabase::insertBook(BookRecord book, int yearAdded, const QString &pre
     insert.prepare(QStringLiteral(
         "INSERT OR IGNORE INTO books (title, author, genre, series, year_of_publication, year_added_to_library, "
         "language, archive_path, entry_path, title_lc, author_lc, genre_lc, language_lc, series_lc, "
-        "series_number, annotation, book_size, doc_id, lib_id, lib_date, keywords, dup_key, "
+        "series_number, annotation, book_size, doc_id, lib_id, lib_date, keywords, "
         "format, book_key, added_date, lib_rate) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
 
     const QStringList authors = book.authors.isEmpty()
         ? book.author.split(QStringLiteral(", "), Qt::SkipEmptyParts)
@@ -924,7 +937,6 @@ bool BookDatabase::insertBook(BookRecord book, int yearAdded, const QString &pre
     insert.addBindValue(nullIfEmpty(book.libId));
     insert.addBindValue(nullIfEmpty(book.libDate));
     insert.addBindValue(nullIfEmpty(book.keywords));
-    insert.addBindValue(dupKey(titleKey, authorKey));
     insert.addBindValue(book.format.isEmpty() ? QStringLiteral("fb2") : book.format);
     insert.addBindValue(book.bookKey);
     insert.addBindValue(addedDate);
@@ -1866,8 +1878,8 @@ bool BookDatabase::rewriteBookRow(int bookId, const BookRecord &values, QString 
     QSqlQuery update(m_database);
     update.prepare(QStringLiteral(
         "UPDATE books SET title = ?, author = ?, genre = ?, series = ?, series_number = ?, language = ?, "
-        "year_of_publication = ?, title_lc = ?, author_lc = ?, genre_lc = ?, language_lc = ?, series_lc = ?, "
-        "dup_key = ? WHERE id = ?"));
+        "year_of_publication = ?, title_lc = ?, author_lc = ?, genre_lc = ?, language_lc = ?, series_lc = ? "
+        "WHERE id = ?"));
     update.addBindValue(values.title);
     update.addBindValue(author);
     update.addBindValue(genre);
@@ -1880,7 +1892,6 @@ bool BookDatabase::rewriteBookRow(int bookId, const BookRecord &values, QString 
     update.addBindValue(searchKey(genre));
     update.addBindValue(searchKey(values.language));
     update.addBindValue(searchKey(values.series));
-    update.addBindValue(dupKey(searchKey(values.title), searchKey(author)));
     update.addBindValue(bookId);
     if (!update.exec()) {
         setError(errorMessage, update.lastError().text());

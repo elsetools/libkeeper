@@ -38,7 +38,6 @@ CREATE TABLE books (
     lib_id                TEXT,
     lib_date              TEXT,
     keywords              TEXT,
-    dup_key               TEXT,
     duplicate_of          INTEGER,
     format                TEXT NOT NULL DEFAULT 'fb2',
     book_key              TEXT NOT NULL,
@@ -115,14 +114,11 @@ INSERT INTO user_groups (id, name, builtin) VALUES (1, 'Favorites', 1);
 
 CREATE INDEX idx_books_author ON books(author_lc, title_lc);
 CREATE INDEX idx_books_title ON books(title_lc, author_lc);
-CREATE INDEX idx_books_genre ON books(genre_lc, author_lc, title_lc);
-CREATE INDEX idx_books_language ON books(language_lc, author_lc, title_lc);
 CREATE INDEX idx_books_series ON books(series_lc, series_number);
 CREATE INDEX idx_books_year_publication ON books(year_of_publication, author_lc, title_lc);
 CREATE INDEX idx_books_year_added ON books(year_added_to_library, author_lc, title_lc);
 CREATE INDEX idx_books_book_key ON books(book_key);
 CREATE INDEX idx_books_added_date ON books(added_date, author_lc, title_lc, id, year_of_publication);
-CREATE INDEX idx_books_dup_key ON books(dup_key);
 CREATE INDEX idx_books_duplicate_of ON books(duplicate_of);
 CREATE INDEX idx_book_authors_author ON book_authors(author_id);
 CREATE INDEX idx_book_genres_genre ON book_genres(genre);
@@ -214,9 +210,9 @@ pub fn insert(conn: &Connection, b: &B) -> i64 {
     conn.execute(
         "INSERT INTO books (title, author, genre, series, series_number, year_of_publication, \
          year_added_to_library, language, archive_path, entry_path, title_lc, author_lc, genre_lc, \
-         language_lc, series_lc, annotation, book_size, doc_id, lib_id, lib_date, keywords, dup_key, duplicate_of, \
+         language_lc, series_lc, annotation, book_size, doc_id, lib_id, lib_date, keywords, duplicate_of, \
          format, book_key, added_date, lib_rate) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,NULL,?21,?18,NULL,?19,?20,?22,?23,?24,?25)",
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,NULL,?21,?18,NULL,?20,?22,?23,?24,?25)",
         params![
             b.title,
             author,
