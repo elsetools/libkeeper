@@ -227,6 +227,7 @@ void SettingsDialog::retranslateUi()
     m_converterEdit->setToolTip(Strings::text(QStringLiteral("settings.converter_tooltip"), m_uiLanguage));
     m_fb2ReaderLabel->setText(Strings::text(QStringLiteral("settings.reader_fb2"), m_uiLanguage));
     m_epubReaderLabel->setText(Strings::text(QStringLiteral("settings.reader_epub"), m_uiLanguage));
+    m_converterEdit->setPlaceholderText(QStringLiteral("builtin"));
     for (QLineEdit *edit : {m_fb2ReaderEdit, m_epubReaderEdit}) {
         edit->setPlaceholderText(Strings::text(QStringLiteral("settings.reader_default"), m_uiLanguage));
         edit->setToolTip(Strings::text(QStringLiteral("settings.reader_tooltip"), m_uiLanguage));
@@ -252,7 +253,8 @@ bool SettingsDialog::writeMetadata() const
 
 QString SettingsDialog::converterCommand() const
 {
-    return m_converterEdit->text().trimmed();
+    const QString command = m_converterEdit->text().trimmed();
+    return command.isEmpty() ? QStringLiteral("builtin") : command;
 }
 
 QString SettingsDialog::readerCommand(const QString &format) const

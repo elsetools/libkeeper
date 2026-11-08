@@ -151,7 +151,10 @@ void AppSettings::setReaderCommand(const QString &format, const QString &command
 
 QString AppSettings::converterCommand() const
 {
-    return m_settings.value(QStringLiteral("converterCommand"), QStringLiteral("builtin")).toString();
+    const QString command = m_settings.value(QStringLiteral("converterCommand"), QStringLiteral("builtin")).toString();
+    // Before the native converter the default "ebook-convert %in %out" was stored on every
+    // settings save; treat that untouched old default as "builtin".
+    return command == QStringLiteral("ebook-convert %in %out") ? QStringLiteral("builtin") : command;
 }
 
 void AppSettings::setConverterCommand(const QString &command)

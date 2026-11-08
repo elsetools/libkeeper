@@ -213,7 +213,7 @@ void LibraryUpdater::finish()
         *ok = connection.open(databasePath, error)
             && Inpx::syncCatalog(connection, libraryPath, false, result, error);
     });
-    connect(thread, &QThread::finished, this, [=]() {
+    connect(thread, &QThread::finished, this, [this, thread, result, error, ok]() {
         if (*ok) {
             m_summary.catalogPath = result->inpxPath;
             m_summary.catalogUpdated = result->skipped ? -1 : result->updatedBooks;

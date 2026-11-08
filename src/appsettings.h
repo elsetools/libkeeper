@@ -55,7 +55,9 @@ public:
     // %f is replaced by the file path (appended when missing).
     QString readerCommand(const QString &format) const;
     void setReaderCommand(const QString &format, const QString &command);
-    // fb2 → epub converter; %in / %out are replaced by the file paths.
+    // "builtin" (default) = native C++ converter for epub/azw3/mobi; anything else is an
+    // external command where %in / %out are replaced by the file paths (e.g. Calibre's
+    // "ebook-convert %in %out").
     QString converterCommand() const;
     void setConverterCommand(const QString &command);
 
