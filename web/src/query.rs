@@ -26,6 +26,8 @@ pub enum Sort {
     Id,
     /// `series_number, title_lc, id` (books of one series).
     Series,
+    /// `added_date, id` (OPDS "new arrivals", newest first with `desc`).
+    New,
 }
 
 impl Sort {
@@ -40,6 +42,7 @@ impl Sort {
             "location" => Sort::Location,
             "id" => Sort::Id,
             "series" => Sort::Series,
+            "new" => Sort::New,
             _ => return None,
         })
     }
@@ -55,6 +58,7 @@ impl Sort {
             Sort::Location => "location",
             Sort::Id => "id",
             Sort::Series => "series",
+            Sort::New => "new",
         }
     }
 
@@ -65,11 +69,12 @@ impl Sort {
             Sort::Author => &["author_lc", "title_lc"],
             Sort::Genre => &["genre_lc", "author_lc", "title_lc"],
             Sort::Year => &["year_of_publication", "author_lc", "title_lc"],
-            Sort::Added => &["year_added_to_library", "author_lc", "title_lc"],
+            Sort::Added => &["added_date", "author_lc", "title_lc"],
             Sort::Language => &["language_lc", "author_lc", "title_lc"],
             Sort::Location => &["archive_path", "entry_path"],
             Sort::Id => &[],
             Sort::Series => &["series_number", "title_lc"],
+            Sort::New => &["added_date"],
         }
     }
 }
@@ -78,7 +83,7 @@ impl Sort {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct BookParams {
-    /// Search title, author and series at once.
+    /// "Search everything": every word must be a substring of title, author or series.
     pub q: Option<String>,
     pub title: Option<String>,
     pub author: Option<String>,
@@ -99,6 +104,12 @@ pub struct BookParams {
     pub added_from: Option<String>,
     pub added_to: Option<String>,
     pub hide_dups: Option<String>,
+    /// `1` = marked read, `0` = not marked read (user data).
+    pub read: Option<String>,
+    /// Minimum user rating 1..5.
+    pub rating_min: Option<String>,
+    /// User group id (`user_groups.id`).
+    pub group: Option<String>,
     pub sort: Option<String>,
     pub order: Option<String>,
     pub after: Option<String>,
@@ -122,6 +133,9 @@ pub struct Filter {
     pub added_from: Option<i64>,
     pub added_to: Option<i64>,
     pub hide_dups: bool,
+    pub read: Option<bool>,
+    pub rating_min: Option<i64>,
+    pub group: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -165,6 +179,14 @@ impl BookParams {
             added_from: int("added_from", &self.added_from)?,
             added_to: int("added_to", &self.added_to)?,
             hide_dups: matches!(nonempty(&self.hide_dups).as_deref(), Some("1" | "on" | "true" | "yes")),
+            read: match nonempty(&self.read).as_deref() {
+                None => None,
+                Some("1" | "true" | "yes") => Some(true),
+                Some("0" | "false" | "no") => Some(false),
+                Some(_) => bail!("parameter read must be 1 or 0"),
+            },
+            rating_min: int("rating_min", &self.rating_min)?,
+            group: int("group", &self.group)?,
         };
         let sort = match nonempty(&self.sort) {
             None => Sort::default(),
@@ -301,31 +323,50 @@ fn text_cond(sql: &mut Sql, column: &str, needle: &str, fts_valid: bool, plan: P
 /// Whether the Scan and Set plans differ for this filter.
 fn has_set_conds(f: &Filter, fts_valid: bool) -> bool {
     let fts = |o: &Option<String>| o.as_deref().is_some_and(|v| fts_usable(&search_key(v), fts_valid));
-    f.genre_code.is_some() || fts(&f.q) || fts(&f.title) || fts(&f.author) || fts(&f.series)
+    let q_fts = fts_valid && f.q.as_deref().is_some_and(|q| q_words(q).iter().any(|w| is_fts_word(w)));
+    f.genre_code.is_some() || q_fts || fts(&f.title) || fts(&f.author) || fts(&f.series)
+}
+
+/// Words of a "search everything" query: `searchKey(q)` split on whitespace.
+pub fn q_words(q: &str) -> Vec<String> {
+    search_key(q).split_whitespace().map(str::to_owned).collect()
+}
+
+/// Words of 3+ characters go to the trigram FTS index (docs/schema.md "Search everything").
+fn is_fts_word(w: &str) -> bool {
+    w.chars().count() >= 3
+}
+
+/// FTS5 query `"w1" AND "w2"` (each word double-quoted, inner `"` doubled).
+pub fn fts_match_query(words: &[&str]) -> String {
+    words.iter().map(|w| format!("\"{}\"", w.replace('"', "\"\""))).collect::<Vec<_>>().join(" AND ")
+}
+
+/// "Search everything" condition. Set plan: words >= 3 chars as one FTS5 MATCH, shorter words
+/// via LIKE. Scan plan (and ftsValid != 1): every word via LIKE on the three columns.
+fn q_cond(sql: &mut Sql, q: &str, fts_valid: bool, plan: Plan) {
+    let words = q_words(q);
+    let use_fts = fts_valid && plan == Plan::Set;
+    let fts_words: Vec<&str> = words.iter().map(String::as_str).filter(|w| use_fts && is_fts_word(w)).collect();
+    if !fts_words.is_empty() {
+        sql.cond(
+            "b.id IN (SELECT rowid FROM books_fts WHERE books_fts MATCH ?)",
+            [Value::Text(fts_match_query(&fts_words))],
+        );
+    }
+    for w in words.iter().filter(|w| !(use_fts && is_fts_word(w))) {
+        let p = Value::Text(contains_pattern(w));
+        sql.cond(
+            "(b.title_lc LIKE ? ESCAPE '\\' OR b.author_lc LIKE ? ESCAPE '\\' OR b.series_lc LIKE ? ESCAPE '\\')",
+            [p.clone(), p.clone(), p],
+        );
+    }
 }
 
 fn filter_sql(f: &Filter, fts_valid: bool, plan: Plan) -> Sql {
     let mut sql = Sql::default();
     if let Some(q) = &f.q {
-        let key = search_key(q);
-        if !key.is_empty() {
-            if plan == Plan::Set && fts_usable(&key, fts_valid) {
-                let p = Value::Text(format!("%{key}%"));
-                sql.cond(
-                    "b.id IN (SELECT rowid FROM books_fts WHERE title_lc LIKE ? \
-                     UNION SELECT rowid FROM books_fts WHERE author_lc LIKE ? \
-                     UNION SELECT rowid FROM books_fts WHERE series_lc LIKE ?)",
-                    [p.clone(), p.clone(), p],
-                );
-            } else {
-                let p = Value::Text(contains_pattern(&key));
-                sql.cond(
-                    "(b.title_lc LIKE ? ESCAPE '\\' OR b.author_lc LIKE ? ESCAPE '\\' \
-                     OR b.series_lc LIKE ? ESCAPE '\\')",
-                    [p.clone(), p.clone(), p],
-                );
-            }
-        }
+        q_cond(&mut sql, q, fts_valid, plan);
     }
     if let Some(v) = &f.title {
         text_cond(&mut sql, "title_lc", v, fts_valid, plan);
@@ -370,14 +411,25 @@ fn filter_sql(f: &Filter, fts_valid: bool, plan: Plan) -> Sql {
     if let Some(v) = f.year_to {
         sql.cond("b.year_of_publication <= ?", [Value::Integer(v)]);
     }
+    // Added-year range on added_date ('YYYY-MM-DD'); NULL/'' never matches a range.
     if f.added_from.is_some() || f.added_to.is_some() {
-        sql.cond("b.year_added_to_library > 0", []);
-    }
-    if let Some(v) = f.added_from {
-        sql.cond("b.year_added_to_library >= ?", [Value::Integer(v)]);
+        let from = f.added_from.unwrap_or(0).clamp(0, 9999);
+        sql.cond("b.added_date >= ?", [Value::Text(format!("{from:04}-01-01"))]);
     }
     if let Some(v) = f.added_to {
-        sql.cond("b.year_added_to_library <= ?", [Value::Integer(v)]);
+        sql.cond("b.added_date <= ?", [Value::Text(format!("{:04}-12-31", v.clamp(0, 9999)))]);
+    }
+    // User data (keyed by book_key; idx_books_book_key).
+    match f.read {
+        Some(true) => sql.cond("b.book_key IN (SELECT book_key FROM user_books WHERE read = 1)", []),
+        Some(false) => sql.cond("b.book_key NOT IN (SELECT book_key FROM user_books WHERE read = 1)", []),
+        None => {}
+    }
+    if let Some(v) = f.rating_min {
+        sql.cond("b.book_key IN (SELECT book_key FROM user_books WHERE rating >= ? AND rating > 0)", [Value::Integer(v)]);
+    }
+    if let Some(v) = f.group {
+        sql.cond("b.book_key IN (SELECT book_key FROM user_group_books WHERE group_id = ?)", [Value::Integer(v)]);
     }
     if f.hide_dups {
         sql.cond("b.duplicate_of IS NULL", []);
@@ -440,10 +492,23 @@ pub struct BookRow {
     pub size: Option<i64>,
     pub lib_date: Option<String>,
     pub duplicate_of: Option<i64>,
+    /// `fb2` | `epub`.
+    pub format: String,
+    /// 'YYYY-MM-DD' the book appeared in the library.
+    pub added_date: Option<String>,
+    /// Librusec rating 1..5 (None = no rating).
+    pub lib_rate: Option<i64>,
+}
+
+impl BookRow {
+    pub fn is_epub(&self) -> bool {
+        self.format == "epub"
+    }
 }
 
 pub const BOOK_COLUMNS: &str = "b.id, b.title, b.author, b.genre, b.series, b.series_number, \
-    b.year_of_publication, b.year_added_to_library, b.language, b.book_size, b.lib_date, b.duplicate_of";
+    b.year_of_publication, b.year_added_to_library, b.language, b.book_size, b.lib_date, b.duplicate_of, \
+    b.format, b.added_date, b.lib_rate";
 
 pub fn book_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<BookRow> {
     let zero_none = |v: Option<i64>| v.filter(|n| *n != 0);
@@ -460,10 +525,13 @@ pub fn book_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<BookRow> {
         size: r.get(9)?,
         lib_date: r.get(10)?,
         duplicate_of: r.get(11)?,
+        format: r.get::<_, Option<String>>(12)?.filter(|f| !f.is_empty()).unwrap_or_else(|| "fb2".into()),
+        added_date: r.get::<_, Option<String>>(13)?.filter(|d| !d.is_empty()),
+        lib_rate: zero_none(r.get(14)?).filter(|n| *n > 0),
     })
 }
 
-const BOOK_COLUMN_COUNT: usize = 12;
+pub const BOOK_COLUMN_COUNT: usize = 15;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BookPage {
@@ -574,5 +642,12 @@ mod tests {
         assert_eq!(Cursor::decode(&s, Sort::Author).unwrap(), c);
         assert!(Cursor::decode(&s, Sort::Genre).is_err());
         assert!(Cursor::decode("!!!", Sort::Author).is_err());
+    }
+
+    #[test]
+    fn fts_query_quotes_words() {
+        assert_eq!(fts_match_query(&["пуш", "евг"]), "\"пуш\" AND \"евг\"");
+        assert_eq!(fts_match_query(&["a\"b"]), "\"a\"\"b\"");
+        assert_eq!(q_words("  Пушкин\tЁЖ  "), vec!["пушкин", "еж"]);
     }
 }

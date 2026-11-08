@@ -23,6 +23,17 @@
       update();
     }
   });
+  // Book page cover: hide the image when the book has none (404). Capture phase: error
+  // events do not bubble.
+  document.addEventListener("error", function (e) {
+    var t = e.target;
+    if (t && t.tagName === "IMG" && t.classList.contains("cover")) t.classList.add("missing");
+  }, true);
+  document.addEventListener("DOMContentLoaded", function () {
+    document.querySelectorAll("img.cover").forEach(function (img) {
+      if (img.complete && img.naturalWidth === 0) img.classList.add("missing");
+    });
+  });
   // Selection lives inside #results; filter changes must not submit it.
   document.addEventListener("htmx:afterSwap", update);
   document.addEventListener("DOMContentLoaded", update);

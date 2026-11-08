@@ -26,7 +26,8 @@ async fn large_library_pages_are_fast() {
                 .prepare(
                     "INSERT INTO books (title, author, genre, series, series_number, year_of_publication, \
                      year_added_to_library, language, archive_path, entry_path, title_lc, author_lc, genre_lc, \
-                     language_lc, series_lc, dup_key, duplicate_of) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                     language_lc, series_lc, dup_key, duplicate_of, book_key, added_date) \
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
                 )
                 .unwrap();
             let mut bg = tx.prepare("INSERT INTO book_genres VALUES (?1, ?2)").unwrap();
@@ -46,7 +47,7 @@ async fn large_library_pages_are_fast() {
                     year,
                     2000 + i % 25,
                     lang,
-                    format!("/lib/fb2-{:06}.zip", i / 125),
+                    format!("fb2-{:06}.zip", i / 125),
                     format!("{i}.fb2"),
                     search_key(&title),
                     search_key(&author),
@@ -55,11 +56,26 @@ async fn large_library_pages_are_fast() {
                     series.as_deref().map(search_key),
                     "",
                     if i % 13 == 0 { Some(i) } else { None },
+                    format!("lib:{i}"),
+                    // Most books share the date of the initial import (worst case for
+                    // "new arrivals": added_date DESC, id DESC).
+                    if i % 5 != 0 {
+                        "2015-06-01".to_owned()
+                    } else {
+                        format!("{}-{:02}-{:02}", 2016 + i % 9, 1 + i % 12, 1 + i % 28)
+                    },
                 ])
                 .unwrap();
                 bg.execute(params![tx.last_insert_rowid(), genre]).unwrap();
             }
         }
+        tx.execute_batch(
+            "INSERT INTO user_books (book_key, rating, read, updated_at) \
+               SELECT book_key, id % 6, (id % 3 = 0), '2024' FROM books WHERE id % 100 = 0; \
+             INSERT INTO user_group_books (group_id, book_key, added_at) \
+               SELECT 1, book_key, '2024' FROM books WHERE id % 1000 = 0;",
+        )
+        .unwrap();
         tx.commit().unwrap();
         conn.execute_batch("ANALYZE").unwrap();
         eprintln!("generated {n} books in {:?}", t.elapsed());
@@ -85,6 +101,14 @@ async fn large_library_pages_are_fast() {
         "genre_code=sf&title=12345",
         "lang=be",
         "year_from=1950&year_to=1960",
+        "added_from=2020&added_to=2021",
+        "sort=new&order=desc&hide_dups=1",      // OPDS new arrivals
+        "q=%D0%BC%D0%B8%D1%80%20%D0%B2%D0%BE%D0%B9", // "мир вой" (one FTS MATCH)
+        "q=%D0%BC%D0%B8%20123",                 // "ми 123" (LIKE + FTS)
+        "read=1",
+        "read=0",
+        "rating_min=4",
+        "group=1",
     ];
     let mut worst = std::time::Duration::ZERO;
     for pass in ["cold", "warm"] {
@@ -112,7 +136,7 @@ async fn large_library_pages_are_fast() {
         eprintln!("{qs:45} {:?}", times.iter().map(|d| d.as_millis()).collect::<Vec<_>>());
     }
     }
-    for uri in ["/api/genres", "/api/languages", "/api/authors?prefix=%D0%B0%D0%BD", "/opds/authors", "/opds/series"] {
+    for uri in ["/opds/new", "/api/groups", "/api/genres", "/api/languages", "/api/authors?prefix=%D0%B0%D0%BD", "/opds/authors", "/opds/series"] {
         let t = Instant::now();
         let r = get(&app, uri).await;
         assert_eq!(r.status, axum::http::StatusCode::OK);

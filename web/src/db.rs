@@ -9,7 +9,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use tokio::sync::Semaphore;
 
 /// The only schema version this server understands (docs/schema.md).
-pub const SUPPORTED_SCHEMA_VERSION: &str = "3";
+pub const SUPPORTED_SCHEMA_VERSION: &str = "4";
 
 pub struct Pool {
     uri: String,
@@ -110,6 +110,11 @@ pub fn check_schema(conn: &Connection) -> Result<()> {
     }
     match setting(conn, "schemaVersion")? {
         Some(v) if v.trim() == SUPPORTED_SCHEMA_VERSION => Ok(()),
+        Some(v) if v.trim() == "3" => bail!(
+            "this database uses fb2lib schemaVersion 3; this server needs {SUPPORTED_SCHEMA_VERSION}. \
+             Open the database once in the fb2lib desktop app (it upgrades the schema in place), \
+             then start fb2lib-web again."
+        ),
         Some(v) => bail!(
             "unsupported fb2lib schemaVersion {v:?}; this server understands only {SUPPORTED_SCHEMA_VERSION}. \
              Open the database with a matching desktop app version or upgrade fb2lib-web."

@@ -208,6 +208,30 @@ const STRINGS: &[Row] = &[
     ("web.by_genre", ["By genre", "По жанрам", "Па жанрах"]),
     ("web.by_series", ["By series", "По сериям", "Па серыях"]),
     ("web.books_count", ["%1 books", "Книг: %1", "Кніг: %1"]),
+    // --- web only, schema v4 ---
+    ("web.download_epub", ["Download .epub", "Скачать .epub", "Спампаваць .epub"]),
+    ("web.cover", ["Cover", "Обложка", "Вокладка"]),
+    ("web.librusec", ["Librusec page", "Страница на Либрусеке", "Старонка на Librusec"]),
+    ("web.lib_rate", ["Librusec rating", "Оценка Либрусека", "Адзнака Librusec"]),
+    ("web.my_rating", ["My rating", "Моя оценка", "Мая адзнака"]),
+    ("web.read_status", ["Read status", "Прочитано", "Прачытана"]),
+    ("web.read_yes", ["Read", "Прочитано", "Прачытана"]),
+    ("web.read_on", ["Read on %1", "Прочитано %1", "Прачытана %1"]),
+    ("web.unread", ["Not read", "Не прочитано", "Не прачытана"]),
+    ("web.read_any", ["Read and unread", "Прочитанные и нет", "Прачытаныя і не"]),
+    ("web.review", ["Review", "Отзыв", "Водгук"]),
+    ("web.groups", ["Groups", "Группы", "Групы"]),
+    ("web.group", ["Group", "Группа", "Група"]),
+    ("web.group_all", ["All groups", "Все группы", "Усе групы"]),
+    ("web.favorites", ["Favorites", "Избранное", "Абранае"]),
+    ("web.no_groups", [
+        "No groups yet. Groups are created in the desktop app.",
+        "Групп пока нет. Группы создаются в настольном приложении.",
+        "Груп пакуль няма. Групы ствараюцца ў настольнай праграме.",
+    ]),
+    ("web.rating_min", ["My rating from", "Моя оценка от", "Мая адзнака ад"]),
+    ("web.rating_any", ["Any rating", "Любая оценка", "Любая адзнака"]),
+    ("web.format", ["Format", "Формат", "Фармат"]),
 ];
 
 /// All (key, [en, ru, be]) rows. Keys outside `web.*` are copies of src/text_catalog.cpp.
