@@ -4,8 +4,8 @@
 books from the library folder. The desktop app stays the only writer; the server opens the
 database read-only (`file:...?mode=ro`, `SQLITE_OPEN_READ_ONLY`, `PRAGMA query_only=1`) and
 follows the contract in [`schema.md`](schema.md). It refuses to start unless
-`settings.schemaVersion` is `4`. A version 3 database is refused with a message to open it
-once in the desktop app, which upgrades it in place.
+`settings.schemaVersion` is `5`. Version 3/4 databases are refused with a message to open them
+once in the desktop app, which upgrades them in place.
 
 ## Build and run
 
@@ -45,10 +45,10 @@ CLI/env values override the TOML file. Logging: `RUST_LOG=debug`.
 
 | path | description |
 | --- | --- |
-| `GET /health` | `{"status":"ok","books":N,"schemaVersion":4}` (no auth) |
+| `GET /health` | `{"status":"ok","books":N,"schemaVersion":5}` (no auth) |
 | `GET /api/books` | filtered, sorted, keyset-paginated list (see below) |
-| `GET /api/books/{id}` | details: annotation, authors (ids), genre codes, location, `format`, `added_date`, `lib_rate`, `librusec_url`, `book_key`, `user` (rating/read/read_date/review or `null`), `groups`, `cover_url` |
-| `GET /api/books/{id}/download[?format=…]` | the book file, byte-identical to the archive member: `.fb2` (`application/x-fictionbook+xml`) or `.epub` (`application/epub+zip`). `format=zip` builds an `.fb2.zip` on the fly (FB2 only); `format=fb2`/`epub` must match the book's format, else `400` |
+| `GET /api/books/{id}` | details: annotation, authors (ids), genre codes, location, `format`, `added_date`, `lib_rate`, `librusec_url`, `book_key`, `user` (rating/read/read_date/review or `null`), `groups`, `cover_url`, `formats`, `page_count`, `files` (`[{id, format, size, page_count?, download_url}]`, main file first; `format_of` on another format's row) |
+| `GET /api/books/{id}/download[?format=…]` | the book file, byte-identical to the archive member, with the MIME type of its format (fb2, epub, pdf, djvu, mobi, azw3, rtf, doc, docx, chm — see `schema.md`); plain files are streamed. `format=<fmt>` serves that file of a multi-format book (`400` if it has none); `format=zip` builds an `.fb2.zip` on the fly from the FB2 file |
 | `GET /books/{id}/cover`, `/api/books/{id}/cover` | cover image (JPEG/PNG/GIF/WebP only), `404` when the book has none. `Cache-Control: private, max-age=86400`, `ETag` (`"cover-<id>-<book_size>-<format>"`), `If-None-Match` → `304` without reading the file |
 | `GET /api/groups` | user groups `[{id, name, builtin, books}]` (books of the library in the group; orphaned keys not counted) |
 | `POST /api/download` | form `ids=1&ids=2…` (max 100) → one zip; unreadable books are listed in `errors.txt` |
@@ -67,6 +67,7 @@ CLI/env values override the TOML file. Logging: `RUST_LOG=debug`.
 | `title`, `author`, `series`, `genre`, `language` | substring of the folded column (`*_lc`) |
 | `genre_code` | exact FB2 genre code via `book_genres` |
 | `lang` | exact `language_lc` |
+| `format` | `fb2`, `epub`, `pdf`, … — matches any file of a multi-format book |
 | `author_id` | books of one author via `book_authors` |
 | `series_exact` | exact series (`series_lc = searchKey(x)`) |
 | `year_from`, `year_to` | `year_of_publication` range; unknown years (0/NULL) never match a range |
@@ -225,6 +226,8 @@ cargo test --release --test perf -- --ignored --nocapture   # 471k-row timing ru
   nested in zips, with and without covers) and user data, and tests search everything, EPUB
   downloads and OPDS links, covers + ETag, `added_date` sort/filters/new arrivals, Librusec
   data, user-data filters and groups.
+* `tests/v5.rs`: other formats hidden from lists, counts and OPDS; the `format` filter; downloading a
+  sibling format with its MIME type; the schemaVersion check.
 * `tests/web.rs` builds a fixture DB with the DDL from `schema.md` (plus FTS triggers), Cyrillic
   titles/authors, NULL sort keys, duplicates, and a library with `fb2-….zip` containing a nested
   `1006.zip` → `1006.fb2`, then drives the router with `tower::ServiceExt::oneshot`: every sort ×
