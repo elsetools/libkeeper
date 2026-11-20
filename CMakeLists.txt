@@ -11,6 +11,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Gui Widgets Sql Test)
 find_package(ZLIB REQUIRED)
+# QtPdf (optional): PDF covers and a metadata fallback for damaged / encrypted PDFs.
+find_package(Qt6 OPTIONAL_COMPONENTS Pdf)
 # Custom SQL functions (Unicode-folded annotation/keyword filter) need the SAME libsqlite3 as Qt's
 # QSQLITE plugin: true for Linux distribution Qt (-system-sqlite), not for the official Qt
 # builds on Windows/macOS (private SQLite copy). Off → the filter runs in C++ (same results).
@@ -34,6 +36,7 @@ add_library(fb2lib_core STATIC
     src/book_content.cpp
     src/book_database.cpp
     src/book_files.cpp
+    src/document_formats.cpp
     src/book_table_model.cpp
     src/ebook_model.cpp
     src/epub_reader.cpp
@@ -53,6 +56,13 @@ add_library(fb2lib_core STATIC
 )
 target_include_directories(fb2lib_core PUBLIC src)
 target_link_libraries(fb2lib_core PUBLIC Qt6::Core Qt6::Gui Qt6::Sql ZLIB::ZLIB)
+if(TARGET Qt6::Pdf)
+    target_link_libraries(fb2lib_core PRIVATE Qt6::Pdf)
+    target_compile_definitions(fb2lib_core PRIVATE FB2LIB_HAS_QTPDF)
+    message(STATUS "QtPdf found: PDF covers enabled")
+else()
+    message(STATUS "QtPdf not found: PDF covers disabled (metadata uses the native parser)")
+endif()
 if(FB2LIB_SQLITE_FUNCTIONS)
     target_link_libraries(fb2lib_core PUBLIC SQLite::SQLite3)
     target_compile_definitions(fb2lib_core PRIVATE FB2LIB_SQLITE_FUNCTIONS)
@@ -141,3 +151,13 @@ target_link_libraries(fb2lib_converter_tests PRIVATE
 )
 target_include_directories(fb2lib_converter_tests PRIVATE src)
 add_test(NAME fb2lib_converter_tests COMMAND $<TARGET_FILE:fb2lib_converter_tests>)
+
+qt_add_executable(fb2lib_document_formats_tests
+    tests/tst_document_formats.cpp
+)
+target_link_libraries(fb2lib_document_formats_tests PRIVATE
+    fb2lib_core
+    Qt6::Test
+)
+target_include_directories(fb2lib_document_formats_tests PRIVATE src)
+add_test(NAME fb2lib_document_formats_tests COMMAND $<TARGET_FILE:fb2lib_document_formats_tests>)
