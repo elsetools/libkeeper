@@ -112,6 +112,7 @@ fn qs(params: &BookParams) -> String {
         read: clean(&params.read),
         rating_min: clean(&params.rating_min),
         group: clean(&params.group),
+        format: clean(&params.format),
         sort: clean(&params.sort),
         order: clean(&params.order),
         after: None,
@@ -143,7 +144,7 @@ fn filter_form(l: Lang, p: &BookParams, facets: &Facets, groups: &[GroupItem]) -
     let order = p.order.as_deref().unwrap_or("asc");
     let more_open = [
         &p.title, &p.author, &p.series, &p.genre_code, &p.lang, &p.year_from, &p.year_to, &p.added_from, &p.added_to,
-        &p.read, &p.rating_min, &p.group,
+        &p.read, &p.rating_min, &p.group, &p.format,
     ]
     .iter()
     .any(|o| !val(o).is_empty());
@@ -196,6 +197,14 @@ fn filter_form(l: Lang, p: &BookParams, facets: &Facets, groups: &[GroupItem]) -
                             option value="" { (l.t("web.all_languages")) }
                             @for g in &facets.languages {
                                 option value=(g.value) selected[val(&p.lang) == g.value] { (g.value) " (" (g.count) ")" }
+                            }
+                        }
+                    }
+                    label { (l.t("web.format"))
+                        select name="format" {
+                            option value="" { (l.t("web.all_formats")) }
+                            @for f in crate::formats::ALL {
+                                option value=(f) selected[val(&p.format).eq_ignore_ascii_case(f)] { (f.to_ascii_uppercase()) }
                             }
                         }
                     }
@@ -256,6 +265,15 @@ fn filter_form(l: Lang, p: &BookParams, facets: &Facets, groups: &[GroupItem]) -
     }
 }
 
+/// "Download .fb2" / "Download .epub" / "Download .pdf" ...
+fn download_label(l: Lang, format: &str) -> String {
+    match format {
+        "fb2" => l.t("web.download").to_owned(),
+        "epub" => l.t("web.download_epub").to_owned(),
+        other => l.tf("web.download_as", &[crate::formats::extension(other)]),
+    }
+}
+
 fn rows_markup(l: Lang, books: &[BookRow], next: Option<&str>, base_qs: &str) -> Markup {
     html! {
         @for b in books {
@@ -276,10 +294,9 @@ fn rows_markup(l: Lang, books: &[BookRow], next: Option<&str>, base_qs: &str) ->
                 td.added.num.hide-sm { @if let Some(d) = &b.added_date { (d) } }
                 td.lang { (b.language.as_deref().unwrap_or("")) }
                 td.dl {
-                    @if b.is_epub() {
-                        a href={ "/api/books/" (b.id) "/download" } title=(l.t("web.download_epub")) download { "epub" }
-                    } @else {
-                        a href={ "/api/books/" (b.id) "/download" } title=(l.t("web.download")) download { "fb2" }
+                    @for (i, f) in b.formats.iter().enumerate() {
+                        @if i > 0 { " · " }
+                        a href=(api::download_url(b.id, f, &b.format)) title=(download_label(l, f)) download { (f) }
                     }
                 }
             }
@@ -402,6 +419,8 @@ fn human_size(n: i64) -> String {
 
 fn detail_markup(l: Lang, d: &BookDetail) -> Markup {
     let b = &d.row;
+    // `.fb2.zip` is offered for the (first) FB2 file of the book.
+    let fb2_zip = d.files.iter().position(|f| f.format == "fb2");
     html! {
         article.book {
             p { a href="/" { "← " (l.t("web.back")) } }
@@ -416,12 +435,15 @@ fn detail_markup(l: Lang, d: &BookDetail) -> Markup {
                 @if d.authors.is_empty() { (b.author.as_deref().unwrap_or("")) }
             }
             p.actions {
-                @if b.is_epub() {
-                    a.button href={ "/api/books/" (b.id) "/download" } download { (l.t("web.download_epub")) }
-                } @else {
-                    a.button href={ "/api/books/" (b.id) "/download" } download { (l.t("web.download")) }
-                    " "
-                    a.button href={ "/api/books/" (b.id) "/download?format=zip" } download { (l.t("web.download_zip")) }
+                @for (i, f) in d.files.iter().enumerate() {
+                    @if i > 0 { " " }
+                    a.button href=(f.download_url) download title=(f.size.map(human_size).unwrap_or_default()) {
+                        (download_label(l, &f.format))
+                    }
+                    @if fb2_zip == Some(i) {
+                        " "
+                        a.button href={ "/api/books/" (b.id) "/download?format=zip" } download { (l.t("web.download_zip")) }
+                    }
                 }
                 @if let Some(url) = &d.librusec_url {
                     " "
@@ -467,7 +489,17 @@ fn detail_markup(l: Lang, d: &BookDetail) -> Markup {
                 @if let Some(y) = b.year { dt { (l.t("table.year_publication")) } dd { (y) } }
                 @if let Some(ad) = &b.added_date { dt { (l.t("table.year_added")) } dd.added { (ad) } }
                 @if let Some(r) = b.lib_rate { dt { (l.t("web.lib_rate")) } dd.rate title=(format!("{r}/5")) { (stars(r)) } }
-                dt { (l.t("web.format")) } dd.format { (b.format) }
+                dt { (l.t("web.format")) }
+                dd.format {
+                    @for (i, f) in d.files.iter().enumerate() {
+                        @if i > 0 { " · " }
+                        a href=(f.download_url) download { (f.format.to_ascii_uppercase()) }
+                    }
+                    @if d.files.is_empty() { (b.format) }
+                }
+                @if let Some(n) = b.page_count.or_else(|| d.files.iter().find_map(|f| f.page_count)) {
+                    dt { (l.t("web.pages")) } dd.pages { (n) }
+                }
                 @if let Some(x) = b.language.as_deref().filter(|s| !s.is_empty()) { dt { (l.t("table.language")) } dd { (x) } }
                 @if let Some(n) = b.size { dt { (l.t("web.size")) } dd { (human_size(n)) } }
                 @if let Some(k) = d.keywords.as_deref().filter(|s| !s.is_empty()) { dt { (l.t("web.keywords")) } dd { (k) } }
@@ -486,6 +518,10 @@ pub async fn book_page(State(state): State<AppState>, headers: HeaderMap, Path(i
     let ctx = page_ctx(&state, &headers).await?;
     let d = state.pool.run(move |c| api::load_detail(c, id)).await?;
     match d {
+        // Another format of a book: show the book itself.
+        Some((d, _)) if d.format_of.is_some_and(|p| d.files.iter().any(|f| f.id == p)) => {
+            Ok(Redirect::to(&format!("/book/{}", d.format_of.unwrap_or(id))).into_response())
+        }
         Some((d, _)) => {
             let title = format!("{} — {}", d.row.title, ctx.title);
             let current = format!("/book/{id}");

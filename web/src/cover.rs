@@ -31,9 +31,14 @@ pub fn sniff_image(data: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// Extract the cover of a book file. `format` is `books.format` (`fb2` | `epub`).
+/// Extract the cover of a book file. `format` is `books.format`; only `fb2` and `epub` have
+/// covers here (other formats: `None`, callers should not even read such files).
 pub fn extract(data: &[u8], format: &str) -> Result<Option<Cover>, BookError> {
-    let raw = if format == "epub" { epub_cover(data)? } else { fb2_cover(data) };
+    let raw = match format {
+        "epub" => epub_cover(data)?,
+        "fb2" => fb2_cover(data),
+        _ => None,
+    };
     Ok(raw.and_then(|d| sniff_image(&d).map(|mime| Cover { data: d, mime })))
 }
 

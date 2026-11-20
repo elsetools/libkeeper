@@ -1,4 +1,4 @@
-# fb2lib SQLite schema — contract (schemaVersion 4)
+# fb2lib SQLite schema — contract (schemaVersion 5)
 
 The desktop app (C++/Qt) is the only **writer**. Other programs (the Rust web server in
 `web/`) must open the database **read-only** and must refuse to run if
@@ -19,9 +19,9 @@ CREATE TABLE books (
     year_of_publication   INTEGER,  -- 0/NULL = unknown
     year_added_to_library INTEGER,  -- year the book first appeared in this DB
     language              TEXT,
-    archive_path          TEXT NOT NULL, -- path of the .zip / plain .fb2 / plain .epub, RELATIVE to
-                                    -- settings.absoluteLibraryPath, '/' separators (v4; v3 was absolute)
-    entry_path            TEXT,     -- '' for a plain .fb2; otherwise zip member path,
+    archive_path          TEXT NOT NULL, -- path of the .zip / plain book file (.fb2, .epub, .pdf, ...),
+                                    -- RELATIVE to settings.absoluteLibraryPath, '/' separators (v4; v3 was absolute)
+    entry_path            TEXT,     -- '' for a plain file; otherwise zip member path,
                                     -- nested zips separated by U+001F, e.g. "1006.zip\x1f1006.fb2"
     title_lc              TEXT,     -- searchKey(title)
     author_lc             TEXT,     -- searchKey(author)
@@ -37,11 +37,19 @@ CREATE TABLE books (
     duplicate_of          INTEGER,  -- duplicates = same (title_lc, author_lc). NULL = preferred copy (or unique);
                                     -- otherwise id of the preferred copy
     -- v4
-    format                TEXT NOT NULL DEFAULT 'fb2', -- 'fb2' | 'epub'
+    format                TEXT NOT NULL DEFAULT 'fb2', -- see "Formats" (v4: 'fb2' | 'epub'; v5 adds more)
     book_key              TEXT NOT NULL, -- stable identity across rescans, see "Book identity"
     added_date            TEXT,     -- 'YYYY-MM-DD' the book appeared in the library: lib_date when
                                     -- known (INPX), else the date this DB first saw it
     lib_rate              INTEGER,  -- Librusec rating 1..5 from INPX LIBRATE, 0/NULL = none
+    -- v5
+    format_of             INTEGER,  -- NULL = a book of its own. Otherwise this row is another FORMAT of
+                                    -- the book with id = format_of (e.g. the .pdf next to the .epub);
+                                    -- such rows are hidden everywhere, see "Multi-format books"
+    formats               TEXT,     -- on the primary row of a multi-format book: comma-separated formats
+                                    -- of all its files INCLUDING its own, in preference order, e.g.
+                                    -- 'epub,pdf'. NULL for single-file books (and for format_of rows)
+    page_count            INTEGER,  -- number of pages (pdf, djvu), NULL = unknown
     UNIQUE(archive_path, entry_path)
 );
 
@@ -114,6 +122,9 @@ CREATE TABLE user_edits (
 -- Author rename / merge and series rename. from_lc = searchKey(old name).
 CREATE TABLE author_aliases (from_lc TEXT PRIMARY KEY, to_name TEXT NOT NULL);
 CREATE TABLE series_aliases (from_lc TEXT PRIMARY KEY, to_name TEXT NOT NULL);
+-- v5: the user's manual "combine formats" / "separate formats" decisions (desktop only; other
+-- readers ignore it). Books whose book_key maps to the same group_key are formats of one book.
+CREATE TABLE format_links (book_key TEXT PRIMARY KEY, group_key TEXT NOT NULL);
 ```
 
 ### Book identity (`book_key`)
@@ -136,6 +147,7 @@ library is a full sort (~0.6 s for 471k rows; 50-row pages ≈ 120 ms), filtered
 | `idx_books_year_added` | `year_added_to_library, author_lc, title_lc, id, year_of_publication` | sort/filter by added |
 | `idx_books_book_key` | `book_key` | user data joins |
 | `idx_books_duplicate_of` | `duplicate_of` | "hide duplicates" filter |
+| `idx_books_format_of` | `format_of` **WHERE format_of IS NOT NULL** (partial, v5) | hiding / finding format_of rows |
 | `idx_book_authors_author` | `book_authors(author_id)` | books by author |
 | `idx_book_genres_genre` | `book_genres(genre)` | books by genre |
 | `idx_authors_name_lc` | `authors(name_lc)` | author prefix search |
@@ -147,7 +159,7 @@ are deleted or updated (`books_ai`, `books_ad`, `books_au`). Readers never need 
 
 | key | meaning |
 |---|---|
-| `schemaVersion` | `4` |
+| `schemaVersion` | `5` (the desktop app migrates 3 → 4 → 5 in place when it opens a database; `fb2lib-web` accepts only `5`) |
 | `absoluteLibraryPath` | library root folder; `archive_path` is relative to it. Moving the library = changing this value |
 | `inpxPath` | INPX catalog used for enrichment (relative to the library root or absolute), optional |
 | `inpxSignature` | `<size>:<mtime>` of the INPX last applied |
@@ -155,6 +167,61 @@ are deleted or updated (`books_ai`, `books_ad`, `books_au`). Readers never need 
 | `exportPathTemplate` | desktop export template |
 | `lastScan` | ISO-8601 time of the last finished scan/update |
 | `ftsValid` | `1` when `books_fts` is in sync; readers fall back to `LIKE` on `*_lc` columns otherwise |
+
+## Formats (v5)
+
+`books.format` is one of the values below. `fb2` and `epub` may live inside zip archives
+(`entry_path` set); every other format is always a plain file (`entry_path = ''`,
+`archive_path` = the file, relative to `absoluteLibraryPath`). Such files can be hundreds of MB:
+readers must stream them, never load them into memory, and must not try to read covers from them.
+
+| format | extension | MIME type (download) |
+|---|---|---|
+| `fb2` | `.fb2` | `application/x-fictionbook+xml` (OPDS: `application/fb2+xml`; `.fb2.zip`: `application/fb2+zip`) |
+| `epub` | `.epub` | `application/epub+zip` |
+| `pdf` | `.pdf` | `application/pdf` |
+| `djvu` | `.djvu` | `image/vnd.djvu` |
+| `mobi` | `.mobi` | `application/x-mobipocket-ebook` |
+| `azw3` | `.azw3` | `application/vnd.amazon.ebook` |
+| `rtf` | `.rtf` | `application/rtf` |
+| `doc` | `.doc` | `application/msword` |
+| `docx` | `.docx` | `application/vnd.openxmlformats-officedocument.wordprocessingml.document` |
+| `chm` | `.chm` | `application/vnd.ms-htmlhelp` |
+
+### Multi-format books (v5)
+
+Files of one book in different formats (e.g. `Name.epub` and `Name.pdf` in one folder, or files
+the user combined manually, see `format_links`) form one **book**:
+
+- The **primary row** (`format_of IS NULL`) is the book. Its `formats` lists every format of the
+  book in preference order (its own first), e.g. `'epub,pdf'`; `NULL` for single-file books.
+- Every other file has its own row with `format_of = <primary id>` (its own `archive_path`,
+  `format`, `book_size`, `page_count`, ...).
+
+**Hiding rule.** Rows with `format_of IS NOT NULL` are never shown as separate books: they are
+excluded from lists, search results, counts, facets (genre / language / author / series counts),
+groups, OPDS feeds, "new arrivals" and statistics. The set is small (empty for an INPX library)
+and readable from the partial index (`SELECT id FROM books WHERE format_of IS NOT NULL`), so
+readers should not slow down the big sorted scans for it. Measured on 471k books (author-sorted
+page, full sort ≈ 60 ms): `b.format_of IS NULL` costs ≈ +10 ms, `b.id NOT IN (SELECT id ...)`
+≈ +35 ms. What the desktop app and `fb2lib-web` do instead:
+
+- set empty → no condition at all;
+- small set → load the ids, fetch `LIMIT n + <set size>` rows and skip those ids while reading;
+  counts = `count(filter) - count(filter AND id IN set)` (the second one walks the set);
+  facet counts (genres, languages) likewise subtract the set's counts;
+- large set (web: > 1000 rows) → `b.format_of IS NULL` in the query.
+
+The files of a book (for "download as PDF" etc.) are `WHERE id = :primary OR format_of = :primary`.
+
+**Format filter.** Filtering by format `X` matches the primary rows that have a file in `X`:
+
+```sql
+(format = 'X' OR ',' || formats || ',' LIKE '%,X,%')
+```
+
+**Duplicates** (`duplicate_of`) are computed over primary rows only (`format_of` rows never are,
+nor point to, duplicates).
 
 ## searchKey (case/letter folding) — MUST be identical in every implementation
 
@@ -206,7 +273,7 @@ Every sort ends with `id` in the same direction, so pagination is stable.
 
 1. Join `settings.absoluteLibraryPath` and `archive_path`; the canonical result must stay inside
    the library root.
-2. `entry_path == ''` → that file is the book (`.fb2` or `.epub`, see `format`).
+2. `entry_path == ''` → that file is the book (any format, see `format`).
 3. Otherwise split `entry_path` on U+001F. Open `archive_path` as a zip and read member
    `segments[0]`. For every further segment, open the bytes just read as a zip (in memory) and
    read member `segments[i]`. The last result is the book file.
@@ -217,6 +284,8 @@ Every sort ends with `id` in the same direction, so pagination is stable.
   `href`) → the `<binary id="ID" content-type="image/...">` element; its text is base64.
 - `epub`: `META-INF/container.xml` → OPF; cover item = manifest item with
   `properties~="cover-image"`, else the item whose id is `<meta name="cover" content="ID"/>`.
+- other formats: no cover (readers must not open the file for it). A multi-format book may use
+  the cover of its `fb2` / `epub` file.
 
 ### Links
 

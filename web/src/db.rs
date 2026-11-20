@@ -9,7 +9,14 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use tokio::sync::Semaphore;
 
 /// The only schema version this server understands (docs/schema.md).
-pub const SUPPORTED_SCHEMA_VERSION: &str = "4";
+pub const SUPPORTED_SCHEMA_VERSION: &str = "5";
+
+/// Ids of the rows that are another format of a book (`format_of IS NOT NULL`, never shown as
+/// books, docs/schema.md "Multi-format books"), from the partial index `idx_books_format_of`.
+/// Used as `id NOT IN ...` in small per-prefix queries and as `id IN ...` to subtract hidden
+/// rows from counts; big page queries use `query::Hidden` instead (a per-row NOT IN probe
+/// costs ~+50% on a full sort of 471k rows).
+pub const NOT_FORMAT_OF: &str = "(SELECT id FROM books WHERE format_of IS NOT NULL)";
 
 pub struct Pool {
     uri: String,
@@ -110,10 +117,11 @@ pub fn check_schema(conn: &Connection) -> Result<()> {
     }
     match setting(conn, "schemaVersion")? {
         Some(v) if v.trim() == SUPPORTED_SCHEMA_VERSION => Ok(()),
-        Some(v) if v.trim() == "3" => bail!(
-            "this database uses fb2lib schemaVersion 3; this server needs {SUPPORTED_SCHEMA_VERSION}. \
+        Some(v) if matches!(v.trim(), "3" | "4") => bail!(
+            "this database uses fb2lib schemaVersion {}; this server needs {SUPPORTED_SCHEMA_VERSION}. \
              Open the database once in the fb2lib desktop app (it upgrades the schema in place), \
-             then start fb2lib-web again."
+             then start fb2lib-web again.",
+            v.trim()
         ),
         Some(v) => bail!(
             "unsupported fb2lib schemaVersion {v:?}; this server understands only {SUPPORTED_SCHEMA_VERSION}. \

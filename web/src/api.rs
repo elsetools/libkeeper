@@ -21,9 +21,14 @@ use crate::AppState;
 
 /// Maximum number of books in one "download selected" zip.
 pub const MAX_SELECTED: usize = 100;
+/// Maximum total size (by `book_size`) of the files in one "download selected" zip.
+pub const MAX_SELECTED_BYTES: u64 = 256 * 1024 * 1024;
 
 pub async fn health(State(state): State<AppState>) -> AppResult<Json<serde_json::Value>> {
-    let books: i64 = state.pool.run(|c| Ok(c.query_row("SELECT count(*) FROM books", [], |r| r.get(0))?)).await?;
+    let books: i64 = state
+        .pool
+        .run(|c| Ok(query::count_books(c, &query::Filter::default(), false)?))
+        .await?;
     Ok(Json(serde_json::json!({
         "status": "ok",
         "books": books,
@@ -79,10 +84,27 @@ pub struct GroupRef {
     pub name: String,
 }
 
+/// One file of a book (multi-format books have several, docs/schema.md "Multi-format books").
+#[derive(Debug, Clone, Serialize)]
+pub struct FileInfo {
+    /// Row id of this file (the book's own id for its main file).
+    pub id: i64,
+    pub format: String,
+    pub size: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_count: Option<i64>,
+    pub download_url: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct BookDetail {
     #[serde(flatten)]
     pub row: BookRow,
+    /// Set when this row is another format of book `format_of` (such rows are hidden in lists).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format_of: Option<i64>,
+    /// Every file of the book, the main one first.
+    pub files: Vec<FileInfo>,
     pub annotation: Option<String>,
     pub keywords: Option<String>,
     pub doc_id: Option<String>,
@@ -151,10 +173,53 @@ pub fn user_data(conn: &Connection, book_key: &str) -> anyhow::Result<(Option<Us
     Ok((user, groups))
 }
 
+fn row_format(v: Option<String>) -> String {
+    v.filter(|f| !f.is_empty()).unwrap_or_else(|| "fb2".into())
+}
+
+/// Download URL of one format of book `primary` (`own` = the book's main format).
+pub fn download_url(primary: i64, format: &str, own: &str) -> String {
+    if format == own {
+        format!("/api/books/{primary}/download")
+    } else {
+        format!("/api/books/{primary}/download?format={}", crate::formats::extension(format))
+    }
+}
+
+/// All files of the book `primary` (its own row and its `format_of` rows): the main file
+/// first, then in `formats` order (`order`), then by id.
+fn book_files(conn: &Connection, primary: i64, own: &str, order: &[String]) -> anyhow::Result<Vec<FileInfo>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, format, book_size, page_count FROM books WHERE id = ?1 OR format_of = ?1 ORDER BY id",
+    )?;
+    let mut files = stmt
+        .query_map([primary], |r| {
+            Ok(FileInfo {
+                id: r.get(0)?,
+                format: row_format(r.get(1)?),
+                size: r.get(2)?,
+                page_count: r.get::<_, Option<i64>>(3)?.filter(|n| *n > 0),
+                download_url: String::new(),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    files.sort_by_key(|f| (f.id != primary, order.iter().position(|o| *o == f.format).unwrap_or(usize::MAX), f.id));
+    let mut seen = std::collections::HashSet::new();
+    for f in &mut files {
+        // `?format=` reaches the first file of a format; a second one only by its own id.
+        f.download_url = if seen.insert(f.format.clone()) {
+            download_url(primary, &f.format, own)
+        } else {
+            format!("/api/books/{}/download", f.id)
+        };
+    }
+    Ok(files)
+}
+
 pub fn load_detail(conn: &Connection, id: i64) -> anyhow::Result<Option<(BookDetail, BookFile)>> {
     let sql = format!(
-        "SELECT {}, b.annotation, b.keywords, b.doc_id, b.lib_id, b.archive_path, b.entry_path, b.book_key \
-         FROM books b WHERE b.id = ?1",
+        "SELECT {}, b.annotation, b.keywords, b.doc_id, b.lib_id, b.archive_path, b.entry_path, b.book_key, \
+         b.format_of FROM books b WHERE b.id = ?1",
         query::BOOK_COLUMNS
     );
     const N: usize = query::BOOK_COLUMN_COUNT;
@@ -170,11 +235,29 @@ pub fn load_detail(conn: &Connection, id: i64) -> anyhow::Result<Option<(BookDet
                 r.get::<_, String>(N + 4)?,
                 r.get::<_, Option<String>>(N + 5)?.unwrap_or_default(),
                 r.get::<_, Option<String>>(N + 6)?.unwrap_or_default(),
+                r.get::<_, Option<i64>>(N + 7)?,
             ))
         })
         .optional()?;
-    let Some((row, annotation, keywords, doc_id, lib_id, archive_path, entry_path, book_key)) = found else {
+    let Some((row, annotation, keywords, doc_id, lib_id, archive_path, entry_path, book_key, format_of)) = found else {
         return Ok(None);
+    };
+    let files = match format_of {
+        None => book_files(conn, id, &row.format, &row.formats)?,
+        Some(p) => {
+            let primary: Option<(Option<String>, Option<String>)> = conn
+                .query_row("SELECT format, formats FROM books WHERE id = ?1", [p], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            match primary {
+                Some((f, fs)) => {
+                    let f = row_format(f);
+                    let order = crate::formats::list(&f, fs.as_deref());
+                    book_files(conn, p, &f, &order)?
+                }
+                // Dangling format_of (primary gone): the row is its own book.
+                None => book_files(conn, id, &row.format, &row.formats)?,
+            }
+        }
     };
     let mut stmt = conn.prepare_cached(
         "SELECT a.id, a.name FROM book_authors ba JOIN authors a ON a.id = ba.author_id \
@@ -197,6 +280,8 @@ pub fn load_detail(conn: &Connection, id: i64) -> anyhow::Result<Option<(BookDet
             librusec_url: lib_id.as_deref().and_then(librusec_url),
             cover_url: format!("/books/{}/cover", row.id),
             row,
+            format_of,
+            files,
             annotation,
             keywords,
             doc_id,
@@ -225,6 +310,7 @@ pub struct DownloadParams {
 
 /// What is needed to read one book file.
 struct BookMeta {
+    id: i64,
     author: Option<String>,
     title: String,
     file: BookFile,
@@ -233,33 +319,63 @@ struct BookMeta {
     lib: Option<String>,
 }
 
-impl BookMeta {
-    fn is_epub(&self) -> bool {
-        self.format == "epub"
-    }
+const META_COLUMNS: &str = "b.id, b.author, b.title, b.archive_path, b.entry_path, b.format, b.book_size";
+
+fn meta_row(r: &rusqlite::Row<'_>, lib: &Option<String>) -> rusqlite::Result<BookMeta> {
+    Ok(BookMeta {
+        id: r.get(0)?,
+        author: r.get(1)?,
+        title: r.get(2)?,
+        file: BookFile { archive_path: r.get(3)?, entry_path: r.get::<_, Option<String>>(4)?.unwrap_or_default() },
+        format: row_format(r.get(5)?),
+        size: r.get(6)?,
+        lib: lib.clone(),
+    })
 }
 
-async fn book_meta(state: &AppState, id: i64) -> AppResult<BookMeta> {
-    state
-        .pool
-        .run(move |c| {
-            let lib = crate::db::setting(c, "absoluteLibraryPath")?;
-            let sql = "SELECT b.author, b.title, b.archive_path, b.entry_path, b.format, b.book_size \
-                       FROM books b WHERE b.id = ?1";
-            Ok(c.query_row(sql, [id], |r| {
-                Ok(BookMeta {
-                    author: r.get(0)?,
-                    title: r.get(1)?,
-                    file: BookFile { archive_path: r.get(2)?, entry_path: r.get::<_, Option<String>>(3)?.unwrap_or_default() },
-                    format: r.get::<_, Option<String>>(4)?.filter(|f| !f.is_empty()).unwrap_or_else(|| "fb2".into()),
-                    size: r.get(5)?,
-                    lib: lib.clone(),
-                })
-            })
-            .optional()?)
-        })
-        .await?
-        .ok_or_else(AppError::not_found)
+/// Which file of a book to read.
+#[derive(Clone)]
+enum Want {
+    /// The row's own file.
+    Own,
+    /// The file in this format among the book's files (the requested row first).
+    Format(String),
+    /// The own file if it can have a cover, else the first fb2/epub file of the book.
+    Cover,
+}
+
+/// Find the file of book `id`: `None` = no such book, `Some(None)` = the book has no such file.
+fn find_meta(c: &Connection, id: i64, want: &Want) -> anyhow::Result<Option<Option<BookMeta>>> {
+    let lib = crate::db::setting(c, "absoluteLibraryPath")?;
+    let sql = format!("SELECT {META_COLUMNS}, b.format_of FROM books b WHERE b.id = ?1");
+    let Some((own, format_of)) =
+        c.query_row(&sql, [id], |r| Ok((meta_row(r, &lib)?, r.get::<_, Option<i64>>(7)?))).optional()?
+    else {
+        return Ok(None);
+    };
+    let (cond, fmt) = match want {
+        Want::Own => return Ok(Some(Some(own))),
+        Want::Format(f) if *f == own.format => return Ok(Some(Some(own))),
+        Want::Cover if crate::formats::has_cover(&own.format) => return Ok(Some(Some(own))),
+        Want::Format(f) => ("b.format = ?3", Some(f.clone())),
+        Want::Cover => ("b.format IN ('fb2', 'epub') AND ?3 IS NULL", None),
+    };
+    let sql = format!(
+        "SELECT {META_COLUMNS} FROM books b WHERE (b.id = ?1 OR b.format_of = ?1) AND {cond} \
+         ORDER BY b.id = ?2 DESC, b.id = ?1 DESC, b.id LIMIT 1"
+    );
+    let primary = format_of.unwrap_or(id);
+    Ok(Some(c.query_row(&sql, rusqlite::params![primary, id, fmt], |r| meta_row(r, &lib)).optional()?))
+}
+
+async fn book_meta(state: &AppState, id: i64, want: Want) -> AppResult<Option<BookMeta>> {
+    state.pool.run(move |c| find_meta(c, id, &want)).await?.ok_or_else(AppError::not_found)
+}
+
+fn resolve_path(state: &AppState, meta: &BookMeta) -> AppResult<PathBuf> {
+    let mount = state.config.library_root.as_deref();
+    let lib = meta.lib.as_deref().map(std::path::Path::new);
+    Ok(library::resolve_archive(&meta.file.archive_path, lib, mount)?)
 }
 
 /// Read the book file (path safety enforced).
@@ -279,21 +395,20 @@ async fn read_file(state: &AppState, meta: &BookMeta) -> AppResult<Vec<u8>> {
 struct Loaded {
     name: String,
     data: Vec<u8>,
-    epub: bool,
+    format: String,
 }
 
 impl Loaded {
     fn file_name(&self) -> String {
-        format!("{}.{}", self.name, if self.epub { "epub" } else { "fb2" })
+        format!("{}.{}", self.name, crate::formats::extension(&self.format))
     }
 }
 
-/// Load the book file bytes of one book (path safety enforced).
-async fn load_book(state: &AppState, id: i64) -> AppResult<Loaded> {
-    let meta = book_meta(state, id).await?;
+/// Load the bytes of one book file (path safety enforced).
+async fn load_book(state: &AppState, meta: BookMeta) -> AppResult<Loaded> {
     let data = read_file(state, &meta).await?;
-    let name = library::download_basename(meta.author.as_deref(), &meta.title, id);
-    Ok(Loaded { name, data, epub: meta.is_epub() })
+    let name = library::download_basename(meta.author.as_deref(), &meta.title, meta.id);
+    Ok(Loaded { name, data, format: meta.format })
 }
 
 fn content_disposition(filename: &str, fallback: &str) -> HeaderValue {
@@ -305,55 +420,104 @@ fn content_disposition(filename: &str, fallback: &str) -> HeaderValue {
 pub const FB2_MIME: &str = "application/x-fictionbook+xml";
 pub const EPUB_MIME: &str = "application/epub+zip";
 
-fn file_response(data: Vec<u8>, mime: &'static str, filename: &str, fallback: &str) -> Response {
-    let len = data.len();
-    let mut resp = Response::new(Body::from(Bytes::from(data)));
+fn file_headers(resp: &mut Response, mime: &'static str, len: u64, filename: &str, fallback: &str) {
     let h = resp.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
     h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
     h.insert(header::CONTENT_DISPOSITION, content_disposition(filename, fallback));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600"));
+}
+
+fn file_response(data: Vec<u8>, mime: &'static str, filename: &str, fallback: &str) -> Response {
+    let len = data.len() as u64;
+    let mut resp = Response::new(Body::from(Bytes::from(data)));
+    file_headers(&mut resp, mime, len, filename, fallback);
     resp
 }
 
-/// `GET /api/books/{id}/download[?format=fb2|zip|epub]`. Without `format` the book's own file
-/// is sent (`.fb2` or `.epub`); `zip` (`.fb2.zip`) exists only for FB2 books.
+const STREAM_CHUNK: usize = 256 * 1024;
+
+/// Stream a plain file (PDFs/DjVu can be hundreds of MB: never read them into memory).
+async fn stream_response(path: PathBuf, mime: &'static str, filename: &str, fallback: &str) -> AppResult<Response> {
+    use tokio::io::AsyncReadExt;
+    let what = path.display().to_string();
+    let file = tokio::fs::File::open(&path).await.map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => library::BookError::NotFound(what.clone()),
+        _ => library::BookError::Io(format!("{what}: {e}")),
+    })?;
+    let len = file.metadata().await.map_err(|e| library::BookError::Io(format!("{what}: {e}")))?.len();
+    let stream = futures_util::stream::unfold((Some(file), len), |(file, left)| async move {
+        let mut f = file?;
+        if left == 0 {
+            return None;
+        }
+        // Never send more than Content-Length, even if the file grows meanwhile.
+        let mut buf = vec![0u8; STREAM_CHUNK.min(left as usize)];
+        match f.read(&mut buf).await {
+            Ok(0) => Some((Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "file shrank")), (None, 0))),
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok(Bytes::from(buf)), (Some(f), left - n as u64)))
+            }
+            Err(e) => Some((Err(e), (None, 0))),
+        }
+    });
+    let mut resp = Response::new(Body::from_stream(stream));
+    file_headers(&mut resp, mime, len, filename, fallback);
+    Ok(resp)
+}
+
+/// `GET /api/books/{id}/download[?format=...]`. Without `format` the book's own file is sent
+/// with its MIME type (docs/schema.md "Formats"). `format=<fmt>` sends the book's file in that
+/// format (another file of a multi-format book; 400 if it has none); `zip` (`.fb2.zip`)
+/// exists only for FB2 files. Plain files are streamed.
 pub async fn download(
     State(state): State<AppState>,
     Path(id): Path<i64>,
     Query(p): Query<DownloadParams>,
 ) -> AppResult<Response> {
-    let book = load_book(&state, id).await?;
-    match (p.format.as_deref().unwrap_or(""), book.epub) {
-        ("" | "epub", true) => {
-            let name = book.file_name();
-            Ok(file_response(book.data, EPUB_MIME, &name, &format!("{id}.epub")))
-        }
-        ("" | "fb2", false) => {
-            let name = book.file_name();
-            Ok(file_response(book.data, FB2_MIME, &name, &format!("{id}.fb2")))
-        }
-        ("zip" | "fb2.zip", false) => {
-            let inner = book.file_name();
-            let zip = tokio::task::spawn_blocking(move || library::build_zip(&[ZipItem { name: inner, data: book.data }]))
-                .await
-                .map_err(|e| anyhow::anyhow!("zip task failed: {e}"))??;
-            Ok(file_response(zip, "application/zip", &format!("{}.fb2.zip", book.name), &format!("{id}.fb2.zip")))
-        }
-        (other, true) => Err(AppError::bad_request(format!("unknown format {other:?} for an EPUB book (epub)"))),
-        (other, false) => Err(AppError::bad_request(format!("unknown format {other:?} (fb2|zip)"))),
+    let requested = p.format.as_deref().map(str::trim).unwrap_or("").to_ascii_lowercase();
+    let (want, zip) = match requested.as_str() {
+        "" => (Want::Own, false),
+        "zip" | "fb2.zip" => (Want::Format("fb2".into()), true),
+        f if crate::formats::is_valid(f) => (Want::Format(f.to_owned()), false),
+        other => return Err(AppError::bad_request(format!("unknown format {other:?}"))),
+    };
+    let Some(meta) = book_meta(&state, id, want).await? else {
+        return Err(AppError::bad_request(format!("unknown format {requested:?}: the book has no such file")));
+    };
+    let name = library::download_basename(meta.author.as_deref(), &meta.title, id);
+    if zip {
+        let book = load_book(&state, meta).await?;
+        let inner = format!("{name}.fb2");
+        let zip = tokio::task::spawn_blocking(move || library::build_zip(&[ZipItem { name: inner, data: book.data }]))
+            .await
+            .map_err(|e| anyhow::anyhow!("zip task failed: {e}"))??;
+        return Ok(file_response(zip, "application/zip", &format!("{name}.fb2.zip"), &format!("{id}.fb2.zip")));
     }
+    let mime = crate::formats::mime(&meta.format);
+    let ext = crate::formats::extension(&meta.format);
+    let (filename, fallback) = (format!("{name}.{ext}"), format!("{id}.{ext}"));
+    if meta.file.entry_path.is_empty() {
+        let path = resolve_path(&state, &meta)?;
+        return stream_response(path, mime, &filename, &fallback).await;
+    }
+    let data = read_file(&state, &meta).await?;
+    Ok(file_response(data, mime, &filename, &fallback))
 }
 
 /// `GET /books/{id}/cover` (also `/api/books/{id}/cover`): the cover image from the FB2
-/// `<coverpage>` or the EPUB cover item; 404 when there is none.
+/// `<coverpage>` or the EPUB cover item (of a multi-format book: from its fb2/epub file);
+/// 404 when there is none. Other formats (PDF, DjVu, ...) are never opened for a cover.
 pub async fn cover(
     State(state): State<AppState>,
     Path(id): Path<i64>,
     headers: axum::http::HeaderMap,
 ) -> AppResult<Response> {
-    let meta = book_meta(&state, id).await?;
-    let etag = format!("\"cover-{id}-{}-{}\"", meta.size.unwrap_or(0), meta.format);
+    let Some(meta) = book_meta(&state, id, Want::Cover).await? else {
+        return Err(AppError::new(StatusCode::NOT_FOUND, "no cover"));
+    };
+    let etag = format!("\"cover-{id}-{}-{}-{}\"", meta.id, meta.size.unwrap_or(0), meta.format);
     let cache = HeaderValue::from_static("private, max-age=86400");
     let etag_value = HeaderValue::from_str(&etag).unwrap_or_else(|_| HeaderValue::from_static("\"cover\""));
     let matches = headers
@@ -407,8 +571,24 @@ pub async fn download_many(State(state): State<AppState>, body: Bytes) -> AppRes
     }
     let mut items = Vec::new();
     let mut errors = Vec::new();
+    let mut total: u64 = 0;
     for id in ids {
-        match load_book(&state, id).await {
+        let meta = match book_meta(&state, id, Want::Own).await {
+            Ok(Some(m)) => m,
+            Ok(None) => continue,
+            Err(e) => {
+                errors.push(format!("book {id}: {}", e.message));
+                continue;
+            }
+        };
+        // Big files (PDF, DjVu, ...) would make the in-memory zip huge: download them separately.
+        let size = meta.size.unwrap_or(0).max(0) as u64;
+        if total + size > MAX_SELECTED_BYTES {
+            errors.push(format!("book {id}: too large for a combined download, download it separately"));
+            continue;
+        }
+        total += size;
+        match load_book(&state, meta).await {
             Ok(b) => items.push(ZipItem { name: b.file_name(), data: b.data }),
             Err(e) => errors.push(format!("book {id}: {}", e.message)),
         }
@@ -506,7 +686,8 @@ pub fn group_list(conn: &Connection) -> anyhow::Result<Vec<GroupItem>> {
     let mut stmt = conn.prepare_cached(
         "SELECT g.id, g.name, g.builtin, \
          (SELECT count(*) FROM books b WHERE b.book_key IN \
-            (SELECT book_key FROM user_group_books gb WHERE gb.group_id = g.id)) \
+            (SELECT book_key FROM user_group_books gb WHERE gb.group_id = g.id) \
+            AND b.id NOT IN (SELECT id FROM books WHERE format_of IS NOT NULL)) \
          FROM user_groups g ORDER BY g.builtin DESC, g.name, g.id",
     )?;
     let rows = stmt.query_map([], |r| {
