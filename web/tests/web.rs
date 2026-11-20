@@ -21,10 +21,20 @@ async fn refuses_unknown_schema_version() {
 }
 
 #[tokio::test]
-async fn schema_v3_asks_to_open_in_desktop_app() {
-    let f = fixture_with(Opts { schema_version: "3", ..Default::default() });
-    let err = AppState::new(config(&f)).err().expect("must refuse schemaVersion 3").to_string();
-    assert!(err.contains("schemaVersion 3") && err.contains("desktop app"), "{err}");
+async fn older_schemas_ask_to_open_in_desktop_app() {
+    for v in ["3", "4"] {
+        let f = fixture_with(Opts { schema_version: v, ..Default::default() });
+        let err = AppState::new(config(&f)).err().expect("must refuse an older schemaVersion").to_string();
+        assert!(err.contains(&format!("schemaVersion {v}")) && err.contains("desktop app"), "{err}");
+        assert!(err.contains("needs 5") && err.contains("upgrades the schema"), "{err}");
+    }
+    for v in ["6", "x"] {
+        let f = fixture_with(Opts { schema_version: v, ..Default::default() });
+        let err = AppState::new(config(&f)).err().expect("must refuse an unknown schemaVersion").to_string();
+        assert!(err.contains("unsupported fb2lib schemaVersion"), "{err}");
+    }
+    let f = fixture_with(Opts { schema_version: " 5 ", ..Default::default() });
+    assert!(AppState::new(config(&f)).is_ok());
 }
 
 #[tokio::test]
@@ -61,7 +71,7 @@ async fn health_reports_book_count() {
     assert_eq!(r.status, StatusCode::OK);
     let v = r.json();
     assert_eq!(v["books"], 34);
-    assert_eq!(v["schemaVersion"], 4);
+    assert_eq!(v["schemaVersion"], 5);
 }
 
 // ---------- ordering + keyset pagination ----------

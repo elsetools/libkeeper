@@ -110,6 +110,8 @@ pub struct BookParams {
     pub rating_min: Option<String>,
     /// User group id (`user_groups.id`).
     pub group: Option<String>,
+    /// Book has a file in this format (`fb2`, `epub`, `pdf`, ...; own format or `formats`).
+    pub format: Option<String>,
     pub sort: Option<String>,
     pub order: Option<String>,
     pub after: Option<String>,
@@ -136,6 +138,7 @@ pub struct Filter {
     pub read: Option<bool>,
     pub rating_min: Option<i64>,
     pub group: Option<i64>,
+    pub format: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -187,6 +190,11 @@ impl BookParams {
             },
             rating_min: int("rating_min", &self.rating_min)?,
             group: int("group", &self.group)?,
+            format: match nonempty(&self.format).map(|f| f.to_ascii_lowercase()) {
+                None => None,
+                Some(f) if crate::formats::is_valid(&f) => Some(f),
+                Some(f) => bail!("invalid format {f:?}"),
+            },
         };
         let sort = match nonempty(&self.sort) {
             None => Sort::default(),
@@ -447,7 +455,68 @@ fn filter_sql(f: &Filter, fts_valid: bool, plan: Plan) -> Sql {
     if f.hide_dups {
         sql.cond("b.duplicate_of IS NULL", []);
     }
+    // docs/schema.md "Format filter". `fmt` is [a-z0-9]+, so no LIKE escaping is needed.
+    if let Some(fmt) = &f.format {
+        sql.cond(
+            "(b.format = ? OR ',' || b.formats || ',' LIKE ?)",
+            [Value::Text(fmt.clone()), Value::Text(format!("%,{fmt},%"))],
+        );
+    }
     sql
+}
+
+/// Default for [`Hidden::load`]: up to this many `format_of` rows are skipped in Rust.
+pub const SKIP_MAX: usize = 1000;
+static SKIP_LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(SKIP_MAX);
+
+/// Test hook: change the [`SKIP_MAX`] threshold.
+#[doc(hidden)]
+pub fn set_skip_limit(n: usize) {
+    SKIP_LIMIT.store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Rows that are another format of a book (`format_of IS NOT NULL`) are never shown as books
+/// (docs/schema.md "Multi-format books"). How a query hides them, like the desktop app:
+///
+/// * `None` — there are none (e.g. an INPX library): nothing to do, zero cost.
+/// * `Skip` — a small set (read from the partial index `idx_books_format_of`): page queries
+///   fetch that many more rows and drop these ids; counts subtract them. Both cost next to nothing.
+/// * `Filter` — a large set: a `b.format_of IS NULL` row predicate (about +10% on a full sort;
+///   a `NOT IN (subquery)` probe was measured at about +50%).
+pub enum Hidden {
+    None,
+    Skip(std::collections::HashSet<i64>),
+    Filter,
+}
+
+pub const HIDDEN_FILTER: &str = "b.format_of IS NULL";
+
+impl Hidden {
+    pub fn load(conn: &Connection) -> rusqlite::Result<Hidden> {
+        let limit = SKIP_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
+        let mut stmt = conn.prepare_cached("SELECT id FROM books WHERE format_of IS NOT NULL LIMIT ?1")?;
+        let ids = stmt
+            .query_map([limit as i64 + 1], |r| r.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<std::collections::HashSet<i64>>>()?;
+        Ok(if ids.is_empty() {
+            Hidden::None
+        } else if ids.len() > limit {
+            Hidden::Filter
+        } else {
+            Hidden::Skip(ids)
+        })
+    }
+
+    fn is_hidden(&self, id: i64) -> bool {
+        matches!(self, Hidden::Skip(ids) if ids.contains(&id))
+    }
+
+    fn extra_rows(&self) -> usize {
+        match self {
+            Hidden::Skip(ids) => ids.len(),
+            _ => 0,
+        }
+    }
 }
 
 /// "Row comes strictly after the cursor" under SQLite ordering (NULLs first in ASC, last in
@@ -505,26 +574,27 @@ pub struct BookRow {
     pub size: Option<i64>,
     pub lib_date: Option<String>,
     pub duplicate_of: Option<i64>,
-    /// `fb2` | `epub`.
+    /// Format of this row's file: `fb2` | `epub` | `pdf` | ... (docs/schema.md "Formats").
     pub format: String,
+    /// All formats of the book in preference order (`[format]` for single-file books).
+    pub formats: Vec<String>,
+    /// Number of pages (pdf/djvu) when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_count: Option<i64>,
     /// 'YYYY-MM-DD' the book appeared in the library.
     pub added_date: Option<String>,
     /// Librusec rating 1..5 (None = no rating).
     pub lib_rate: Option<i64>,
 }
 
-impl BookRow {
-    pub fn is_epub(&self) -> bool {
-        self.format == "epub"
-    }
-}
-
 pub const BOOK_COLUMNS: &str = "b.id, b.title, b.author, b.genre, b.series, b.series_number, \
     b.year_of_publication, b.year_added_to_library, b.language, b.book_size, b.lib_date, b.duplicate_of, \
-    b.format, b.added_date, b.lib_rate";
+    b.format, b.added_date, b.lib_rate, b.formats, b.page_count";
 
 pub fn book_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<BookRow> {
     let zero_none = |v: Option<i64>| v.filter(|n| *n != 0);
+    let format = r.get::<_, Option<String>>(12)?.filter(|f| !f.is_empty()).unwrap_or_else(|| "fb2".into());
+    let formats = crate::formats::list(&format, r.get::<_, Option<String>>(15)?.as_deref());
     Ok(BookRow {
         id: r.get(0)?,
         title: r.get(1)?,
@@ -538,13 +608,15 @@ pub fn book_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<BookRow> {
         size: r.get(9)?,
         lib_date: r.get(10)?,
         duplicate_of: r.get(11)?,
-        format: r.get::<_, Option<String>>(12)?.filter(|f| !f.is_empty()).unwrap_or_else(|| "fb2".into()),
+        format,
+        formats,
+        page_count: zero_none(r.get(16)?).filter(|n| *n > 0),
         added_date: r.get::<_, Option<String>>(13)?.filter(|d| !d.is_empty()),
         lib_rate: zero_none(r.get(14)?).filter(|n| *n > 0),
     })
 }
 
-pub const BOOK_COLUMN_COUNT: usize = 15;
+pub const BOOK_COLUMN_COUNT: usize = 17;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BookPage {
@@ -576,44 +648,79 @@ fn is_interrupt(e: &rusqlite::Error) -> bool {
 /// [`SCAN_BUDGET`]; if it runs out (few matches), the Set plan is used instead. Both plans
 /// return identical rows.
 pub fn query_books(conn: &Connection, page: &Page, fts_valid: bool, with_total: bool) -> Result<BookPage> {
+    let hidden = Hidden::load(conn)?;
     let mut result = if has_set_conds(&page.filter, fts_valid) {
         let deadline = std::time::Instant::now() + SCAN_BUDGET;
         conn.progress_handler(1000, Some(move || std::time::Instant::now() > deadline));
-        let first = run_page(conn, page, fts_valid, Plan::Scan);
+        let first = run_page(conn, page, fts_valid, Plan::Scan, &hidden);
         conn.progress_handler(0, None::<fn() -> bool>);
         match first {
-            Err(e) if is_interrupt(&e) => run_page(conn, page, fts_valid, Plan::Set)?,
+            Err(e) if is_interrupt(&e) => run_page(conn, page, fts_valid, Plan::Set, &hidden)?,
             other => other?,
         }
     } else {
-        run_page(conn, page, fts_valid, Plan::Scan)?
+        run_page(conn, page, fts_valid, Plan::Scan, &hidden)?
     };
     if with_total {
-        result.total = Some(count_books(conn, &page.filter, fts_valid)?);
+        result.total = Some(count_with(conn, &page.filter, fts_valid, &hidden)?);
     }
     Ok(result)
 }
 
-/// COUNT(*) of all rows matching the filter (Set plan: cost proportional to matches).
+/// COUNT(*) of all books matching the filter (Set plan: cost proportional to matches).
 pub fn count_books(conn: &Connection, filter: &Filter, fts_valid: bool) -> Result<i64> {
-    let sql = filter_sql(filter, fts_valid, Plan::Set);
-    let text = format!("SELECT count(*) FROM books b{}", sql.where_clause());
-    Ok(conn.query_row(&text, params_from_iter(sql.params.iter()), |r| r.get(0))?)
+    count_with(conn, filter, fts_valid, &Hidden::load(conn)?)
 }
 
-fn run_page(conn: &Connection, page: &Page, fts_valid: bool, plan: Plan) -> rusqlite::Result<BookPage> {
+fn count_with(conn: &Connection, filter: &Filter, fts_valid: bool, hidden: &Hidden) -> Result<i64> {
+    let mut sql = filter_sql(filter, fts_valid, Plan::Set);
+    let count = |sql: &Sql| -> rusqlite::Result<i64> {
+        let text = format!("SELECT count(*) FROM books b{}", sql.where_clause());
+        conn.query_row(&text, params_from_iter(sql.params.iter()), |r| r.get(0))
+    };
+    let hidden_set = "b.id IN (SELECT id FROM books WHERE format_of IS NOT NULL)";
+    Ok(match hidden {
+        Hidden::None => count(&sql)?,
+        // No filter: SQLite's fast whole-table count minus the (indexed) hidden rows.
+        _ if sql.conds.is_empty() => {
+            let mut h = Sql::default();
+            h.cond(hidden_set, []);
+            count(&sql)? - count(&h)?
+        }
+        Hidden::Filter => {
+            sql.cond(HIDDEN_FILTER, []);
+            count(&sql)?
+        }
+        // Matching rows minus the matching hidden ones. CROSS JOIN makes SQLite walk the small
+        // hidden set (partial index) and test each of its rows with the Scan plan's row
+        // predicates (same semantics), instead of building the filter's (large) sets.
+        Hidden::Skip(_) => {
+            let all = count(&sql)?;
+            let mut h = filter_sql(filter, fts_valid, Plan::Scan);
+            h.cond("h.format_of IS NOT NULL AND b.id = h.id", []);
+            let text = format!("SELECT count(*) FROM books h CROSS JOIN books b{}", h.where_clause());
+            all - conn.query_row(&text, params_from_iter(h.params.iter()), |r| r.get::<_, i64>(0))?
+        }
+    })
+}
+
+fn run_page(conn: &Connection, page: &Page, fts_valid: bool, plan: Plan, hidden: &Hidden) -> rusqlite::Result<BookPage> {
     let mut sql = filter_sql(&page.filter, fts_valid, plan);
+    if matches!(hidden, Hidden::Filter) {
+        sql.cond(HIDDEN_FILTER, []);
+    }
     if let Some(c) = &page.after {
         let mut p = Vec::new();
         let cond = keyset_cond(page.sort.columns(), &c.values, c.id, page.desc, &mut p);
         sql.cond(cond, p);
     }
     let sort_cols: String = page.sort.columns().iter().map(|c| format!(", b.{c}")).collect();
+    // Skipped hidden rows are replaced by up to that many more rows.
     let text = format!(
         "SELECT {BOOK_COLUMNS}{sort_cols} FROM books b{} ORDER BY {} LIMIT {}",
         sql.where_clause(),
         order_by(page.sort, page.desc),
-        page.limit + 1
+        page.limit + 1 + hidden.extra_rows()
     );
     let mut stmt = conn.prepare_cached(&text)?;
     let mut rows = stmt.query(params_from_iter(sql.params.iter()))?;
@@ -621,6 +728,9 @@ fn run_page(conn: &Connection, page: &Page, fts_valid: bool, plan: Plan) -> rusq
     let mut last_keys: Vec<Value> = Vec::new();
     let mut has_more = false;
     while let Some(row) = rows.next()? {
+        if hidden.is_hidden(row.get(0)?) {
+            continue;
+        }
         if books.len() == page.limit {
             has_more = true;
             break;
@@ -641,7 +751,7 @@ fn run_page(conn: &Connection, page: &Page, fts_valid: bool, plan: Plan) -> rusq
 /// Test hook: run one specific plan.
 #[doc(hidden)]
 pub fn query_books_with_plan(conn: &Connection, page: &Page, fts_valid: bool, plan: Plan) -> Result<BookPage> {
-    Ok(run_page(conn, page, fts_valid, plan)?)
+    Ok(run_page(conn, page, fts_valid, plan, &Hidden::load(conn)?)?)
 }
 
 #[cfg(test)]

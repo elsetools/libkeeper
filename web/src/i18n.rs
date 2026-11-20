@@ -233,6 +233,9 @@ const STRINGS: &[Row] = &[
     ("web.rating_min", ["My rating from", "Моя оценка от", "Мая адзнака ад"]),
     ("web.rating_any", ["Any rating", "Любая оценка", "Любая адзнака"]),
     ("web.format", ["Format", "Формат", "Фармат"]),
+    ("web.all_formats", ["All formats", "Все форматы", "Усе фарматы"]),
+    ("web.download_as", ["Download .%1", "Скачать .%1", "Спампаваць .%1"]),
+    ("web.pages", ["Pages", "Страниц", "Старонак"]),
 ];
 
 /// All (key, [en, ru, be]) rows. Keys outside `web.*` are copies of src/text_catalog.cpp.

@@ -43,6 +43,9 @@ CREATE TABLE books (
     book_key              TEXT NOT NULL,
     added_date            TEXT,
     lib_rate              INTEGER,
+    format_of             INTEGER,
+    formats               TEXT,
+    page_count            INTEGER,
     UNIQUE(archive_path, entry_path)
 );
 
@@ -110,11 +113,13 @@ CREATE TABLE user_edits (
 );
 CREATE TABLE author_aliases (from_lc TEXT PRIMARY KEY, to_name TEXT NOT NULL);
 CREATE TABLE series_aliases (from_lc TEXT PRIMARY KEY, to_name TEXT NOT NULL);
+CREATE TABLE format_links (book_key TEXT PRIMARY KEY, group_key TEXT NOT NULL);
 INSERT INTO user_groups (id, name, builtin) VALUES (1, 'Favorites', 1);
 
 CREATE INDEX idx_books_series ON books(series_lc, series_number);
 CREATE INDEX idx_books_book_key ON books(book_key);
 CREATE INDEX idx_books_duplicate_of ON books(duplicate_of);
+CREATE INDEX idx_books_format_of ON books(format_of) WHERE format_of IS NOT NULL;
 CREATE INDEX idx_book_authors_author ON book_authors(author_id);
 CREATE INDEX idx_book_genres_genre ON book_genres(genre);
 CREATE INDEX idx_authors_name_lc ON authors(name_lc);
@@ -177,6 +182,11 @@ pub struct B {
     pub added_date: Option<&'static str>,
     pub lib_id: Option<&'static str>,
     pub lib_rate: Option<i64>,
+    /// v5: this row is another format of book `format_of`.
+    pub format_of: Option<i64>,
+    /// v5: comma-separated formats of a multi-format book (primary row).
+    pub formats: Option<&'static str>,
+    pub page_count: Option<i64>,
 }
 
 /// docs/schema.md "Book identity".
@@ -206,8 +216,8 @@ pub fn insert(conn: &Connection, b: &B) -> i64 {
         "INSERT INTO books (title, author, genre, series, series_number, year_of_publication, \
          year_added_to_library, language, archive_path, entry_path, title_lc, author_lc, genre_lc, \
          language_lc, series_lc, annotation, book_size, doc_id, lib_id, lib_date, keywords, duplicate_of, \
-         format, book_key, added_date, lib_rate) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,NULL,?21,?18,NULL,?20,?22,?23,?24,?25)",
+         format, book_key, added_date, lib_rate, format_of, formats, page_count) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,NULL,?21,?18,NULL,?20,?22,?23,?24,?25,?26,?27,?28)",
         params![
             b.title,
             author,
@@ -237,6 +247,9 @@ pub fn insert(conn: &Connection, b: &B) -> i64 {
                 .or_else(|| b.lib_date.map(str::to_owned))
                 .or_else(|| b.added.map(|y| format!("{y}-06-01"))),
             b.lib_rate,
+            b.format_of,
+            b.formats,
+            b.page_count,
         ],
     )
     .unwrap();
@@ -260,7 +273,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { fts_valid: true, schema_version: "4" }
+        Opts { fts_valid: true, schema_version: "5" }
     }
 }
 

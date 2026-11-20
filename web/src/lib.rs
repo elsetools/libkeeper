@@ -7,6 +7,7 @@ pub mod cover;
 pub mod db;
 pub mod error;
 pub mod facets;
+pub mod formats;
 pub mod genres;
 pub mod i18n;
 pub mod library;

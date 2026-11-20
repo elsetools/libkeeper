@@ -76,6 +76,25 @@ async fn large_library_pages_are_fast() {
                SELECT 1, book_key, '2024' FROM books WHERE id % 1000 = 0;",
         )
         .unwrap();
+        // Schema v5: a few multi-format books (every 2000th book also has a PDF; the real
+        // Librusec set is empty, a personal library has a few hundred at most).
+        // PERF_FORMAT_OF=0 keeps the set empty (the Librusec case).
+        let format_of_every: i64 = std::env::var("PERF_FORMAT_OF").ok().and_then(|s| s.parse().ok()).unwrap_or(2000);
+        if format_of_every > 0 {
+            tx.execute_batch(&format!(
+                "INSERT INTO books (title, author, genre, series, series_number, year_of_publication, \
+                   year_added_to_library, language, archive_path, entry_path, title_lc, author_lc, genre_lc, \
+                   language_lc, series_lc, book_key, added_date, format, format_of, page_count) \
+                 SELECT title, author, genre, series, series_number, year_of_publication, year_added_to_library, \
+                   language, 'pdf/' || id || '.pdf', '', title_lc, author_lc, genre_lc, language_lc, series_lc, \
+                   'file:pdf/' || id || '.pdf', '2099-01-01', 'pdf', id, 100 \
+                 FROM books WHERE id % {format_of_every} = 1; \
+                 INSERT INTO book_genres SELECT b.id, g.genre FROM books b JOIN book_genres g ON g.book_id = b.format_of \
+                   WHERE b.format_of IS NOT NULL; \
+                 UPDATE books SET formats = 'fb2,pdf' WHERE id IN (SELECT format_of FROM books WHERE format_of IS NOT NULL);",
+            ))
+            .unwrap();
+        }
         tx.commit().unwrap();
         conn.execute_batch("ANALYZE").unwrap();
         eprintln!("generated {n} books in {:?}", t.elapsed());
@@ -109,6 +128,8 @@ async fn large_library_pages_are_fast() {
         "read=0",
         "rating_min=4",
         "group=1",
+        "format=pdf",                           // v5: format filter (own format or `formats`)
+        "format=fb2&sort=title",
     ];
     let mut worst = std::time::Duration::ZERO;
     for pass in ["cold", "warm"] {
@@ -141,6 +162,53 @@ async fn large_library_pages_are_fast() {
         let r = get(&app, uri).await;
         assert_eq!(r.status, axum::http::StatusCode::OK);
         eprintln!("{uri:45} {} ms", t.elapsed().as_millis());
+    }
+    for uri in ["/count", "/count?lang=be", "/count?genre_code=sf", "/count?format=pdf", "/health"] {
+        let t = Instant::now();
+        let r = get(&app, uri).await;
+        assert_eq!(r.status, axum::http::StatusCode::OK);
+        eprintln!("{uri:45} {} ms", t.elapsed().as_millis());
+    }
+    // A/B on the same data: no hiding (schema v4 queries) vs. the two ways to hide format_of rows.
+    let conn = writable(&f.db);
+    let cols = fb2lib_web::query::BOOK_COLUMNS;
+    let variants = [
+        ("none", ""),
+        ("NOT IN (partial index)", "WHERE b.id NOT IN (SELECT id FROM books WHERE format_of IS NOT NULL)"),
+        ("format_of IS NULL", "WHERE b.format_of IS NULL"),
+    ];
+    let shapes = [
+        ("author page", format!("SELECT {cols} FROM books b {{W}} ORDER BY b.author_lc, b.title_lc, b.id LIMIT 101")),
+        ("genre page", format!("SELECT {cols} FROM books b {{W}} ORDER BY b.genre_lc, b.author_lc, b.title_lc, b.id LIMIT 101")),
+        ("new arrivals", format!("SELECT {cols} FROM books b {{W}} ORDER BY b.added_date DESC, b.id DESC LIMIT 101")),
+        ("count", "SELECT count(*) FROM books b {W}".to_owned()),
+    ];
+    for (shape, sql) in &shapes {
+        let mut line = format!("{shape:14}");
+        for (name, w) in &variants {
+            let text = sql.replace("{W}", w);
+            let mut best = std::time::Duration::MAX;
+            for _ in 0..3 {
+                let t = Instant::now();
+                let mut stmt = conn.prepare(&text).unwrap();
+                let n = stmt.query_map([], |_| Ok(())).unwrap().count();
+                assert!(n > 0);
+                best = best.min(t.elapsed());
+            }
+            line.push_str(&format!("  {name}: {} ms", best.as_millis()));
+        }
+        eprintln!("{line}");
+    }
+    // The hidden-row part of a filtered count must walk the small set, not the filter's matches.
+    let hidden_count = "SELECT count(*) FROM books h CROSS JOIN books b WHERE \
+        (SELECT 1 FROM book_genres g WHERE g.book_id = b.id AND g.genre IN ('sf') LIMIT 1) IS NOT NULL \
+        AND h.format_of IS NOT NULL AND b.id = h.id";
+    let t = Instant::now();
+    let n: i64 = conn.query_row(hidden_count, [], |r| r.get(0)).unwrap();
+    eprintln!("hidden part of count?genre_code=sf: {n} rows, {} ms", t.elapsed().as_millis());
+    let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {hidden_count}")).unwrap();
+    for row in stmt.query_map([], |r| r.get::<_, String>(3)).unwrap() {
+        eprintln!("  plan: {}", row.unwrap());
     }
     eprintln!("worst page: {worst:?}");
 }

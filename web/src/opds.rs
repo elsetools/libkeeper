@@ -293,16 +293,17 @@ fn book_entry(x: &mut Xml, b: &BookRow, extra: &Extra, feed_updated: &str, lang:
     let cover = format!("/books/{}/cover", b.id);
     x.empty("link", &[("rel", "http://opds-spec.org/image"), ("href", &cover)])?;
     x.empty("link", &[("rel", "http://opds-spec.org/image/thumbnail"), ("href", &cover)])?;
-    let download = format!("/api/books/{}/download", b.id);
-    if b.is_epub() {
-        x.link("http://opds-spec.org/acquisition/open-access", crate::api::EPUB_MIME, &download)?;
-    } else {
-        x.link("http://opds-spec.org/acquisition/open-access", "application/fb2+xml", &download)?;
-        x.link(
-            "http://opds-spec.org/acquisition/open-access",
-            "application/fb2+zip",
-            &format!("/api/books/{}/download?format=zip", b.id),
-        )?;
+    // One acquisition link per file format of the book (docs/schema.md "Formats").
+    for f in &b.formats {
+        let href = crate::api::download_url(b.id, f, &b.format);
+        x.link("http://opds-spec.org/acquisition/open-access", crate::formats::opds_mime(f), &href)?;
+        if f == "fb2" {
+            x.link(
+                "http://opds-spec.org/acquisition/open-access",
+                "application/fb2+zip",
+                &format!("/api/books/{}/download?format=zip", b.id),
+            )?;
+        }
     }
     for (aid, name) in extra.authors.get(&b.id).into_iter().flatten() {
         x.empty("link", &[("rel", "related"), ("type", ACQ_TYPE), ("href", &format!("/opds/author/{aid}")), ("title", name)])?;
