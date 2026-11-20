@@ -65,6 +65,8 @@ QString guessLanguage(const QString &text);
 // True for titles produced by tools rather than people ("Microsoft Word - x.doc", "untitled",
 // "Document1", "*.indd", pure digits, ...).
 bool isJunkTitle(const QString &title);
+// True for author names produced by tools ("Unknown", "Admin", "Scanned by …", names with digits).
+bool isJunkAuthorName(const QString &author);
 // Splits an author string: "A B; C D", "Burns B., Beda J., and Evenson L.", "A and B", "A и B".
 // "Smith, John" (single-word parts) stays one author.
 QStringList splitAuthors(const QString &authors);

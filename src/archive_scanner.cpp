@@ -112,6 +112,7 @@ BookRecord parseDocument(const QString &format, QIODevice *device, const QString
     record.author = record.authors.join(QStringLiteral(", "));
     record.yearOfPublication = meta.year > 0 ? meta.year : name.year;
     record.series = name.series;
+    record.seriesNumber = name.seriesNumber;
     record.language = !meta.language.isEmpty() ? meta.language : DocumentFormats::guessLanguage(record.title);
     record.annotation = meta.annotation.left(kMaxAnnotationLength);
     record.keywords = meta.keywords;
@@ -371,6 +372,31 @@ ScanResult ArchiveScanner::scanFiles(const QString &directoryPath,
             } else {
                 BookRecord record = parseBookFile(file.readAll(), filePath, QString(), &warnings,
                                                   fileState.pathToArchive);
+                // Personal folders: FB2/EPUB files with tool-made metadata ("Unknown", year 101)
+                // get author/year/title from "Author - Title - Year" file names.
+                {
+                    const DocumentFormats::NameInfo name = DocumentFormats::parseFileName(fileState.pathToArchive);
+                    QStringList authors;
+                    for (const QString &author : record.authors.isEmpty()
+                                                      ? record.author.split(QStringLiteral(", "), Qt::SkipEmptyParts)
+                                                      : record.authors) {
+                        if (!DocumentFormats::isJunkAuthorName(author)) {
+                            authors << author;
+                        }
+                    }
+                    if (authors.isEmpty() && !name.authors.isEmpty()) {
+                        authors = name.authors;
+                    }
+                    record.authors = authors;
+                    record.author = authors.join(QStringLiteral(", "));
+                    const int nextYear = QDate::currentDate().year() + 1;
+                    if (record.yearOfPublication < 1450 || record.yearOfPublication > nextYear) {
+                        record.yearOfPublication = name.year;
+                    }
+                    if ((record.title.isEmpty() || DocumentFormats::isJunkTitle(record.title)) && !name.title.isEmpty()) {
+                        record.title = name.title;
+                    }
+                }
                 record.yearAddedToLibrary = currentYear;
                 record.archivePath = filePath;
                 record.entryPath.clear();

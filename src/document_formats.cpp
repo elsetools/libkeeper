@@ -373,9 +373,39 @@ bool isJunkAuthor(const QString &author)
 
 // Final clean-up shared by all readers. creationYear (file creation date) becomes `year` only when
 // the document has both a meaningful title and an author.
+// "<4D6963…>": a PDF hex string some producers (and QtPdf on encrypted files) hand back
+// undecoded. UTF-16 with a BOM, else UTF-8 when valid, else Windows-1251.
+QString decodeHexLiteral(const QString &value)
+{
+    static const QRegularExpression hexLiteral(QStringLiteral("^\\s*<([0-9A-Fa-f\\s]+)>\\s*$"));
+    const auto match = hexLiteral.match(value);
+    if (!match.hasMatch()) {
+        return value;
+    }
+    QString digits = match.captured(1);
+    digits.remove(QRegularExpression(QStringLiteral("\\s")));
+    const QByteArray bytes = QByteArray::fromHex(digits.toLatin1());
+    if (bytes.startsWith("\xFE\xFF") || bytes.startsWith("\xFF\xFE")) {
+        auto decoder = QStringDecoder(QStringDecoder::Utf16, QStringDecoder::Flag::Stateless);
+        return decoder.decode(bytes);
+    }
+    auto utf8 = QStringDecoder(QStringDecoder::Utf8);
+    const QString text = utf8.decode(bytes);
+    if (!utf8.hasError()) {
+        return text;
+    }
+    auto cp1251 = QStringDecoder("windows-1251");
+    return cp1251.isValid() ? QString(cp1251.decode(bytes)) : QString::fromLatin1(bytes);
+}
+
 void finalize(Metadata *meta, int creationYear = 0)
 {
-    meta->title = cleanText(meta->title);
+    meta->title = cleanText(decodeHexLiteral(meta->title));
+    for (QString &author : meta->authors) {
+        author = decodeHexLiteral(author);
+    }
+    meta->annotation = decodeHexLiteral(meta->annotation);
+    meta->keywords = decodeHexLiteral(meta->keywords);
     if (meta->title.size() > 500) {
         meta->title.truncate(500);
     }
@@ -3506,6 +3536,11 @@ bool hasPdfRenderer()
 #else
     return false;
 #endif
+}
+
+bool isJunkAuthorName(const QString &author)
+{
+    return isJunkAuthor(author.trimmed());
 }
 
 } // namespace DocumentFormats
