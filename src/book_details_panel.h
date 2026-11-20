@@ -23,6 +23,10 @@ public:
 
     void setDatabase(BookDatabase *database);
     void showBook(const BookRecord &record);
+    // Shown with the next showBook(): the row's collection ("" = only one is open) and every
+    // file of a multi-format book (links that open that format).
+    void setCollectionName(const QString &name) { m_collectionName = name; }
+    void setFormats(const QList<BookRecord> &formats) { m_formats = formats; }
     void clear();
     void retranslate();
     QString currentBookKey() const { return m_record.bookKey; }
@@ -30,6 +34,7 @@ public:
 signals:
     void userDataChanged();  // rating/read/groups changed: the table should refresh
     void openRequested();
+    void openFormatRequested(const BookRecord &file);  // one file of a multi-format book
     void editRequested();
 
 private:
@@ -42,6 +47,8 @@ private:
     const AppSettings &m_settings;
     BookDatabase *m_database = nullptr;
     BookRecord m_record;
+    QString m_collectionName;
+    QList<BookRecord> m_formats;
     quint64 m_coverGeneration = 0;
 
     QLabel *m_cover = nullptr;

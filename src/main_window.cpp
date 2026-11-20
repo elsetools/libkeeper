@@ -11,6 +11,7 @@
 #include "settings_dialog.h"
 #include "text_catalog.h"
 
+#include <limits>
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
@@ -126,6 +127,8 @@ protected:
     }
 };
 
+} // namespace
+
 // Runs `work` on a worker thread while a modal busy dialog is shown.
 void runBusy(QWidget *parent, const QString &title, const QString &label, const std::function<void()> &work)
 {
@@ -143,8 +146,6 @@ void runBusy(QWidget *parent, const QString &title, const QString &label, const 
     thread->wait();
     delete thread;
 }
-
-} // namespace
 
 QString MainWindow::exportRelativePath(const QString &pathTemplate, const BookRecord &record)
 {
@@ -724,12 +725,27 @@ void MainWindow::openDatabase()
 void MainWindow::applyDatabaseSettings(const QString &dbPath)
 {
     m_settings.setSqlitePath(dbPath);
-    m_settings.setCollectionName(
-        m_database.databaseSetting(QStringLiteral("collectionName"), QFileInfo(dbPath).completeBaseName()));
+    if (m_database.databaseSetting(QStringLiteral("collectionName")).isEmpty()) {
+        m_database.setDatabaseSetting(QStringLiteral("collectionName"), m_settings.collectionName(), nullptr);
+    }
 
     const QString absoluteLibraryPath = m_database.databaseSetting(QStringLiteral("absoluteLibraryPath"));
     if (!absoluteLibraryPath.isEmpty()) {
         m_lastLibraryDirectory = absoluteLibraryPath;
+        m_settings.setCollectionValue(m_settings.currentCollection(), QStringLiteral("libraryPath"), absoluteLibraryPath);
+    }
+    // Another collection with the same database or library folder: warn now (they are never
+    // shown together; openExtraCollections hides the conflicting one).
+    QStringList conflicts;
+    for (const QString &id : m_settings.collectionIds()) {
+        const QString conflict = collectionConflict(m_settings.currentCollection(), id);
+        if (!conflict.isEmpty()) {
+            conflicts << conflict;
+        }
+    }
+    if (!conflicts.isEmpty()) {
+        QMessageBox::warning(this, Strings::text(QStringLiteral("app.title"), m_settings.language()),
+                             conflicts.join(QStringLiteral("\n\n")));
     }
 
     const QString storedTemplate = m_database.databaseSetting(QStringLiteral("exportPathTemplate"), m_settings.exportPathTemplate());
@@ -839,17 +855,20 @@ void MainWindow::attachModel()
         return;
     }
     m_model->setAsyncDatabasePath(m_database.databasePath());
+    openExtraCollections();
     m_model->setDatabase(&m_database);
     m_detailsPanel->setDatabase(&m_database);
     populateGenreCombo();
     populateGroupCombo();
+    populateFolderCombo();
     applyFilters();
     updateBooksInViewStatus();
 }
 
 void MainWindow::detachModel()
 {
-    m_model->setDatabase(nullptr);
+    m_model->setDatabase(nullptr);  // first: no query runs on the remaining collections
+    closeExtraCollections();
     if (m_detailsPanel) {
         m_detailsPanel->setDatabase(nullptr);
     }
@@ -871,14 +890,33 @@ void MainWindow::populateGenreCombo()
     QHash<QString, QList<Item>> byCategory;
     QHash<QString, QStringList> codesByCategory;
     const QLocale locale;
-    for (const auto &[code, count] : m_database.genreCounts()) {
+    // Counts of every shown collection added up.
+    QHash<QString, int> codeCounts;
+    QStringList codeOrder;
+    QHash<QString, int> categoryCounts;
+    for (int slot = 0; slot < m_model->sourceCount(); ++slot) {
+        const BookDatabase *database = databaseAt(slot);
+        if (!database || !database->isOpen()) {
+            continue;
+        }
+        for (const auto &[code, count] : database->genreCounts()) {
+            if (!codeCounts.contains(code)) {
+                codeOrder << code;
+            }
+            codeCounts[code] += count;
+        }
+        const QHash<QString, int> counts =
+            database->genreGroupCounts([](const QString &code) { return GenreCatalog::categoryKey(code); });
+        for (auto it = counts.cbegin(); it != counts.cend(); ++it) {
+            categoryCounts[it.key()] += it.value();
+        }
+    }
+    for (const QString &code : std::as_const(codeOrder)) {
         const QString key = GenreCatalog::categoryKey(code);
         const QString name = GenreCatalog::displayName(code, language);
-        byCategory[key] << Item{code, QStringLiteral("%1 (%2)").arg(name, locale.toString(count))};
+        byCategory[key] << Item{code, QStringLiteral("%1 (%2)").arg(name, locale.toString(codeCounts.value(code)))};
         codesByCategory[key] << code;
     }
-    const QHash<QString, int> categoryCounts = m_database.genreGroupCounts(
-        [](const QString &code) { return GenreCatalog::categoryKey(code); });
     QStringList keys = byCategory.keys();
     const QString other = QStringLiteral("Other");
     std::sort(keys.begin(), keys.end(), [&](const QString &a, const QString &b) {
@@ -970,7 +1008,12 @@ void MainWindow::exportBooks(const QVector<int> &ids, const QString &format)
         QStringList failures;
     };
     auto shared = std::make_shared<Shared>();
-    const QString dbPath = m_database.databasePath();
+    // Ids are global (BookTableModel): the slot says which collection's database to use.
+    QStringList dbPaths;
+    for (int slot = 0; slot < m_model->sourceCount(); ++slot) {
+        const BookDatabase *database = databaseAt(slot);
+        dbPaths << (database ? database->databasePath() : QString());
+    }
     const QString pathTemplate = m_exportTemplate;
     BookFiles::ExportOptions options;
     options.format = format;
@@ -983,33 +1026,50 @@ void MainWindow::exportBooks(const QVector<int> &ids, const QString &format)
     progress.setMinimumDuration(300);
 
     // Export runs on its own thread + DB connection; the GUI stays responsive.
-    QThread *thread = QThread::create([shared, ids, dbPath, pathTemplate, options, exportFolder]() {
-        BookDatabase database;
-        QString error;
-        if (!database.open(dbPath, &error)) {
-            shared->failures << error;
-            return;
+    QThread *thread = QThread::create([shared, ids, dbPaths, pathTemplate, options, exportFolder]() {
+        QHash<int, QVector<int>> idsBySlot;
+        for (int id : ids) {
+            idsBySlot[BookTableModel::slotOf(id)] << id;
         }
-        for (qsizetype start = 0; start < ids.size() && !shared->cancel; start += 200) {
-            const QVector<int> chunk = ids.mid(start, 200);
-            const QHash<int, BookRecord> records = database.loadBooksByIds(chunk, &error);
-            for (int id : chunk) {
-                if (shared->cancel) {
-                    break;
+        for (auto slot = idsBySlot.cbegin(); slot != idsBySlot.cend() && !shared->cancel; ++slot) {
+            BookDatabase database;
+            QString error;
+            if (!database.open(dbPaths.value(slot.key()), &error)) {
+                shared->failures << error;
+                shared->processed += int(slot.value().size());
+                continue;
+            }
+            const QVector<int> &globalIds = slot.value();
+            for (qsizetype start = 0; start < globalIds.size() && !shared->cancel; start += 200) {
+                const QVector<int> chunk = globalIds.mid(start, 200);
+                QVector<int> local;
+                for (int id : chunk) {
+                    local << BookTableModel::localId(id);
                 }
-                const auto it = records.constFind(id);
-                if (it != records.constEnd()) {
-                    const QString relative = exportRelativePath(pathTemplate, *it);
-                    QString exportError;
-                    if (relative.isEmpty()) {
-                        shared->failures << QStringLiteral("No export filename for record: %1").arg(it->title);
-                    } else if (BookFiles::exportBook(*it, QDir(exportFolder).filePath(relative), options, &exportError)) {
-                        shared->exportedIds.insert(id);
-                    } else {
-                        shared->failures << exportError;
+                const QHash<int, BookRecord> records = database.loadBooksByIds(local, &error);
+                for (int id : chunk) {
+                    if (shared->cancel) {
+                        break;
                     }
+                    const auto it = records.constFind(BookTableModel::localId(id));
+                    if (it != records.constEnd()) {
+                        // A multi-format book: the file that fits the target format best.
+                        const BookRecord source = it->formats.isEmpty()
+                            ? *it
+                            : BookFiles::exportSource(database.formatSiblings(it->id), options.format);
+                        const QString relative = exportRelativePath(pathTemplate, *it);
+                        QString exportError;
+                        if (relative.isEmpty()) {
+                            shared->failures << QStringLiteral("No export filename for record: %1").arg(it->title);
+                        } else if (BookFiles::exportBook(source, QDir(exportFolder).filePath(relative), options,
+                                                         &exportError)) {
+                            shared->exportedIds.insert(id);
+                        } else {
+                            shared->failures << exportError;
+                        }
+                    }
+                    ++shared->processed;
                 }
-                ++shared->processed;
             }
         }
     });
@@ -1058,8 +1118,9 @@ void MainWindow::openSettings()
     m_settings.setExportFormat(dialog.exportFormat());
     m_settings.setWriteMetadataOnExport(dialog.writeMetadata());
     m_settings.setConverterCommand(dialog.converterCommand());
-    m_settings.setReaderCommand(QStringLiteral("fb2"), dialog.readerCommand(QStringLiteral("fb2")));
-    m_settings.setReaderCommand(QStringLiteral("epub"), dialog.readerCommand(QStringLiteral("epub")));
+    for (const char *format : {"fb2", "epub", "pdf", "djvu", "mobi", "azw3", "docx", "doc", "rtf", "chm"}) {
+        m_settings.setReaderCommand(QLatin1String(format), dialog.readerCommand(QLatin1String(format)));
+    }
     m_settings.setTheme(dialog.theme());
     m_settings.setLanguage(dialog.language());
     m_settings.setSqlitePath(dialog.sqlitePath());
@@ -1069,6 +1130,8 @@ void MainWindow::openSettings()
         m_database.setDatabaseSetting(QStringLiteral("collectionName"), m_settings.collectionName(), &errorMessage);
         m_database.setDatabaseSetting(QStringLiteral("exportPathTemplate"), m_settings.exportPathTemplate(), &errorMessage);
     }
+    populateCollections();
+    m_model->setSourceName(m_settings.collectionName());
     retranslateUi();
 
     if (!m_settings.sqlitePath().isEmpty() && m_settings.sqlitePath() != previousDbPath
@@ -1175,6 +1238,22 @@ void MainWindow::buildUi()
     }
 
     m_model = new BookTableModel(this);
+    // A group filter means "the group with this name" in the other shown collections.
+    m_model->setFilterAdjuster([this](int slot, const BookFilter &filter) {
+        if (slot == 0 || filter.groupId <= 0 || filter.groupId == 1) {
+            return filter;
+        }
+        BookFilter adjusted = filter;
+        adjusted.groupId = std::numeric_limits<int>::max();  // no such group: no books
+        if (const BookDatabase *database = databaseAt(slot)) {
+            for (const UserGroup &group : database->groups()) {
+                if (group.name == filter.groupName) {
+                    adjusted.groupId = group.id;
+                }
+            }
+        }
+        return adjusted;
+    });
     m_model->setGenreFormatter([this](const QString &codes) {
         return GenreCatalog::displayList(codes, m_settings.language());
     });
@@ -1308,6 +1387,8 @@ void MainWindow::retranslateUi()
         Strings::text(QStringLiteral("table.rating"), language),
         Strings::text(QStringLiteral("table.read"), language),
         Strings::text(QStringLiteral("table.location"), language),
+        Strings::text(QStringLiteral("table.format"), language),
+        Strings::text(QStringLiteral("table.collection"), language),
     });
     retranslateLibraryUi();
     // Genre names are language dependent.
@@ -1329,7 +1410,13 @@ void MainWindow::updateBooksInViewStatus()
 {
     const AppLanguage language = m_settings.language();
     QStringList parts;
-    if (m_database.isOpen()) {
+    if (m_database.isOpen() && m_model && m_model->sourceCount() > 1) {
+        QStringList names;
+        for (int slot = 0; slot < m_model->sourceCount(); ++slot) {
+            names << m_model->sourceName(slot);
+        }
+        parts << Strings::text(QStringLiteral("status.collections"), language).arg(names.join(QStringLiteral(", ")));
+    } else if (m_database.isOpen()) {
         parts << Strings::text(QStringLiteral("message.open_db"), language).arg(m_database.databasePath());
     } else {
         parts << Strings::text(QStringLiteral("status.ready"), language);
@@ -1373,7 +1460,8 @@ void MainWindow::toggleRowExportByIndex(const QModelIndex &index)
 void MainWindow::saveUiState()
 {
     m_settings.setUiValue(QStringLiteral("geometry"), saveGeometry());
-    m_settings.setUiValue(QStringLiteral("header"), m_tableView->horizontalHeader()->saveState());
+    // v5 added the Format and Collection columns: older saved states have fewer sections.
+    m_settings.setUiValue(QStringLiteral("header5"), m_tableView->horizontalHeader()->saveState());
     m_settings.setUiValue(QStringLiteral("filter/title"), m_titleFilterEdit->text());
     m_settings.setUiValue(QStringLiteral("filter/author"), m_authorFilterEdit->text());
     m_settings.setUiValue(QStringLiteral("filter/series"), m_seriesFilterEdit->text());
@@ -1397,7 +1485,7 @@ void MainWindow::saveUiState()
 void MainWindow::restoreUiState()
 {
     restoreGeometry(m_settings.uiValue(QStringLiteral("geometry")).toByteArray());
-    const QByteArray header = m_settings.uiValue(QStringLiteral("header")).toByteArray();
+    const QByteArray header = m_settings.uiValue(QStringLiteral("header5")).toByteArray();
     if (!header.isEmpty()) {
         m_tableView->horizontalHeader()->restoreState(header);
     }

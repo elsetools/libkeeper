@@ -68,6 +68,7 @@ qt_add_executable(fb2lib
     src/database_load_worker.cpp
     src/main_window.cpp
     src/main_window_library.cpp
+    src/main_window_collections.cpp
     src/settings_dialog.cpp
 )
 

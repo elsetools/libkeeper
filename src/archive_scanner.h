@@ -58,6 +58,7 @@ public:
     static bool isArchiveFile(const QString &filePath);
     static bool isFb2File(const QString &filePath);
     static bool isEpubFile(const QString &filePath);
-    static bool isBookFile(const QString &filePath);  // .fb2 or .epub
+    // .fb2, .epub or a DocumentFormats format (.pdf, .djvu, .mobi, .azw3, .rtf, .doc, .docx, .chm)
+    static bool isBookFile(const QString &filePath);
     static BookRecord parseFb2(const QByteArray &data, const QString &archivePath, const QString &entryPath);
 };

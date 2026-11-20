@@ -1,8 +1,10 @@
 #include "archive_scanner.h"
 
 #include "book_content.h"
+#include "document_formats.h"
 #include "zip_reader.h"
 
+#include <QBuffer>
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
@@ -95,11 +97,45 @@ QString libIdFromEntry(const QString &entryOrPath)
     return digits.match(leaf).hasMatch() ? leaf : QString();
 }
 
+// PDF, DjVu, MOBI, … : embedded metadata, completed from the file name ("Author - Title - Year")
+// and its folders. `device` is open; `relativePath` is the file's path inside the library.
+BookRecord parseDocument(const QString &format, QIODevice *device, const QString &relativePath)
+{
+    const DocumentFormats::Metadata meta = DocumentFormats::readMetadata(format, device);
+    const DocumentFormats::NameInfo name = DocumentFormats::parseFileName(relativePath);
+    BookRecord record;
+    record.format = format;
+    record.title = !meta.title.isEmpty() ? meta.title
+                   : !name.title.isEmpty() ? name.title
+                                           : QFileInfo(relativePath).completeBaseName();
+    record.authors = !meta.authors.isEmpty() ? meta.authors : name.authors;
+    record.author = record.authors.join(QStringLiteral(", "));
+    record.yearOfPublication = meta.year > 0 ? meta.year : name.year;
+    record.series = name.series;
+    record.language = !meta.language.isEmpty() ? meta.language : DocumentFormats::guessLanguage(record.title);
+    record.annotation = meta.annotation.left(kMaxAnnotationLength);
+    record.keywords = meta.keywords;
+    record.pageCount = meta.pageCount;
+    record.bookSize = device->size();
+    return record;
+}
+
 // Parses one book file (fb2 or epub, chosen by the file name) found at archivePath/entryPath.
 BookRecord parseBookFile(const QByteArray &data, const QString &archivePath, const QString &entryPath,
                          QStringList *warnings, const QString &warningLabel)
 {
     const QString leaf = entryPath.isEmpty() ? archivePath : ArchiveScanner::leafEntryName(entryPath);
+    const QString documentFormat = DocumentFormats::formatOfFile(leaf);
+    if (!documentFormat.isEmpty()) {
+        QByteArray copy = data;
+        QBuffer buffer(&copy);
+        buffer.open(QIODevice::ReadOnly);
+        BookRecord record = parseDocument(documentFormat, &buffer, warningLabel.section(QStringLiteral(" ("), 0, 0)
+                                                                       + QLatin1Char('/') + leaf);
+        record.archivePath = archivePath;
+        record.entryPath = entryPath;
+        return record;
+    }
     if (!ArchiveScanner::isEpubFile(leaf)) {
         return ArchiveScanner::parseFb2(data, archivePath, entryPath);
     }
@@ -312,7 +348,22 @@ ScanResult ArchiveScanner::scanFiles(const QString &directoryPath,
         QList<BookRecord> books;
         QStringList warnings;
 
-        if (isBookFile(filePath)) {
+        const QString documentFormat = DocumentFormats::formatOfFile(filePath);
+        if (!documentFormat.isEmpty()) {
+            // PDF/DjVu can be hundreds of MB: the reader seeks to what it needs.
+            QFile file(filePath);
+            if (!file.open(QIODevice::ReadOnly)) {
+                warnings << QStringLiteral("%1: %2").arg(filePath, file.errorString());
+                fileState.fullyScanned = false;
+            } else {
+                BookRecord record = parseDocument(documentFormat, &file, fileState.pathToArchive);
+                record.yearAddedToLibrary = currentYear;
+                record.archivePath = filePath;
+                record.entryPath.clear();
+                books << record;
+                fileState.fullyScanned = true;
+            }
+        } else if (isBookFile(filePath)) {
             QFile file(filePath);
             if (!file.open(QIODevice::ReadOnly)) {
                 warnings << QStringLiteral("%1: %2").arg(filePath, file.errorString());
@@ -381,6 +432,40 @@ QByteArray ArchiveScanner::readBook(const BookRecord &record, QString *errorMess
 bool ArchiveScanner::exportBook(const BookRecord &record, const QString &destinationPath, QString *errorMessage,
                                 bool asZip, QString *finalPathOut)
 {
+    QString target = destinationPath;
+    const QString format = record.format.isEmpty() ? QStringLiteral("fb2") : record.format.toLower();
+    const bool fb2 = format == QStringLiteral("fb2");
+    if (!fb2) {
+        // The extension follows the format ("Author/Title.fb2" → "Author/Title.pdf"); never zipped.
+        const QFileInfo info(target);
+        const QString suffix = info.suffix();
+        if (suffix.compare(QStringLiteral("fb2"), Qt::CaseInsensitive) == 0
+            || suffix.compare(QStringLiteral("zip"), Qt::CaseInsensitive) == 0) {
+            target.chop(suffix.size() + 1);
+            if (target.endsWith(QStringLiteral(".fb2"), Qt::CaseInsensitive)) {
+                target.chop(4);
+            }
+        }
+        if (!target.endsWith(QLatin1Char('.') + format, Qt::CaseInsensitive)) {
+            target += QLatin1Char('.') + format;
+        }
+        if (record.entryPath.isEmpty()) {
+            // A plain file (PDFs can be hundreds of MB): copied, not read into memory.
+            const QString finalPath = uniqueDestination(target);
+            QDir().mkpath(QFileInfo(finalPath).absolutePath());
+            if (!QFile::copy(record.archivePath, finalPath)) {
+                if (errorMessage) {
+                    *errorMessage = QStringLiteral("%1 → %2: copy failed").arg(record.archivePath, finalPath);
+                }
+                return false;
+            }
+            if (finalPathOut) {
+                *finalPathOut = finalPath;
+            }
+            return true;
+        }
+    }
+
     QString readError;
     const QByteArray payload = readBook(record, &readError);
     if (payload.isNull()) {
@@ -391,23 +476,7 @@ bool ArchiveScanner::exportBook(const BookRecord &record, const QString &destina
     }
 
     QByteArray output = payload;
-    QString target = destinationPath;
-    const bool epub = record.format.compare(QStringLiteral("epub"), Qt::CaseInsensitive) == 0;
-    if (epub) {
-        // The extension follows the format ("Author/Title.fb2" → "Author/Title.epub"); never zipped.
-        const QFileInfo info(target);
-        const QString suffix = info.suffix();
-        if (suffix.compare(QStringLiteral("fb2"), Qt::CaseInsensitive) == 0
-            || suffix.compare(QStringLiteral("zip"), Qt::CaseInsensitive) == 0) {
-            target.chop(suffix.size() + 1);
-            if (target.endsWith(QStringLiteral(".fb2"), Qt::CaseInsensitive)) {
-                target.chop(4);
-            }
-        }
-        if (!target.endsWith(QStringLiteral(".epub"), Qt::CaseInsensitive)) {
-            target += QStringLiteral(".epub");
-        }
-    } else if (asZip) {
+    if (fb2 && asZip) {
         const QString innerName = QFileInfo(destinationPath).fileName();
         output = ZipWriter::singleEntryZip(innerName, payload, &readError);
         if (output.isEmpty()) {
@@ -480,7 +549,7 @@ bool ArchiveScanner::isEpubFile(const QString &filePath)
 
 bool ArchiveScanner::isBookFile(const QString &filePath)
 {
-    return isFb2File(filePath) || isEpubFile(filePath);
+    return isFb2File(filePath) || isEpubFile(filePath) || !DocumentFormats::formatOfFile(filePath).isEmpty();
 }
 
 BookRecord ArchiveScanner::parseFb2(const QByteArray &data, const QString &archivePath, const QString &entryPath)

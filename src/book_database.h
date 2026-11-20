@@ -17,7 +17,7 @@
 // (the contract shared with the web server).
 class BookDatabase {
 public:
-    static constexpr int kSchemaVersion = 4;
+    static constexpr int kSchemaVersion = 5;
 
     // Table columns as shown in the UI; used for sorting.
     enum Column {
@@ -31,6 +31,8 @@ public:
         RatingColumn,
         ReadColumn,
         LocationColumn,
+        FormatColumn,      // v5: "epub, pdf"
+        CollectionColumn,  // which collection a row comes from (several collections shown)
         ColumnCount
     };
 
@@ -78,8 +80,10 @@ public:
 
     // ---- reading -----------------------------------------------------------------------
     QHash<QString, KnownFileState> knownFiles(const QString &libraryPath) const;
+    // sortKeys (optional): the ORDER BY values of every returned row, used to merge the
+    // results of several collections (BookTableModel).
     QVector<int> queryBookIds(const BookFilter &filter, int sortColumn, Qt::SortOrder order,
-                              QString *errorMessage) const;
+                              QString *errorMessage, QVector<QVariantList> *sortKeys = nullptr) const;
     QHash<int, BookRecord> loadBooksByIds(const QVector<int> &ids, QString *errorMessage) const;
     int totalBookCount() const;
     QList<QPair<QString, int>> genreCounts() const;          // code, books; most common first
@@ -129,6 +133,18 @@ public:
     QStringList authorNames(const QString &contains, int limit) const;
     QStringList seriesNames(const QString &contains, int limit) const;
 
+    // ---- formats of one book (v5) --------------------------------------------------------
+    // Files with the same name (or title + author) in one folder are one book: the row of
+    // the preferred format is shown, the others get format_of = its id.
+    static QStringList formatPreference();
+    // All files of the book (primary first, then by preference). Empty when the id is unknown.
+    QList<BookRecord> formatSiblings(int bookId) const;
+    // combine = make the books one book with several formats; otherwise split them
+    // (also automatically grouped ones). Stored in format_links, survives rescans.
+    bool setFormatLinks(const QVector<int> &bookIds, bool combine, QString *errorMessage);
+    // Library sub-folders holding books (relative, every level: "devops", "devops/nginx") → books.
+    QList<QPair<QString, int>> folderCounts() const;
+
     // ---- statistics --------------------------------------------------------------------
     struct Statistics {
         int books = 0, authors = 0, series = 0, genres = 0, archives = 0, duplicates = 0;
@@ -147,6 +163,10 @@ public:
     QString databaseSetting(const QString &key, const QString &defaultValue = QString()) const;
 
     static QString searchKey(const QString &value);
+    // One value of the settings table of a database file that is not open (read-only, "" if none).
+    static QString readSettingFromFile(const QString &databasePath, const QString &key);
+    // Distinct values of books.format (e.g. {"fb2"} for Librusec).
+    QStringList formatsInUse() const;
 
 private:
     bool ensureSchema(QString *errorMessage);
@@ -160,6 +180,7 @@ private:
     bool migrateLinks(QString *errorMessage, const StageCallback &progress);
     bool rebuildFullText(QString *errorMessage, const StageCallback &progress);
     bool recomputeDuplicates(QString *errorMessage, const StageCallback &progress);
+    bool recomputeFormats(QString *errorMessage);
     bool exec(const QString &sql, QString *errorMessage) const;
     bool migrateToV4(QString *errorMessage, const StageCallback &progress);
     bool registerFunctions();

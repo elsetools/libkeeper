@@ -34,12 +34,12 @@ SettingsDialog::SettingsDialog(const AppSettings &settings, QWidget *parent)
     m_writeMetadataCheck = new QCheckBox(this);
     m_writeMetadataCheck->setChecked(settings.writeMetadataOnExport());
     m_converterEdit = new QLineEdit(settings.converterCommand(), this);
-    m_fb2ReaderEdit = new QLineEdit(settings.readerCommand(QStringLiteral("fb2")), this);
-    m_epubReaderEdit = new QLineEdit(settings.readerCommand(QStringLiteral("epub")), this);
+    for (const QStringList &formats : QList<QStringList>{{"fb2"}, {"epub"}, {"pdf"}, {"djvu"}, {"mobi", "azw3"},
+                                                         {"docx", "doc", "rtf"}, {"chm"}}) {
+        m_readerRows.append({formats, new QLabel(this), new QLineEdit(settings.readerCommand(formats.first()), this)});
+    }
     m_exportFormatLabel = new QLabel(this);
     m_converterLabel = new QLabel(this);
-    m_fb2ReaderLabel = new QLabel(this);
-    m_epubReaderLabel = new QLabel(this);
 
     m_collectionNameEdit = new QLineEdit(this);
     m_collectionNameEdit->setText(settings.collectionName());
@@ -81,8 +81,9 @@ SettingsDialog::SettingsDialog(const AppSettings &settings, QWidget *parent)
     formLayout->addRow(m_exportFormatLabel, m_exportFormatCombo);
     formLayout->addRow(QString(), m_writeMetadataCheck);
     formLayout->addRow(m_converterLabel, m_converterEdit);
-    formLayout->addRow(m_fb2ReaderLabel, m_fb2ReaderEdit);
-    formLayout->addRow(m_epubReaderLabel, m_epubReaderEdit);
+    for (const ReaderRow &row : std::as_const(m_readerRows)) {
+        formLayout->addRow(row.label, row.edit);
+    }
     formLayout->addRow(m_collectionLabel, m_collectionNameEdit);
     formLayout->addRow(m_sqlitePathLabel, sqliteLayout);
     formLayout->addRow(m_themeLabel, m_themeCombo);
@@ -225,10 +226,17 @@ void SettingsDialog::retranslateUi()
     m_writeMetadataCheck->setToolTip(Strings::text(QStringLiteral("settings.write_metadata_tooltip"), m_uiLanguage));
     m_converterLabel->setText(Strings::text(QStringLiteral("settings.converter"), m_uiLanguage));
     m_converterEdit->setToolTip(Strings::text(QStringLiteral("settings.converter_tooltip"), m_uiLanguage));
-    m_fb2ReaderLabel->setText(Strings::text(QStringLiteral("settings.reader_fb2"), m_uiLanguage));
-    m_epubReaderLabel->setText(Strings::text(QStringLiteral("settings.reader_epub"), m_uiLanguage));
+    for (const ReaderRow &row : std::as_const(m_readerRows)) {
+        QStringList names;
+        for (const QString &format : row.formats) {
+            names << (format == QStringLiteral("djvu") ? QStringLiteral("DjVu") : format.toUpper());
+        }
+        row.label->setText(Strings::text(QStringLiteral("settings.reader_format"), m_uiLanguage)
+                               .arg(names.join(QStringLiteral(" / "))));
+    }
     m_converterEdit->setPlaceholderText(QStringLiteral("builtin"));
-    for (QLineEdit *edit : {m_fb2ReaderEdit, m_epubReaderEdit}) {
+    for (const ReaderRow &row : std::as_const(m_readerRows)) {
+        QLineEdit *edit = row.edit;
         edit->setPlaceholderText(Strings::text(QStringLiteral("settings.reader_default"), m_uiLanguage));
         edit->setToolTip(Strings::text(QStringLiteral("settings.reader_tooltip"), m_uiLanguage));
     }
@@ -259,5 +267,10 @@ QString SettingsDialog::converterCommand() const
 
 QString SettingsDialog::readerCommand(const QString &format) const
 {
-    return (format == QStringLiteral("epub") ? m_epubReaderEdit : m_fb2ReaderEdit)->text().trimmed();
+    for (const ReaderRow &row : m_readerRows) {
+        if (row.formats.contains(format)) {
+            return row.edit->text().trimmed();
+        }
+    }
+    return QString();
 }

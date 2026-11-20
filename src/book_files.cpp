@@ -3,9 +3,11 @@
 #include "archive_scanner.h"
 #include "book_content.h"
 #include "book_database.h"
+#include "document_formats.h"
 #include "ebook_converter.h"
 #include "zip_reader.h"
 
+#include <QBuffer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -137,9 +139,37 @@ bool runConverter(const QString &command, const QString &input, const QString &o
     return true;
 }
 
+BookRecord exportSource(const QList<BookRecord> &files, const QString &format)
+{
+    if (files.isEmpty()) {
+        return {};
+    }
+    const QString wanted = format == QStringLiteral("fb2.zip") ? QStringLiteral("fb2") : format;
+    for (const BookRecord &file : files) {
+        if (file.format == wanted) {
+            return file;
+        }
+    }
+    if (needsConverter(format)) {
+        for (const char *readable : {"epub", "fb2"}) {
+            for (const BookRecord &file : files) {
+                if (file.format == QLatin1String(readable)) {
+                    return file;
+                }
+            }
+        }
+    }
+    return files.first();
+}
+
 bool exportBook(const BookRecord &record, const QString &destinationPath, const ExportOptions &options,
                 QString *errorMessage, QString *finalPath)
 {
+    if (record.format != QStringLiteral("fb2") && record.format != QStringLiteral("epub")) {
+        // PDF, DjVu, MOBI, … are exported as they are (the converter reads only FB2/EPUB);
+        // a Kindle target keeps a MOBI/AZW3 file as it is too.
+        return ArchiveScanner::exportBook(record, destinationPath, errorMessage, false, finalPath);
+    }
     const bool isEpub = record.format == QStringLiteral("epub");
     // EPUB → EPUB is a plain copy; every other converter target is converted (fb2 or epub input).
     const bool convert = needsConverter(options.format) && !(isEpub && options.format == QStringLiteral("epub"));
@@ -248,6 +278,23 @@ bool converterAvailable(const QString &command)
                                            : !QStandardPaths::findExecutable(program).isEmpty();
 }
 
+QByteArray coverBytes(const BookRecord &record, int maxSide)
+{
+    QString error;
+    if (record.format == QStringLiteral("fb2") || record.format == QStringLiteral("epub")) {
+        const BookContent::Cover cover = BookContent::bookCover(ArchiveScanner::readBook(record, &error), record.format);
+        return cover.isValid() ? cover.data : QByteArray();
+    }
+    if (record.entryPath.isEmpty()) {
+        QFile file(record.archivePath);  // never read a 500 MB PDF whole
+        return file.open(QIODevice::ReadOnly) ? DocumentFormats::readCover(record.format, &file, maxSide) : QByteArray();
+    }
+    QByteArray bytes = ArchiveScanner::readBook(record, &error);
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::ReadOnly);
+    return DocumentFormats::readCover(record.format, &buffer, maxSide);
+}
+
 QString readingFolder()
 {
     return QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation)).filePath(QStringLiteral("fb2lib-read"));
@@ -259,12 +306,15 @@ QString extractForReading(const BookRecord &record, QString *errorMessage)
     if (data.isEmpty()) {
         return QString();
     }
+    if (record.entryPath.isEmpty() && QFileInfo::exists(record.archivePath)) {
+        return record.archivePath;  // a plain file: the reader opens it where it is
+    }
     QString name = QStringLiteral("%1 - %2").arg(record.authors.value(0, record.author), record.title).simplified();
     for (const QChar character : QStringLiteral("\\/:*?\"<>|")) {
         name.replace(character, QLatin1Char('_'));
     }
     name = name.left(100).trimmed();
-    const QString extension = record.format == QStringLiteral("epub") ? QStringLiteral(".epub") : QStringLiteral(".fb2");
+    const QString extension = QLatin1Char('.') + (record.format.isEmpty() ? QStringLiteral("fb2") : record.format);
     const QString path = QDir(readingFolder()).filePath(QStringLiteral("%1-%2%3").arg(record.id).arg(name, extension));
     if (QFileInfo(path).size() == data.size()) {
         return path;  // already extracted (the reader may still have it open)
@@ -277,7 +327,7 @@ void clearReadingFolder()
     QDir(readingFolder()).removeRecursively();
 }
 
-bool exportBookList(BookDatabase &database, const QVector<int> &ids, const QString &format, const QString &path,
+bool exportBookList(const std::function<QHash<int, BookRecord>(const QVector<int> &)> &loadBooks, const QVector<int> &ids, const QString &format, const QString &path,
                     const std::function<QString(const QString &)> &genreFormatter, QString *errorMessage)
 {
     QSaveFile file(path);
@@ -313,7 +363,7 @@ bool exportBookList(BookDatabase &database, const QVector<int> &ids, const QStri
     for (qsizetype start = 0; start < ids.size(); start += 500) {
         const QVector<int> chunk = ids.mid(start, 500);
         QString error;
-        const QHash<int, BookRecord> records = database.loadBooksByIds(chunk, &error);
+        const QHash<int, BookRecord> records = loadBooks(chunk);
         if (!error.isEmpty()) {
             if (errorMessage) {
                 *errorMessage = error;

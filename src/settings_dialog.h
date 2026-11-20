@@ -47,12 +47,16 @@ private:
     QComboBox *m_exportFormatCombo = nullptr;
     QCheckBox *m_writeMetadataCheck = nullptr;
     QLineEdit *m_converterEdit = nullptr;
-    QLineEdit *m_fb2ReaderEdit = nullptr;
-    QLineEdit *m_epubReaderEdit = nullptr;
+    // Reader command rows: formats sharing one row ("mobi azw3"), label, edit.
+    struct ReaderRow {
+        QStringList formats;
+        QLabel *label = nullptr;
+        QLineEdit *edit = nullptr;
+    };
+    QList<ReaderRow> m_readerRows;
     QLabel *m_exportFormatLabel = nullptr;
     QLabel *m_converterLabel = nullptr;
-    QLabel *m_fb2ReaderLabel = nullptr;
-    QLabel *m_epubReaderLabel = nullptr;
+
     QComboBox *m_themeCombo = nullptr;
     QComboBox *m_languageCombo = nullptr;
     QLabel *m_exportFolderLabel = nullptr;

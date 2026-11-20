@@ -85,6 +85,8 @@ QStringList orderByTerms(int sortColumn)
         return {QStringLiteral("language_lc"), QStringLiteral("author_lc"), QStringLiteral("title_lc")};
     case BookDatabase::LocationColumn:
         return {QStringLiteral("archive_path"), QStringLiteral("entry_path")};
+    case BookDatabase::FormatColumn:
+        return {QStringLiteral("COALESCE(formats, format)"), QStringLiteral("author_lc"), QStringLiteral("title_lc")};
     case BookDatabase::AuthorColumn:
     default:
         return {QStringLiteral("author_lc"), QStringLiteral("title_lc")};
@@ -94,7 +96,8 @@ QStringList orderByTerms(int sortColumn)
 const char *kBookColumns =
     "b.id, b.title, b.author, b.genre, b.series, b.year_of_publication, b.year_added_to_library, "
     "b.language, b.archive_path, b.entry_path, b.series_number, b.annotation, b.book_size, b.doc_id, "
-    "b.lib_id, b.lib_date, b.keywords, b.format, b.book_key, b.added_date, b.lib_rate, ub.rating, ub.read";
+    "b.lib_id, b.lib_date, b.keywords, b.format, b.book_key, b.added_date, b.lib_rate, ub.rating, ub.read, "
+    "b.formats, b.format_of, b.page_count";
 
 BookRecord readBookRow(const QSqlQuery &query)
 {
@@ -122,6 +125,9 @@ BookRecord readBookRow(const QSqlQuery &query)
     record.libRate = query.value(20).toInt();
     record.userRating = query.value(21).toInt();
     record.userRead = query.value(22).toInt() != 0;
+    record.formats = query.value(23).toString();
+    record.formatOf = query.value(24).toInt();
+    record.pageCount = query.value(25).toInt();
     record.authors = record.author.split(QStringLiteral(", "), Qt::SkipEmptyParts);
     record.genres = record.genre.split(QStringLiteral(", "), Qt::SkipEmptyParts);
     return record;
@@ -276,6 +282,9 @@ bool BookDatabase::ensureSchema(QString *errorMessage)
         {QStringLiteral("book_key"), QStringLiteral("TEXT NOT NULL DEFAULT ''")},
         {QStringLiteral("added_date"), QStringLiteral("TEXT")},
         {QStringLiteral("lib_rate"), QStringLiteral("INTEGER")},
+        {QStringLiteral("format_of"), QStringLiteral("INTEGER")},
+        {QStringLiteral("formats"), QStringLiteral("TEXT")},
+        {QStringLiteral("page_count"), QStringLiteral("INTEGER")},
     };
     for (const auto &column : bookColumns) {
         if (!addColumn(QStringLiteral("books"), column.first, column.second)) {
@@ -319,6 +328,11 @@ bool BookDatabase::ensureSchema(QString *errorMessage)
                        "updated_at TEXT NOT NULL)"),
         QStringLiteral("CREATE TABLE IF NOT EXISTS author_aliases (from_lc TEXT PRIMARY KEY, to_name TEXT NOT NULL)"),
         QStringLiteral("CREATE TABLE IF NOT EXISTS series_aliases (from_lc TEXT PRIMARY KEY, to_name TEXT NOT NULL)"),
+        // v5: formats of one book. Files with the same name in one folder are grouped
+        // automatically; these rows are the user's corrections: same group_key = one book,
+        // group_key '' = never group this file with others.
+        QStringLiteral("CREATE TABLE IF NOT EXISTS format_links (book_key TEXT PRIMARY KEY, group_key TEXT NOT NULL)"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_books_format_of ON books(format_of) WHERE format_of IS NOT NULL"),
     };
     for (const QString &sql : tables) {
         if (!exec(sql, errorMessage)) {
@@ -484,6 +498,13 @@ bool BookDatabase::migrate(QString *errorMessage, const StageCallback &progress)
     }
     if (version < 4) {
         if (!migrateToV4(errorMessage, progress)) {
+            return false;
+        }
+        changed = true;
+    }
+    if (version < 5) {
+        // v5: format grouping is computed with the duplicates.
+        if (!setDatabaseSetting(kDuplicatesValidKey, QStringLiteral("0"), errorMessage)) {
             return false;
         }
         changed = true;
@@ -762,10 +783,193 @@ bool BookDatabase::rebuildFullText(QString *errorMessage, const StageCallback &p
     return setDatabaseSetting(kFtsValidKey, QStringLiteral("1"), errorMessage);
 }
 
+QStringList BookDatabase::formatPreference()
+{
+    // Which file of a multi-format book is the "main" row: reflowable e-book formats first
+    // (they convert to Kindle and read well on phones), page images last.
+    return {QStringLiteral("epub"), QStringLiteral("fb2"), QStringLiteral("azw3"), QStringLiteral("mobi"),
+            QStringLiteral("docx"), QStringLiteral("pdf"), QStringLiteral("djvu"), QStringLiteral("rtf"),
+            QStringLiteral("doc"), QStringLiteral("chm")};
+}
+
+bool BookDatabase::recomputeFormats(QString *errorMessage)
+{
+    // Candidates: plain files (zip members of a Librusec archive are never formats of one
+    // another) plus every book the user linked by hand.
+    struct Row {
+        int id;
+        QString key;
+        QString format;
+        qint64 size;
+    };
+    QVector<Row> rows;
+    QHash<QString, QString> manual;  // book_key → group_key ('' = keep separate)
+    {
+        QSqlQuery links(m_database);
+        if (links.exec(QStringLiteral("SELECT book_key, group_key FROM format_links"))) {
+            while (links.next()) {
+                manual.insert(links.value(0).toString(), links.value(1).toString());
+            }
+        }
+    }
+    // Union-find over row indexes.
+    QVector<int> parent;
+    const auto find = [&parent](int i) {
+        while (parent[i] != i) {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        return i;
+    };
+    QVector<QSet<QString>> formatsOf;  // per root: formats in its group
+    // Automatic grouping only joins different formats: two FB2 files with the same title in
+    // one folder are two editions (duplicates), not formats of one book.
+    const auto unite = [&](int a, int b, bool sameFormatAllowed) {
+        a = find(a);
+        b = find(b);
+        if (a == b || (!sameFormatAllowed && formatsOf[a].intersects(formatsOf[b]))) {
+            return;
+        }
+        const int root = qMin(a, b), child = qMax(a, b);
+        parent[child] = root;
+        formatsOf[root].unite(formatsOf[child]);
+    };
+    QHash<QString, int> firstByName;    // folder + file name without extension
+    QHash<QString, int> firstByTitle;   // folder + title + author
+    QHash<QString, int> firstByManual;  // group_key
+    {
+        QSqlQuery query(m_database);
+        query.setForwardOnly(true);
+        QString sql = QStringLiteral(
+            "SELECT id, archive_path, title_lc, author_lc, format, COALESCE(book_size, 0), book_key FROM books "
+            "WHERE entry_path = '' OR entry_path IS NULL");
+        if (!manual.isEmpty()) {
+            sql += QStringLiteral(" OR book_key IN (SELECT book_key FROM format_links)");
+        }
+        if (!query.exec(sql)) {
+            setError(errorMessage, query.lastError().text());
+            return false;
+        }
+        while (query.next()) {
+            const int index = int(rows.size());
+            const QString path = query.value(1).toString();
+            rows.push_back({query.value(0).toInt(), query.value(6).toString(), query.value(4).toString(),
+                            query.value(5).toLongLong()});
+            parent.push_back(index);
+            formatsOf.push_back({rows.last().format});
+            const auto manualGroup = manual.constFind(rows.last().key);
+            if (manualGroup != manual.constEnd()) {
+                if (!manualGroup->isEmpty()) {
+                    const auto first = firstByManual.constFind(*manualGroup);
+                    if (first == firstByManual.constEnd()) {
+                        firstByManual.insert(*manualGroup, index);
+                    } else {
+                        unite(*first, index, true);
+                    }
+                }
+                continue;  // linked or separated by hand: no automatic grouping
+            }
+            const int slash = int(path.lastIndexOf(QLatin1Char('/')));
+            const QString folder = slash >= 0 ? path.left(slash) : QString();
+            QString name = path.mid(slash + 1);
+            const int dot = int(name.lastIndexOf(QLatin1Char('.')));
+            if (dot > 0) {
+                name.truncate(dot);
+            }
+            const QString nameKey = folder + QChar(0x1f) + searchKey(name);
+            const auto byName = firstByName.constFind(nameKey);
+            if (byName == firstByName.constEnd()) {
+                firstByName.insert(nameKey, index);
+            } else {
+                unite(*byName, index, false);
+            }
+            const QString title = query.value(2).toString();
+            const QString author = query.value(3).toString();
+            if (!title.isEmpty() && !author.isEmpty()) {
+                const QString titleKey = folder + QChar(0x1f) + title + QChar(0x1f) + author;
+                const auto byTitle = firstByTitle.constFind(titleKey);
+                if (byTitle == firstByTitle.constEnd()) {
+                    firstByTitle.insert(titleKey, index);
+                } else {
+                    unite(*byTitle, index, false);
+                }
+            }
+        }
+    }
+
+    QHash<int, QVector<int>> groups;  // root → member row indexes
+    for (int i = 0; i < rows.size(); ++i) {
+        groups[find(i)].push_back(i);
+    }
+    const QStringList preference = formatPreference();
+    const auto rank = [&preference](const QString &format) {
+        const int index = int(preference.indexOf(format));
+        return index < 0 ? int(preference.size()) : index;
+    };
+
+    if (!m_database.transaction()) {
+        setError(errorMessage, m_database.lastError().text());
+        return false;
+    }
+    QSqlQuery clear(m_database);
+    if (!clear.exec(QStringLiteral("UPDATE books SET format_of = NULL, formats = NULL "
+                                   "WHERE format_of IS NOT NULL OR formats IS NOT NULL"))) {
+        setError(errorMessage, clear.lastError().text());
+        m_database.rollback();
+        return false;
+    }
+    QSqlQuery setPrimary(m_database);
+    setPrimary.prepare(QStringLiteral("UPDATE books SET formats = ? WHERE id = ?"));
+    QSqlQuery setOther(m_database);
+    setOther.prepare(QStringLiteral("UPDATE books SET format_of = ? WHERE id = ?"));
+    for (QVector<int> members : std::as_const(groups)) {
+        if (members.size() < 2) {
+            continue;
+        }
+        std::sort(members.begin(), members.end(), [&](int a, int b) {
+            const int ra = rank(rows[a].format), rb = rank(rows[b].format);
+            if (ra != rb) {
+                return ra < rb;
+            }
+            return rows[a].size != rows[b].size ? rows[a].size > rows[b].size : rows[a].id < rows[b].id;
+        });
+        QStringList formats;
+        for (int member : members) {
+            if (!formats.contains(rows[member].format)) {
+                formats << rows[member].format;
+            }
+        }
+        const int primary = rows[members.first()].id;
+        setPrimary.addBindValue(formats.join(QLatin1Char(',')));
+        setPrimary.addBindValue(primary);
+        bool ok = setPrimary.exec();
+        for (int i = 1; ok && i < members.size(); ++i) {
+            setOther.addBindValue(primary);
+            setOther.addBindValue(rows[members[i]].id);
+            ok = setOther.exec();
+        }
+        if (!ok) {
+            setError(errorMessage, QStringLiteral("format groups: %1")
+                                       .arg(setPrimary.lastError().text() + setOther.lastError().text()));
+            m_database.rollback();
+            return false;
+        }
+    }
+    if (!m_database.commit()) {
+        setError(errorMessage, m_database.lastError().text());
+        return false;
+    }
+    return true;
+}
+
 bool BookDatabase::recomputeDuplicates(QString *errorMessage, const StageCallback &progress)
 {
     if (progress) {
         progress(QStringLiteral("duplicates"), 0, 0);
+    }
+    // Formats of one book first: they must not count as duplicates of each other.
+    if (!recomputeFormats(errorMessage)) {
+        return false;
     }
     // Preferred copy: largest file (most complete edition), then the most recently added row.
     const QStringList statements{
@@ -773,8 +977,9 @@ bool BookDatabase::recomputeDuplicates(QString *errorMessage, const StageCallbac
         QStringLiteral("CREATE TEMP TABLE dup_rank AS "
                        "SELECT id, FIRST_VALUE(id) OVER (PARTITION BY title_lc, author_lc "
                        "ORDER BY COALESCE(book_size, 0) DESC, id DESC) AS keep "
-                       "FROM books WHERE (title_lc, author_lc) IN ("
-                       "SELECT title_lc, author_lc FROM books GROUP BY title_lc, author_lc HAVING COUNT(*) > 1)"),
+                       "FROM books WHERE format_of IS NULL AND (title_lc, author_lc) IN ("
+                       "SELECT title_lc, author_lc FROM books WHERE format_of IS NULL "
+                       "GROUP BY title_lc, author_lc HAVING COUNT(*) > 1)"),
         QStringLiteral("CREATE INDEX temp.idx_dup_rank ON dup_rank(id)"),
         QStringLiteral("UPDATE books SET duplicate_of = NULL WHERE duplicate_of IS NOT NULL"),
         QStringLiteral("UPDATE books SET duplicate_of = (SELECT keep FROM dup_rank WHERE dup_rank.id = books.id) "
@@ -887,8 +1092,8 @@ bool BookDatabase::insertBook(BookRecord book, int yearAdded, const QString &pre
         "INSERT OR IGNORE INTO books (title, author, genre, series, year_of_publication, year_added_to_library, "
         "language, archive_path, entry_path, title_lc, author_lc, genre_lc, language_lc, series_lc, "
         "series_number, annotation, book_size, doc_id, lib_id, lib_date, keywords, "
-        "format, book_key, added_date, lib_rate) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+        "format, book_key, added_date, lib_rate, page_count) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
 
     const QStringList authors = book.authors.isEmpty()
         ? book.author.split(QStringLiteral(", "), Qt::SkipEmptyParts)
@@ -936,6 +1141,7 @@ bool BookDatabase::insertBook(BookRecord book, int yearAdded, const QString &pre
     insert.addBindValue(book.bookKey);
     insert.addBindValue(addedDate);
     insert.addBindValue(book.libRate > 0 ? QVariant(book.libRate) : QVariant(QMetaType(QMetaType::Int)));
+    insert.addBindValue(book.pageCount > 0 ? QVariant(book.pageCount) : QVariant(QMetaType(QMetaType::Int)));
     if (!insert.exec()) {
         setError(errorMessage, QStringLiteral("insert book: %1").arg(insert.lastError().text()));
         return false;
@@ -1251,7 +1457,8 @@ QHash<QString, KnownFileState> BookDatabase::knownFiles(const QString &libraryPa
 QVector<int> BookDatabase::queryBookIds(const BookFilter &filter,
                                         int sortColumn,
                                         Qt::SortOrder order,
-                                        QString *errorMessage) const
+                                        QString *errorMessage,
+                                        QVector<QVariantList> *sortKeys) const
 {
     QVector<int> ids;
     if (!isOpen()) {
@@ -1402,8 +1609,18 @@ QVector<int> BookDatabase::queryBookIds(const BookFilter &filter,
     addFolded("annotation", filter.annotation);
     addFolded("keywords", filter.keywords);
     if (!filter.format.isEmpty()) {
-        conditions << QStringLiteral("format = ?");
-        values << filter.format;
+        // A multi-format book matches when any of its files has the format.
+        conditions << QStringLiteral("(format = ? OR (formats IS NOT NULL AND ',' || formats || ',' LIKE ?))");
+        values << filter.format << QStringLiteral("%,") + filter.format + QStringLiteral(",%");
+    }
+    if (!filter.folder.isEmpty()) {
+        // archive_path is relative to the library root: a range on the UNIQUE(archive_path, …) index.
+        QString prefix = QDir::cleanPath(filter.folder);
+        if (!m_libraryRoot.isEmpty() && QDir::isAbsolutePath(prefix)) {
+            prefix = storedArchivePath(prefix);
+        }
+        conditions << QStringLiteral("archive_path >= ? AND archive_path < ?");
+        values << prefix + QLatin1Char('/') << prefix + QLatin1Char('0');  // '0' follows '/'
     }
     if (filter.libRateMin > 0) {
         conditions << QStringLiteral("lib_rate >= ?");
@@ -1431,8 +1648,13 @@ QVector<int> BookDatabase::queryBookIds(const BookFilter &filter,
     orderBy << QStringLiteral("id") + direction;
 
     const bool postFilter = !annotationKey.isEmpty() || !keywordsKey.isEmpty();
-    QString sql = postFilter ? QStringLiteral("SELECT id, annotation, keywords FROM books")
-                             : QStringLiteral("SELECT id FROM books");
+    const QStringList keyTerms = sortKeys ? orderByTerms(sortColumn) : QStringList();
+    QString sql = QStringLiteral("SELECT id, %1").arg(postFilter ? QStringLiteral("annotation, keywords")
+                                                                 : QStringLiteral("NULL, NULL"));
+    for (const QString &term : keyTerms) {
+        sql += QStringLiteral(", ") + term;
+    }
+    sql += QStringLiteral(" FROM books");
     if (!conditions.isEmpty()) {
         sql += QStringLiteral(" WHERE ") + conditions.join(QStringLiteral(" AND "));
     }
@@ -1452,10 +1674,14 @@ QVector<int> BookDatabase::queryBookIds(const BookFilter &filter,
     // A WHERE on duplicate_of would turn the covering sort-index scan into ~470k table
     // lookups (80 ms → 850 ms on Librusec); the duplicate set is small and indexed.
     QSet<int> hidden;
-    if (filter.hideDuplicates) {
+    {
+        // Other formats of a multi-format book are always hidden (the primary row lists them).
         QSqlQuery duplicates(m_database);
         duplicates.setForwardOnly(true);
-        if (duplicates.exec(QStringLiteral("SELECT id FROM books WHERE duplicate_of IS NOT NULL"))) {
+        if (duplicates.exec(filter.hideDuplicates
+                                ? QStringLiteral("SELECT id FROM books WHERE duplicate_of IS NOT NULL "
+                                                 "UNION ALL SELECT id FROM books WHERE format_of IS NOT NULL")
+                                : QStringLiteral("SELECT id FROM books WHERE format_of IS NOT NULL"))) {
             while (duplicates.next()) {
                 hidden.insert(duplicates.value(0).toInt());
             }
@@ -1470,6 +1696,14 @@ QVector<int> BookDatabase::queryBookIds(const BookFilter &filter,
         }
         if (hidden.isEmpty() || !hidden.contains(id)) {
             ids.push_back(id);
+            if (sortKeys) {
+                QVariantList key;
+                key.reserve(keyTerms.size());
+                for (int i = 0; i < keyTerms.size(); ++i) {
+                    key << query.value(3 + i);
+                }
+                sortKeys->push_back(std::move(key));
+            }
         }
     }
     return ids;
@@ -2611,6 +2845,14 @@ QJsonObject BookDatabase::exportUserData() const
         }
         root.insert(QLatin1String(table), aliases);
     }
+    QJsonArray formatLinks;  // v5: combined / separated formats
+    if (query.exec(QStringLiteral("SELECT book_key, group_key FROM format_links ORDER BY book_key"))) {
+        while (query.next()) {
+            formatLinks.append(QJsonObject{{QStringLiteral("book_key"), query.value(0).toString()},
+                                           {QStringLiteral("group_key"), query.value(1).toString()}});
+        }
+    }
+    root.insert(QStringLiteral("format_links"), formatLinks);
     return root;
 }
 
@@ -2724,6 +2966,15 @@ bool BookDatabase::importUserData(const QJsonObject &data, QString *errorMessage
             }
         }
     }
+    const QJsonArray formatLinks = data.value(QStringLiteral("format_links")).toArray();
+    query.prepare(QStringLiteral("INSERT OR REPLACE INTO format_links (book_key, group_key) VALUES (?, ?)"));
+    for (const QJsonValue &value : formatLinks) {
+        query.addBindValue(value.toObject().value(QStringLiteral("book_key")).toString());
+        query.addBindValue(value.toObject().value(QStringLiteral("group_key")).toString());
+        if (!query.exec()) {
+            return fail(query);
+        }
+    }
 
     // Apply the imported corrections to the rows that exist now.
     loadAliasesAndEdits();
@@ -2756,7 +3007,154 @@ bool BookDatabase::importUserData(const QJsonObject &data, QString *errorMessage
         return false;
     }
     m_authorIds.clear();
-    return affected.isEmpty() || recomputeDuplicates(errorMessage, nullptr);
+    return (affected.isEmpty() && formatLinks.isEmpty()) || recomputeDuplicates(errorMessage, nullptr);
+}
+
+// ---- formats of one book (v5) ------------------------------------------------------------------
+
+QString BookDatabase::readSettingFromFile(const QString &databasePath, const QString &key)
+{
+    if (databasePath.isEmpty() || !QFileInfo::exists(databasePath)) {
+        return QString();
+    }
+    QString value;
+    const QString connection = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    {
+        QSqlDatabase database = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+        database.setDatabaseName(databasePath);
+        database.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY"));
+        if (database.open()) {
+            QSqlQuery query(database);
+            query.prepare(QStringLiteral("SELECT value FROM settings WHERE key = ?"));
+            query.addBindValue(key);
+            if (query.exec() && query.next()) {
+                value = query.value(0).toString();
+            }
+        }
+    }
+    QSqlDatabase::removeDatabase(connection);
+    return value;
+}
+
+QStringList BookDatabase::formatsInUse() const
+{
+    QStringList formats;
+    QSqlQuery query(m_database);
+    if (query.exec(QStringLiteral("SELECT DISTINCT format FROM books"))) {
+        while (query.next()) {
+            formats << query.value(0).toString();
+        }
+    }
+    return formats;
+}
+
+QList<BookRecord> BookDatabase::formatSiblings(int bookId) const
+{
+    QList<BookRecord> result;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("SELECT COALESCE(format_of, id) FROM books WHERE id = ?"));
+    query.addBindValue(bookId);
+    if (!query.exec() || !query.next()) {
+        return result;
+    }
+    const int primary = query.value(0).toInt();
+    QSqlQuery members(m_database);
+    members.prepare(QStringLiteral("SELECT id FROM books WHERE id = ? OR format_of = ?"));
+    members.addBindValue(primary);
+    members.addBindValue(primary);
+    QVector<int> ids;
+    if (members.exec()) {
+        while (members.next()) {
+            ids << members.value(0).toInt();
+        }
+    }
+    const QHash<int, BookRecord> records = loadBooksByIds(ids, nullptr);
+    const QStringList preference = formatPreference();
+    for (int id : std::as_const(ids)) {
+        if (records.contains(id)) {
+            result << records.value(id);
+        }
+    }
+    std::sort(result.begin(), result.end(), [&](const BookRecord &a, const BookRecord &b) {
+        if ((a.formatOf == 0) != (b.formatOf == 0)) {
+            return a.formatOf == 0;  // the primary row first
+        }
+        const qsizetype ra = preference.indexOf(a.format), rb = preference.indexOf(b.format);
+        return (ra < 0 ? 99 : ra) < (rb < 0 ? 99 : rb);
+    });
+    return result;
+}
+
+bool BookDatabase::setFormatLinks(const QVector<int> &bookIds, bool combine, QString *errorMessage)
+{
+    if (!isOpen() || m_inBatch) {
+        setError(errorMessage, QStringLiteral("Database is not open or busy"));
+        return false;
+    }
+    // Every file of the touched books, so "separate" also splits automatically grouped siblings.
+    QStringList keys;
+    for (int id : bookIds) {
+        for (const BookRecord &book : formatSiblings(id)) {
+            if (!keys.contains(book.bookKey)) {
+                keys << book.bookKey;
+            }
+        }
+    }
+    if (keys.size() < (combine ? 2 : 1)) {
+        return true;
+    }
+    if (!m_database.transaction()) {
+        setError(errorMessage, m_database.lastError().text());
+        return false;
+    }
+    QSqlQuery upsert(m_database);
+    upsert.prepare(QStringLiteral("INSERT INTO format_links (book_key, group_key) VALUES (?, ?) "
+                                  "ON CONFLICT(book_key) DO UPDATE SET group_key = excluded.group_key"));
+    for (const QString &key : std::as_const(keys)) {
+        upsert.addBindValue(key);
+        upsert.addBindValue(combine ? keys.first() : QString(QLatin1String("")));
+        if (!upsert.exec()) {
+            setError(errorMessage, upsert.lastError().text());
+            m_database.rollback();
+            return false;
+        }
+    }
+    if (!m_database.commit()) {
+        setError(errorMessage, m_database.lastError().text());
+        return false;
+    }
+    return recomputeDuplicates(errorMessage, nullptr);
+}
+
+QList<QPair<QString, int>> BookDatabase::folderCounts() const
+{
+    // Folders of the library that hold books (Librusec: none, every archive is in the root).
+    QHash<QString, int> counts;
+    QSqlQuery query(m_database);
+    query.setForwardOnly(true);
+    if (query.exec(QStringLiteral("SELECT archive_path, COUNT(*) FROM books WHERE format_of IS NULL "
+                                  "GROUP BY archive_path"))) {
+        while (query.next()) {
+            QString path = query.value(0).toString();
+            if (QDir::isAbsolutePath(path)) {
+                continue;  // outside the library folder
+            }
+            const int count = query.value(1).toInt();
+            for (int slash = int(path.lastIndexOf(QLatin1Char('/'))); slash > 0;
+                 slash = int(path.lastIndexOf(QLatin1Char('/')))) {
+                path.truncate(slash);
+                counts[path] += count;
+            }
+        }
+    }
+    QList<QPair<QString, int>> result;
+    for (auto it = counts.cbegin(); it != counts.cend(); ++it) {
+        result.append({it.key(), it.value()});
+    }
+    std::sort(result.begin(), result.end(), [](const auto &a, const auto &b) {
+        return QString::localeAwareCompare(a.first, b.first) < 0;
+    });
+    return result;
 }
 
 // ---- saved filters ---------------------------------------------------------------------------
@@ -2789,6 +3187,8 @@ QVariantMap BookFilter::toVariantMap() const
     put("userRatingMin", userRatingMin, userRatingMin > 0);
     put("readState", readState, readState > 0);
     put("groupId", groupId, groupId > 0);
+    put("groupName", groupName, !groupName.isEmpty());
+    put("folder", folder, !folder.isEmpty());
     return map;
 }
 
@@ -2815,5 +3215,7 @@ BookFilter BookFilter::fromVariantMap(const QVariantMap &map)
     filter.userRatingMin = map.value(QStringLiteral("userRatingMin")).toInt();
     filter.readState = map.value(QStringLiteral("readState")).toInt();
     filter.groupId = map.value(QStringLiteral("groupId")).toInt();
+    filter.groupName = map.value(QStringLiteral("groupName")).toString();
+    filter.folder = map.value(QStringLiteral("folder")).toString();
     return filter;
 }

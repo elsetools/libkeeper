@@ -6,30 +6,135 @@
 #include <QElapsedTimer>
 #include <QThread>
 
-// Lives in its own thread; owns a separate SQLite connection (WAL allows concurrent reads).
+namespace {
+
+// SQLite ORDER BY semantics for merging: NULL < numbers < text (BINARY).
+int compareSqlValues(const QVariant &a, const QVariant &b)
+{
+    const bool aNull = a.isNull(), bNull = b.isNull();
+    if (aNull || bNull) {
+        return aNull == bNull ? 0 : (aNull ? -1 : 1);
+    }
+    const bool aText = a.typeId() == QMetaType::QString, bText = b.typeId() == QMetaType::QString;
+    if (aText != bText) {
+        return aText ? 1 : -1;
+    }
+    if (aText) {
+        return a.toString().compare(b.toString());
+    }
+    const double x = a.toDouble(), y = b.toDouble();
+    return x < y ? -1 : (x > y ? 1 : 0);
+}
+
+QVector<int> queryOne(BookDatabase &database, const BookFilter &filter, int sortColumn, Qt::SortOrder order,
+                      QString *error, QVector<QVariantList> *keys)
+{
+    // The Collection column: each collection in its author order, collections one after another.
+    const int column = sortColumn == BookDatabase::CollectionColumn ? int(BookDatabase::AuthorColumn) : sortColumn;
+    return database.queryBookIds(filter, column, sortColumn == BookDatabase::CollectionColumn ? Qt::AscendingOrder : order,
+                                 error, keys);
+}
+
+// Several sorted result lists → one, by the ORDER BY values (ties: collection, then position).
+QVector<int> mergeSorted(const QList<QVector<int>> &ids, const QList<QVector<QVariantList>> &keys, int sortColumn,
+                         Qt::SortOrder order)
+{
+    struct Entry {
+        int slot;
+        int position;
+    };
+    QVector<Entry> entries;
+    qsizetype total = 0;
+    for (const auto &list : ids) {
+        total += list.size();
+    }
+    entries.reserve(total);
+    for (int slot = 0; slot < ids.size(); ++slot) {
+        for (int i = 0; i < ids[slot].size(); ++i) {
+            entries.push_back({slot, i});
+        }
+    }
+    const bool byCollection = sortColumn == BookDatabase::CollectionColumn;
+    const bool descending = order == Qt::DescendingOrder;
+    std::stable_sort(entries.begin(), entries.end(), [&](const Entry &a, const Entry &b) {
+        if (a.slot == b.slot) {
+            return a.position < b.position;  // already in order
+        }
+        if (byCollection) {
+            return descending ? a.slot > b.slot : a.slot < b.slot;
+        }
+        const QVariantList &ka = keys[a.slot][a.position];
+        const QVariantList &kb = keys[b.slot][b.position];
+        for (int i = 0; i < qMin(ka.size(), kb.size()); ++i) {
+            const int c = compareSqlValues(ka[i], kb[i]);
+            if (c != 0) {
+                return descending ? c > 0 : c < 0;
+            }
+        }
+        return a.slot < b.slot;
+    });
+    QVector<int> merged;
+    merged.reserve(total);
+    for (const Entry &entry : std::as_const(entries)) {
+        merged.push_back(BookTableModel::globalId(entry.slot, ids[entry.slot][entry.position]));
+    }
+    return merged;
+}
+
+} // namespace
+
+// Lives in its own thread; owns separate SQLite connections (WAL allows concurrent reads).
 class BookQueryWorker : public QObject {
     Q_OBJECT
 public slots:
-    void run(quint64 generation, const QString &databasePath, const BookFilter &filter, int sortColumn,
+    void run(quint64 generation, const QStringList &databasePaths, const QList<BookFilter> &filters, int sortColumn,
              Qt::SortOrder order)
     {
         QElapsedTimer timer;
         timer.start();
         QString error;
-        if (m_database.databasePath() != databasePath && !m_database.open(databasePath, &error)) {
-            emit done(generation, {}, error, timer.elapsed());
-            return;
+        // Keep connections to the collections still shown, close the others.
+        for (auto it = m_databases.begin(); it != m_databases.end();) {
+            if (!databasePaths.contains(it.key())) {
+                it = m_databases.erase(it);
+            } else {
+                ++it;
+            }
         }
-        const QVector<int> ids = m_database.queryBookIds(filter, sortColumn, order, &error);
-        emit done(generation, ids, error, timer.elapsed());
+        QList<QVector<int>> ids;
+        QList<QVector<QVariantList>> keys;
+        const bool merge = databasePaths.size() > 1;
+        for (int slot = 0; slot < databasePaths.size(); ++slot) {
+            auto &database = m_databases[databasePaths[slot]];
+            if (!database) {
+                database = std::make_shared<BookDatabase>();
+            }
+            QString slotError;
+            if (!database->isOpen() && !database->open(databasePaths[slot], &slotError)) {
+                m_databases.remove(databasePaths[slot]);
+                error = slotError;
+                ids << QVector<int>();
+                keys << QVector<QVariantList>();
+                continue;
+            }
+            QVector<QVariantList> slotKeys;
+            ids << queryOne(*database, filters.value(slot), sortColumn, order, &slotError,
+                            merge && sortColumn != BookDatabase::CollectionColumn ? &slotKeys : nullptr);
+            keys << slotKeys;
+            if (!slotError.isEmpty()) {
+                error = slotError;
+            }
+        }
+        emit done(generation, merge ? mergeSorted(ids, keys, sortColumn, order) : ids.value(0), error,
+                  timer.elapsed());
     }
-    void closeDatabase() { m_database.close(); }
+    void closeDatabase() { m_databases.clear(); }
 
 signals:
     void done(quint64 generation, const QVector<int> &ids, const QString &error, qint64 elapsedMs);
 
 private:
-    BookDatabase m_database;
+    QHash<QString, std::shared_ptr<BookDatabase>> m_databases;
 };
 
 namespace {
@@ -54,6 +159,7 @@ BookTableModel::BookTableModel(QObject *parent)
 {
     qRegisterMetaType<BookFilter>();
     qRegisterMetaType<QVector<int>>();
+    qRegisterMetaType<QList<BookFilter>>();
 }
 
 BookTableModel::~BookTableModel()
@@ -91,7 +197,42 @@ void BookTableModel::startQuery()
 {
     ++m_pendingGeneration;
     emit queryStarted();
-    emit requestQuery(m_pendingGeneration, m_database->databasePath(), m_filter, m_sortColumn, m_sortOrder);
+    QStringList paths{m_database->databasePath()};
+    QList<BookFilter> filters{m_filterAdjuster ? m_filterAdjuster(0, m_filter) : m_filter};
+    for (int i = 0; i < m_extra.size(); ++i) {
+        paths << m_extra[i].path;
+        filters << (m_filterAdjuster ? m_filterAdjuster(i + 1, m_filter) : m_filter);
+    }
+    emit requestQuery(m_pendingGeneration, paths, filters, m_sortColumn, m_sortOrder);
+}
+
+void BookTableModel::setExtraSources(const QList<Source> &sources)
+{
+    m_extra = sources.mid(0, kMaxSlots - 1);
+    // Check marks of collections that are gone (or moved to another slot) are dropped.
+    for (auto it = m_checked.begin(); it != m_checked.end();) {
+        it = slotOf(*it) > 0 ? m_checked.erase(it) : std::next(it);
+    }
+    refresh();
+    emit checkedCountChanged(int(m_checked.size()));
+}
+
+const BookDatabase *BookTableModel::databaseAt(int slot) const
+{
+    if (slot == 0) {
+        return m_database;
+    }
+    return slot > 0 && slot <= m_extra.size() ? m_extra[slot - 1].database : nullptr;
+}
+
+QString BookTableModel::sourceName(int slot) const
+{
+    return slot == 0 ? m_activeName : (slot <= m_extra.size() ? m_extra[slot - 1].name : QString());
+}
+
+void BookTableModel::setFilterAdjuster(std::function<BookFilter(int, const BookFilter &)> adjuster)
+{
+    m_filterAdjuster = std::move(adjuster);
 }
 
 void BookTableModel::applyQueryResult(quint64 generation, const QVector<int> &ids, const QString &error,
@@ -163,7 +304,25 @@ void BookTableModel::refresh()
     m_lastError.clear();
     m_ids.clear();
     if (m_database && m_database->isOpen()) {
-        m_ids = m_database->queryBookIds(m_filter, m_sortColumn, m_sortOrder, &m_lastError);
+        if (m_extra.isEmpty()) {
+            m_ids = queryOne(const_cast<BookDatabase &>(*m_database),
+                             m_filterAdjuster ? m_filterAdjuster(0, m_filter) : m_filter, m_sortColumn, m_sortOrder,
+                             &m_lastError, nullptr);
+        } else {
+            QList<QVector<int>> ids;
+            QList<QVector<QVariantList>> keys;
+            for (int slot = 0; slot < sourceCount(); ++slot) {
+                const BookDatabase *database = databaseAt(slot);
+                QVector<QVariantList> slotKeys;
+                ids << (database && database->isOpen()
+                            ? queryOne(const_cast<BookDatabase &>(*database),
+                                       m_filterAdjuster ? m_filterAdjuster(slot, m_filter) : m_filter, m_sortColumn,
+                                       m_sortOrder, &m_lastError, &slotKeys)
+                            : QVector<int>());
+                keys << slotKeys;
+            }
+            m_ids = mergeSorted(ids, keys, m_sortColumn, m_sortOrder);
+        }
     }
     endResetModel();
     emit queryFinished(int(m_ids.size()), 0);
@@ -251,6 +410,13 @@ QVariant BookTableModel::data(const QModelIndex &index, int role) const
         return book->language;
     case BookDatabase::LocationColumn:
         return locationText(*book);
+    case BookDatabase::FormatColumn:
+        if (role == Qt::ToolTipRole && book->pageCount > 0) {
+            return QString::number(book->pageCount);
+        }
+        return book->formats.isEmpty() ? book->format : QString(book->formats).replace(QLatin1Char(','), QStringLiteral(", "));
+    case BookDatabase::CollectionColumn:
+        return sourceName(book->collection);
     default:
         return {};
     }
@@ -411,13 +577,25 @@ void BookTableModel::loadPage(int page) const
     }
 
     const QVector<int> pageIds = m_ids.mid(start, count);
-    const QHash<int, BookRecord> loaded = m_database->loadBooksByIds(pageIds, &m_lastError);
+    QHash<int, QVector<int>> idsBySlot;
+    for (int id : pageIds) {
+        idsBySlot[slotOf(id)].push_back(localId(id));
+    }
+    QHash<int, QHash<int, BookRecord>> loaded;
+    for (auto it = idsBySlot.cbegin(); it != idsBySlot.cend(); ++it) {
+        const BookDatabase *database = databaseAt(it.key());
+        if (database) {
+            loaded.insert(it.key(), database->loadBooksByIds(it.value(), &m_lastError));
+        }
+    }
 
     QVector<BookRecord> rows;
     rows.reserve(count);
     for (int id : pageIds) {
         // A missing id (row deleted underneath us) yields an empty row instead of a crash.
-        rows.push_back(loaded.value(id));
+        BookRecord record = loaded.value(slotOf(id)).value(localId(id));
+        record.collection = slotOf(id);
+        rows.push_back(std::move(record));
     }
     m_pages.insert(page, rows);
     touchPage(page);

@@ -32,12 +32,20 @@ struct BookRecord {
     QString keywords;
 
     // schema v4
-    QString format = QStringLiteral("fb2");  // "fb2" | "epub"
+    QString format = QStringLiteral("fb2");  // "fb2" | "epub" | "pdf" | "djvu" | "mobi" | "azw3" | "rtf" | "doc" | "docx" | "chm"
     QString bookKey;          // stable identity (docs/schema.md "Book identity"); set by BookDatabase
     QString addedDate;        // YYYY-MM-DD the book appeared in the library
     int libRate = 0;          // Librusec rating 1..5 (INPX), 0 = none
     int userRating = 0;       // user_books.rating (0 = none)
     bool userRead = false;    // user_books.read
+
+    // schema v5
+    QString formats;          // primary of a multi-format book: all formats "epub,pdf"; "" = single file
+    int formatOf = 0;         // > 0: another format of book `formatOf` (hidden in lists)
+    int pageCount = 0;        // pdf/djvu
+
+    // Not stored: which open collection the row came from (BookTableModel slot, 0 = active one).
+    int collection = 0;
 };
 
 // A user group ("Favorites" is builtin, id 1).
@@ -126,6 +134,9 @@ struct BookFilter {
     int userRatingMin = 0;       // own rating >= (0 = any)
     int readState = 0;           // 0 = any, 1 = read, 2 = unread
     int groupId = 0;             // 0 = any, otherwise user_groups.id
+    // v5
+    QString folder;              // "" = any; otherwise files under this folder of the library ("history/war")
+    QString groupName;           // set with groupId: the same group in other collections is found by name
 
     bool operator==(const BookFilter &other) const = default;
 

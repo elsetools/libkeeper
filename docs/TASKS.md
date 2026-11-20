@@ -47,7 +47,10 @@ Notes
 | Edit book details, rename/merge authors and series | done | `user_edits`, `author_aliases`, `series_aliases`; re-applied on rescan; "undo my corrections" |
 | Saved searches + more filters | done | annotation/keywords (`fold()` SQL function, full scan), format, ratings, read, group |
 | EPUB indexing | done | plain and inside zips (nested), OPF metadata + cover |
-| Library profiles | done | per profile: DB, export folder/template/format, presets |
+| Collections (were "library profiles") | done | per collection: DB, library folder, export folder/template/format, presets; old profile settings converted on first start. Collections button: show several collections in one list (toggles; Collection column, merged sort, genre counts added up, groups matched by name); one is active (Update, Tools, export settings). Same DB file or same/nested book folder → never open together, with a warning |
+| PDF, DjVu, MOBI, AZW3, RTF, DOC, DOCX, CHM | done | indexed as plain files (schema v5): embedded metadata where the format has it, else "Author - Title - Year" from the file name; covers (PDF page 1, MOBI/AZW3, DOCX thumbnail, DjVu via `ddjvu` if installed); page count; reader command per format; exported/opened as they are |
+| One book, several formats | done | same file name (or same title + author) in one folder = one row ("epub, pdf"), preferred EPUB > FB2 > AZW3 > MOBI > DOCX > PDF > DjVu > RTF > DOC > CHM; Open as ▸, formats in the details panel; Kindle export picks the EPUB/FB2 file; combine/separate by hand (`format_links`, survives rescans) |
+| Folder filter, add books | done | "All folders" filter (sub-folders of the collection); Tools/Collections → Add books… or drag & drop files/folders on the window: copied into a folder of the collection, then Update |
 | Statistics, book list export (HTML/CSV) | done | Tools menu |
 | INPX auto-update | done | newest `.inpx` next to the library applied after each update (once per file); `--sync-inpx`; 471,221 books dated in 27 s |
 | Moved library | done | `archive_path` relative to the library root; Tools → Library folder moved…, prompt on open |
@@ -79,6 +82,9 @@ On btrfs, per-file zstd compression stores it in ≈ 236 MB (`btrfs property set
 | W8 | Dockerfile, systemd unit | written; Dockerfile not built here (no docker) |
 | W9 | Contract tests | done |
 | W10 | "Update library" from the browser via the CLI | done |
+
+v4 → v5 migration on the real DB (471k books): 1.3 s. Showing a second collection next to Librusec
+costs ≈ 0.25 s per whole-library sort (sort keys for the merge).
 
 ## Open
 

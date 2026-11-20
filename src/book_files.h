@@ -2,6 +2,7 @@
 
 #include "book_types.h"
 
+#include <QHash>
 #include <QString>
 #include <QVector>
 #include <functional>
@@ -26,6 +27,10 @@ struct ExportOptions {
 bool exportBook(const BookRecord &record, const QString &destinationPath, const ExportOptions &options,
                 QString *errorMessage, QString *finalPath = nullptr);
 
+// The file of a multi-format book to export as `format` (files = BookDatabase::formatSiblings):
+// the same format if there is one, else one the converter reads (epub/fb2), else the first.
+BookRecord exportSource(const QList<BookRecord> &files, const QString &format);
+
 // Formats produced by conversion (Kindle: azw3 = KF8, mobi = older devices).
 bool needsConverter(const QString &format);
 // "builtin" / empty → true; otherwise the converter's program exists (absolute path or in PATH).
@@ -39,13 +44,18 @@ QByteArray bytesWithMetadata(const BookRecord &record, const QByteArray &origina
 bool runConverter(const QString &command, const QString &input, const QString &output, int timeoutMs,
                   QString *errorMessage);
 
+// Cover image (JPEG/PNG bytes) of any supported format; empty when there is none.
+// Reads only what it needs from big files (PDF/DjVu).
+QByteArray coverBytes(const BookRecord &record, int maxSide = 600);
+
 // Copies the book to <temp>/fb2lib-read/ (same file for the same book) and returns the path.
 QString extractForReading(const BookRecord &record, QString *errorMessage);
 void clearReadingFolder();
 QString readingFolder();
 
-// Writes the books with the given ids as "html" or "csv" (UTF-8). Rows are loaded in chunks.
-bool exportBookList(BookDatabase &database, const QVector<int> &ids, const QString &format, const QString &path,
+// Writes the books with the given ids as "html" or "csv" (UTF-8). Rows are loaded in chunks
+// with loadBooks (ids → records; e.g. BookDatabase::loadBooksByIds).
+bool exportBookList(const std::function<QHash<int, BookRecord>(const QVector<int> &)> &loadBooks, const QVector<int> &ids, const QString &format, const QString &path,
                     const std::function<QString(const QString &)> &genreFormatter, QString *errorMessage);
 
 } // namespace BookFiles

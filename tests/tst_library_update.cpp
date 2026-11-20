@@ -70,6 +70,9 @@ private slots:
     void export_kindleFormats();
     void genres_categories();
     void legacyDatabase_isMigrated();
+    void v5_formatsOfOneBook();
+    void v5_folderFilter();
+    void v5_modelMergesCollections();
 };
 
 void TestLibraryUpdate::incrementalUpdate_addsOnlyNewChangedAndRemovesMissing()
@@ -695,6 +698,196 @@ void TestLibraryUpdate::legacyDatabase_isMigrated()
     const QHash<QString, KnownFileState> known = db.knownFiles(QStringLiteral("/lib"));
     QVERIFY(known.contains(QStringLiteral("x.zip")));
     QCOMPARE(known.value(QStringLiteral("x.zip")).fileSize, qint64(-1));
+}
+
+
+namespace {
+BookRecord plainFile(const QString &root, const QString &relative, const QString &format, const QString &title,
+                     const QString &author, qint64 size = 100)
+{
+    BookRecord book;
+    book.title = title;
+    book.author = author;
+    book.authors = {author};
+    book.archivePath = root + QLatin1Char('/') + relative;
+    book.format = format;
+    book.bookSize = size;
+    return book;
+}
+
+QStringList titlesOf(BookDatabase &db, const BookFilter &filter)
+{
+    QString error;
+    const QVector<int> ids = db.queryBookIds(filter, BookDatabase::TitleColumn, Qt::AscendingOrder, &error);
+    const QHash<int, BookRecord> records = db.loadBooksByIds(ids, &error);
+    QStringList titles;
+    for (int id : ids) {
+        titles << records.value(id).title + QLatin1Char('/') + records.value(id).format;
+    }
+    return titles;
+}
+
+QList<BookRecord> v5Library(const QString &lib)
+{
+    return {
+        // Same name in one folder: one book, EPUB preferred.
+        plainFile(lib, "devops/Krief - Learning DevOps - 2022.epub", "epub", "Learning DevOps", "Krief"),
+        plainFile(lib, "devops/Krief - Learning DevOps - 2022.pdf", "pdf", "Learning DevOps", "Krief", 900),
+        plainFile(lib, "devops/Other.pdf", "pdf", "Other", "Someone"),
+        // Different names, same title + author in one folder: one book, PDF before DjVu.
+        plainFile(lib, "history/scan.djvu", "djvu", "Hist", "Author"),
+        plainFile(lib, "history/hist_ocr.pdf", "pdf", "Hist", "Author"),
+        // Same title + author in another folder: a duplicate, not a format.
+        plainFile(lib, "misc/hist.pdf", "pdf", "Hist", "Author"),
+        // Two editions in one format: duplicates, never formats of one book.
+        plainFile(lib, "prose/War and Peace.fb2", "fb2", "War and Peace", "Tolstoy"),
+        plainFile(lib, "prose/War and Peace (2nd ed).fb2", "fb2", "War and Peace", "Tolstoy"),
+    };
+}
+} // namespace
+
+void TestLibraryUpdate::v5_formatsOfOneBook()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString lib = tmp.filePath("lib");
+    BookDatabase db;
+    QString error;
+    QVERIFY(db.open(tmp.filePath("v5.sqlite"), &error));
+    QVERIFY2(db.applyScanResult(v5Library(lib), {}, true, {}, lib, &error), qPrintable(error));
+    QVERIFY2(db.migrate(&error), qPrintable(error));
+
+    QCOMPARE(titlesOf(db, {}), (QStringList{"Hist/pdf", "Hist/pdf", "Learning DevOps/epub", "Other/pdf",
+                                             "War and Peace/fb2", "War and Peace/fb2"}));
+    QString sqlError;
+    const QVector<int> ids = db.queryBookIds({}, BookDatabase::TitleColumn, Qt::AscendingOrder, &sqlError);
+    const QHash<int, BookRecord> records = db.loadBooksByIds(ids, &sqlError);
+    BookRecord learning, hist;
+    for (const BookRecord &record : records) {
+        if (record.title == QStringLiteral("Learning DevOps")) {
+            learning = record;
+        } else if (record.archivePath.contains(QStringLiteral("history"))) {
+            hist = record;
+        }
+    }
+    QCOMPARE(learning.formats, QStringLiteral("epub,pdf"));
+    QCOMPARE(hist.formats, QStringLiteral("pdf,djvu"));
+    const QList<BookRecord> siblings = db.formatSiblings(learning.id);
+    QCOMPARE(siblings.size(), 2);
+    QCOMPARE(siblings.first().format, QStringLiteral("epub"));
+    QCOMPARE(siblings.last().formatOf, learning.id);
+    QCOMPARE(db.formatSiblings(siblings.last().id).size(), 2);  // from the other file too
+
+    // The format filter sees every file of a book.
+    BookFilter pdf;
+    pdf.format = QStringLiteral("pdf");
+    QCOMPARE(countIds(db, pdf), 4);
+    BookFilter djvu;
+    djvu.format = QStringLiteral("djvu");
+    QCOMPARE(titlesOf(db, djvu), QStringList{"Hist/pdf"});
+
+    // Formats are not duplicates; the copy in another folder is.
+    BookFilter noDuplicates;
+    noDuplicates.hideDuplicates = true;
+    QCOMPARE(countIds(db, noDuplicates), 4);
+
+    // Hand corrections: split one book, combine two others; they survive a full rebuild.
+    QVERIFY2(db.setFormatLinks({learning.id}, false, &error), qPrintable(error));
+    QCOMPARE(countIds(db, {}), 7);
+    int other = 0, misc = 0;
+    for (const BookRecord &record : db.loadBooksByIds(db.queryBookIds({}, 0, Qt::AscendingOrder, &sqlError), &sqlError)) {
+        other = record.title == QStringLiteral("Other") ? record.id : other;
+        misc = record.archivePath.contains(QStringLiteral("misc")) ? record.id : misc;
+    }
+    QVERIFY2(db.setFormatLinks({other, misc}, true, &error), qPrintable(error));
+    QCOMPARE(countIds(db, {}), 6);
+    QVERIFY2(db.applyScanResult(v5Library(lib), {}, true, {}, lib, &error), qPrintable(error));
+    QVERIFY2(db.migrate(&error), qPrintable(error));
+    QCOMPARE(countIds(db, {}), 6);
+    QStringList titles = titlesOf(db, {}).mid(0, 4);
+    titles.sort();
+    // The combined pair shows one of its two PDFs (same size and format: either may lead).
+    QVERIFY2(titles == (QStringList{"Hist/pdf", "Hist/pdf", "Learning DevOps/epub", "Learning DevOps/pdf"})
+                 || titles == (QStringList{"Hist/pdf", "Learning DevOps/epub", "Learning DevOps/pdf", "Other/pdf"}),
+             qPrintable(titles.join(QStringLiteral(", "))));
+}
+
+void TestLibraryUpdate::v5_folderFilter()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString lib = tmp.filePath("lib");
+    QList<BookRecord> books = v5Library(lib);
+    books << plainFile(lib, "devops/nginx/Nginx Cookbook.epub", "epub", "Nginx Cookbook", "DeJonghe")
+          << plainFile(lib, "devops2/x.fb2", "fb2", "Not devops", "Nobody");  // "devops2" ≠ "devops/…"
+    BookDatabase db;
+    QString error;
+    QVERIFY(db.open(tmp.filePath("v5.sqlite"), &error));
+    QVERIFY2(db.applyScanResult(books, {}, true, {}, lib, &error), qPrintable(error));
+    QVERIFY2(db.migrate(&error), qPrintable(error));
+
+    BookFilter devops;
+    devops.folder = QStringLiteral("devops");
+    QCOMPARE(titlesOf(db, devops), (QStringList{"Learning DevOps/epub", "Nginx Cookbook/epub", "Other/pdf"}));
+    devops.folder = QStringLiteral("devops/nginx");
+    QCOMPARE(countIds(db, devops), 1);
+    const QList<QPair<QString, int>> folders = db.folderCounts();
+    QCOMPARE(folders, (QList<QPair<QString, int>>{{"devops", 3}, {"devops/nginx", 1}, {"devops2", 1},
+                                                   {"history", 1}, {"misc", 1}, {"prose", 2}}));
+}
+
+void TestLibraryUpdate::v5_modelMergesCollections()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    BookDatabase first, second;
+    QString error;
+    QVERIFY(first.open(tmp.filePath("first.sqlite"), &error));
+    QVERIFY(second.open(tmp.filePath("second.sqlite"), &error));
+    const QString lib1 = tmp.filePath("lib1"), lib2 = tmp.filePath("lib2");
+    QVERIFY(first.applyScanResult({plainFile(lib1, "a.fb2", "fb2", "Beta", "Zed"), plainFile(lib1, "b.fb2", "fb2", "Delta", "Ann")},
+                                  {}, true, {}, lib1, &error));
+    QVERIFY(second.applyScanResult({plainFile(lib2, "c.pdf", "pdf", "Alpha", "Mid"), plainFile(lib2, "d.pdf", "pdf", "Gamma", "Bob")},
+                                   {}, true, {}, lib2, &error));
+    QVERIFY(first.migrate(&error) && second.migrate(&error));
+
+    BookTableModel model;
+    model.setDatabase(&first);
+    model.setSourceName(QStringLiteral("One"));
+    model.setExtraSources({BookTableModel::Source{&second, second.databasePath(), QStringLiteral("Two")}});
+    QCOMPARE(model.rowCount(), 4);
+    const auto column = [&model](int column) {
+        QStringList values;
+        for (int row = 0; row < model.rowCount(); ++row) {
+            values << model.data(model.index(row, column)).toString();
+        }
+        return values;
+    };
+    model.sort(BookDatabase::TitleColumn, Qt::AscendingOrder);
+    QCOMPARE(column(BookDatabase::TitleColumn), (QStringList{"Alpha", "Beta", "Delta", "Gamma"}));
+    QCOMPARE(column(BookDatabase::CollectionColumn), (QStringList{"Two", "One", "One", "Two"}));
+    QCOMPARE(column(BookDatabase::FormatColumn), (QStringList{"pdf", "fb2", "fb2", "pdf"}));
+    QCOMPARE(model.bookAt(0).collection, 1);
+    QCOMPARE(BookTableModel::slotOf(model.bookIdAt(0)), 1);
+    QCOMPARE(model.bookAt(0).id, BookTableModel::localId(model.bookIdAt(0)));
+    model.sort(BookDatabase::AuthorColumn, Qt::DescendingOrder);
+    QCOMPARE(column(BookDatabase::AuthorColumn), (QStringList{"Zed", "Mid", "Bob", "Ann"}));
+    model.sort(BookDatabase::CollectionColumn, Qt::AscendingOrder);
+    QCOMPARE(column(BookDatabase::CollectionColumn), (QStringList{"One", "One", "Two", "Two"}));
+
+    // A filter per collection (the GUI maps groups by name this way).
+    model.setFilterAdjuster([](int slot, const BookFilter &filter) {
+        BookFilter adjusted = filter;
+        if (slot == 1) {
+            adjusted.title = QStringLiteral("nothing matches");
+        }
+        return adjusted;
+    });
+    model.refresh();
+    QCOMPARE(model.rowCount(), 2);
+    model.setExtraSources({});
+    QCOMPARE(model.rowCount(), 2);
+    QCOMPARE(column(BookDatabase::CollectionColumn), (QStringList{"One", "One"}));
 }
 
 QTEST_GUILESS_MAIN(TestLibraryUpdate)

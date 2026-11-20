@@ -6,7 +6,11 @@
 #include "genre_catalog.h"
 #include "text_catalog.h"
 
+#include "book_files.h"
+
 #include <QCheckBox>
+#include <QDesktopServices>
+#include <QUrl>
 #include <QCoreApplication>
 #include <QHBoxLayout>
 #include <QImage>
@@ -59,7 +63,19 @@ BookDetailsPanel::BookDetailsPanel(const AppSettings &settings, QWidget *parent)
     m_info = new QLabel(content);
     m_info->setWordWrap(true);
     m_info->setTextFormat(Qt::RichText);
-    m_info->setOpenExternalLinks(true);
+    m_info->setOpenExternalLinks(false);
+    connect(m_info, &QLabel::linkActivated, this, [this](const QString &link) {
+        if (link.startsWith(QStringLiteral("fb2lib-format:"))) {
+            const int index = link.mid(14).toInt();
+            if (index >= 0 && index < m_formats.size()) {
+                BookRecord file = m_formats.at(index);
+                file.collection = m_record.collection;
+                emit openFormatRequested(file);
+            }
+        } else {
+            QDesktopServices::openUrl(QUrl(link));
+        }
+    });
     m_info->setTextInteractionFlags(Qt::TextBrowserInteraction);
     m_annotation = new QTextBrowser(content);
     m_annotation->setMinimumHeight(120);
@@ -164,6 +180,8 @@ void BookDetailsPanel::retranslate()
 void BookDetailsPanel::clear()
 {
     m_record = BookRecord();
+    m_formats.clear();
+    m_collectionName.clear();
     ++m_coverGeneration;
     m_cover->clear();
     m_cover->setVisible(false);
@@ -195,6 +213,7 @@ void BookDetailsPanel::showBook(const BookRecord &record)
             lines << QStringLiteral("<b>%1:</b> %2").arg(t(key).toHtmlEscaped(), value);
         }
     };
+    row("details.collection", m_collectionName.toHtmlEscaped());
     row("table.author", record.author.toHtmlEscaped());
     if (!record.series.isEmpty()) {
         row("details.series", record.seriesNumber > 0
@@ -205,9 +224,24 @@ void BookDetailsPanel::showBook(const BookRecord &record)
     row("table.year_publication", record.yearOfPublication > 0 ? QString::number(record.yearOfPublication) : QString());
     row("table.language", record.language.toHtmlEscaped());
     row("details.added", record.addedDate);
-    row("details.format", record.bookSize > 0 ? QStringLiteral("%1, %2").arg(record.format.toUpper(),
-                                                                            QLocale().formattedDataSize(record.bookSize))
-                                              : record.format.toUpper());
+    if (m_formats.size() > 1) {
+        // Every file of the book; a click opens that one.
+        QStringList links;
+        for (int i = 0; i < m_formats.size(); ++i) {
+            const BookRecord &file = m_formats.at(i);
+            links << QStringLiteral("<a href=\"fb2lib-format:%1\">%2</a>%3")
+                         .arg(i)
+                         .arg(file.format.toUpper(),
+                              file.bookSize > 0 ? QStringLiteral(" (%1)").arg(QLocale().formattedDataSize(file.bookSize))
+                                                : QString());
+        }
+        row("details.formats", links.join(QStringLiteral(" · ")));
+    } else {
+        row("details.format", record.bookSize > 0 ? QStringLiteral("%1, %2").arg(record.format.toUpper(),
+                                                                                QLocale().formattedDataSize(record.bookSize))
+                                                  : record.format.toUpper());
+    }
+    row("details.pages", record.pageCount > 0 ? QLocale().toString(record.pageCount) : QString());
     row("details.lib_rating", stars(record.libRate));
     if (!record.libId.isEmpty()) {
         row("details.librusec", QStringLiteral("<a href=\"http://lib.rus.ec/b/%1\">lib.rus.ec/b/%1</a>")
@@ -290,12 +324,10 @@ void BookDetailsPanel::loadCover()
     QPointer<BookDetailsPanel> self(this);
     // Reading the book (often from a zip on an external drive) must not block the GUI.
     QThread *thread = QThread::create([self, record, generation]() {
-        QString error;
-        const QByteArray bytes = ArchiveScanner::readBook(record, &error);
-        const BookContent::Cover cover = BookContent::bookCover(bytes, record.format);
+        const QByteArray cover = BookFiles::coverBytes(record, 2 * kCoverWidth);
         QImage image;
-        if (cover.isValid()) {
-            image.loadFromData(cover.data);
+        if (!cover.isEmpty()) {
+            image.loadFromData(cover);
             if (!image.isNull() && image.width() > kCoverWidth) {
                 image = image.scaledToWidth(kCoverWidth, Qt::SmoothTransformation);
             }

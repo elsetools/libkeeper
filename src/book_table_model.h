@@ -15,6 +15,10 @@ class BookQueryWorker;
 
 class BookDatabase;
 
+// Rows of several open collections can be shown together: every row id is a "global id"
+// (collection slot << kSlotShift | book id); slot 0 is the active collection, so its global
+// ids equal the book ids.
+//
 // Table model that keeps only the ordered list of matching book ids in memory
 // (4 bytes per row). Row data is fetched from SQLite in pages of kPageSize rows
 // on demand; at most kMaxCachedPages pages are cached (LRU), and the page after
@@ -26,10 +30,31 @@ class BookTableModel : public QAbstractTableModel {
 public:
     static constexpr int kPageSize = 100;
     static constexpr int kMaxCachedPages = 8;
+    static constexpr int kSlotShift = 26;   // 67M book ids per collection, 32 collections
+    static constexpr int kMaxSlots = 32;
+    static int globalId(int slot, int bookId) { return (slot << kSlotShift) | bookId; }
+    static int slotOf(int globalId) { return globalId >> kSlotShift; }
+    static int localId(int globalId) { return globalId & ((1 << kSlotShift) - 1); }
+
+    // Another collection shown next to the active one (slot = position + 1).
+    struct Source {
+        const BookDatabase *database = nullptr;
+        QString path;   // for the background query thread
+        QString name;   // shown in the Collection column
+    };
 
     explicit BookTableModel(QObject *parent = nullptr);
 
     void setDatabase(const BookDatabase *database);  // also clears check marks
+    // Additional collections (slots 1..). Clears check marks of the removed ones.
+    void setExtraSources(const QList<Source> &sources);
+    int sourceCount() const { return 1 + int(m_extra.size()); }
+    const BookDatabase *databaseAt(int slot) const;
+    QString sourceName(int slot) const;
+    void setSourceName(const QString &name) { m_activeName = name; }
+    // Called on the GUI thread before every query: the filter for one collection (e.g. a
+    // group id translated to that collection's group with the same name).
+    void setFilterAdjuster(std::function<BookFilter(int slot, const BookFilter &)> adjuster);
     void setFilter(const BookFilter &filter);
     BookFilter filter() const;
     void setHeaderLabels(const QStringList &labels);
@@ -52,8 +77,8 @@ public:
     Qt::ItemFlags flags(const QModelIndex &index) const override;
     void sort(int column, Qt::SortOrder order = Qt::AscendingOrder) override;
 
-    int bookIdAt(int row) const;
-    BookRecord bookAt(int row) const;
+    int bookIdAt(int row) const;      // global id
+    BookRecord bookAt(int row) const; // id = book id in its collection, collection = slot
 
     // Check marks are kept per book id, so they survive filtering and sorting.
     QSet<int> checkedIds() const;
@@ -70,8 +95,8 @@ signals:
     void checkedCountChanged(int count);
     void queryStarted();
     void queryFinished(int rowCount, qint64 elapsedMs);
-    void requestQuery(quint64 generation, const QString &databasePath, const BookFilter &filter, int sortColumn,
-                      Qt::SortOrder order);
+    void requestQuery(quint64 generation, const QStringList &databasePaths, const QList<BookFilter> &filters,
+                      int sortColumn, Qt::SortOrder order);
 
 private:
     void startQuery();
@@ -82,6 +107,9 @@ private:
     void notifyCheckColumnChanged();
 
     const BookDatabase *m_database = nullptr;
+    QString m_activeName;
+    QList<Source> m_extra;
+    std::function<BookFilter(int, const BookFilter &)> m_filterAdjuster;
     BookFilter m_filter;
     int m_sortColumn = 2;
     Qt::SortOrder m_sortOrder = Qt::AscendingOrder;

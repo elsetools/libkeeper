@@ -9,6 +9,10 @@
 #include <QModelIndex>
 #include <QPair>
 
+#include <functional>
+#include <memory>
+#include <vector>
+
 class QCheckBox;
 class QVBoxLayout;
 class QHBoxLayout;
@@ -27,6 +31,11 @@ class BookTableModel;
 class BookDetailsPanel;
 class QSplitter;
 class QToolButton;
+class QDragEnterEvent;
+class QDropEvent;
+
+// Runs `work` on a worker thread while a modal busy dialog is shown.
+void runBusy(QWidget *parent, const QString &title, const QString &label, const std::function<void()> &work);
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -71,10 +80,15 @@ private slots:
     void savePreset();
     void deletePreset();
     void applyPreset(int index);
-    void switchProfile(int index);
-    void newProfile();
-    void renameProfile();
-    void deleteProfile();
+    // collections (main_window_collections.cpp)
+    void switchCollection(int index);
+    void newCollection();
+    void renameCollection();
+    void deleteCollection();
+    void setCollectionVisible(const QString &id, bool visible);
+    void importFiles();
+    void combineSelectedFormats();
+    void separateSelectedFormats();
     void showTableContextMenu(const QPoint &position);
     void onCurrentBookChanged();
 
@@ -101,13 +115,32 @@ private:
     void retranslateLibraryUi();
     void populateGroupCombo();
     void populatePresets();
-    void populateProfiles();
+    void populateCollections();
+    void populateCollectionsMenu();
+    void populateFolderCombo();
+    // Opens the visible collections other than the active one and hands them to the model.
+    void openExtraCollections();
+    void closeExtraCollections();
+    // Why two collections cannot be open together ("" = they can): same database file,
+    // same or nested library folder.
+    QString collectionConflict(const QString &first, const QString &second) const;
+    QString collectionLibraryPath(const QString &id) const;
+    BookDatabase *databaseAt(int slot);
+    const BookDatabase *databaseAt(int slot) const;
+    BookDatabase *databaseOf(const BookRecord &book) { return databaseAt(book.collection); }
+    int groupIdIn(BookDatabase *database, int activeGroupId, bool create);
+    // Copies files into the active collection's library folder and indexes them.
+    void importPaths(const QStringList &paths);
+    void openBook(const BookRecord &book);
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
     void fillLibraryFilter(BookFilter &filter) const;
     void setFiltersFrom(const BookFilter &filter);
     void userDataChanged();
     void checkLibraryLocation();
     QList<BookRecord> selectedBooks() const;
-    QStringList selectedKeys() const;
+    // Selected books grouped by collection slot → their book keys.
+    QHash<int, QStringList> selectedKeysBySlot() const;
     QVector<int> selectedIds() const;
     QString tr2(const char *key) const;
     void showEvent(QShowEvent *event) override;
@@ -152,12 +185,17 @@ private:
     QComboBox *m_presetCombo = nullptr;
     QPushButton *m_savePresetButton = nullptr;
     QPushButton *m_deletePresetButton = nullptr;
-    QComboBox *m_profileCombo = nullptr;
-    QLabel *m_profileLabel = nullptr;
+    QComboBox *m_collectionCombo = nullptr;
+    QLabel *m_collectionLabel = nullptr;
+    QToolButton *m_collectionsButton = nullptr;
+    QMenu *m_collectionsMenu = nullptr;
+    QComboBox *m_folderCombo = nullptr;
+    // Visible collections besides the active one: model slot i + 1.
+    QStringList m_extraIds;
+    std::vector<std::unique_ptr<BookDatabase>> m_extraDatabases;
     QSplitter *m_splitter = nullptr;
     BookDetailsPanel *m_detailsPanel = nullptr;
     QMenu *m_toolsMenu = nullptr;
-    QMenu *m_profileMenu = nullptr;
     QList<QPair<QAction *, QString>> m_translatedActions;  // action, text key
     QLabel *m_statusLabel = nullptr;
     QLabel *m_messageLabel = nullptr;
