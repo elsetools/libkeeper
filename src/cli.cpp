@@ -5,6 +5,7 @@
 #include "book_database.h"
 #include "inpx_catalog.h"
 #include "library_updater.h"
+#include "smtp_mailer.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -19,7 +20,7 @@ namespace {
 
 const QStringList kCommands{QStringLiteral("--update"), QStringLiteral("--rebuild"), QStringLiteral("--import-inpx"),
                             QStringLiteral("--verify-inpx"), QStringLiteral("--vacuum"), QStringLiteral("--sync-inpx"), QStringLiteral("--genres-json"),
-                            QStringLiteral("--help")};
+                            QStringLiteral("--send-mail"), QStringLiteral("--help")};
 
 QTextStream &out()
 {
@@ -43,6 +44,9 @@ int usage()
              "  fb2lib --vacuum <db.sqlite>\n"
              "  fb2lib --sync-inpx <db.sqlite> [--force]  (enrich from the newest .inpx next to the library)\n"
              "  fb2lib --genres-json            (genre names en/ru/be as JSON, for the web UI)\n"
+             "  fb2lib --send-mail --host <smtp> [--port N] [--security starttls|ssl|none] [--user U]\n"
+             "         --from <addr> --to <addr> [--subject S] [--convert] [--timeout SEC] <file>...\n"
+             "         (password from env FB2LIB_SMTP_PASSWORD; --convert = subject \"convert\" for PDF)\n"
              "Output: PROGRESS <done> <total>, STAGE <name> <done> <total>, WARNING <text>,\n"
              "        DONE books=<n> files=<n> removed=<n> warnings=<n>\n";
     err().flush();
@@ -85,6 +89,94 @@ QStringList positional(const QStringList &args)
         result << arg;
     }
     return result;
+}
+
+QString stringOption(const QStringList &args, const QString &name)
+{
+    const qsizetype index = args.indexOf(name);
+    return index >= 0 && index + 1 < args.size() ? args.at(index + 1) : QString();
+}
+
+// fb2lib --send-mail ... <file>...: e-mails files (e.g. to a Kindle address) via SmtpMailer.
+int sendMail(const QStringList &args)
+{
+    static const QStringList valued{QStringLiteral("--host"),    QStringLiteral("--port"),    QStringLiteral("--security"),
+                                    QStringLiteral("--user"),    QStringLiteral("--from"),    QStringLiteral("--to"),
+                                    QStringLiteral("--subject"), QStringLiteral("--timeout")};
+    QStringList files;
+    for (qsizetype i = 2; i < args.size(); ++i) {
+        if (valued.contains(args.at(i))) {
+            ++i;
+        } else if (!args.at(i).startsWith(QStringLiteral("--"))) {
+            files << args.at(i);
+        }
+    }
+    SmtpSettings settings;
+    settings.host = stringOption(args, QStringLiteral("--host"));
+    settings.port = optionValue(args, QStringLiteral("--port"), 587);
+    const QString security = stringOption(args, QStringLiteral("--security")).toLower();
+    if (security == QStringLiteral("ssl") || security == QStringLiteral("tls")) {
+        settings.security = SmtpSettings::SslTls;
+    } else if (security == QStringLiteral("none")) {
+        settings.security = SmtpSettings::None;
+    } else if (!security.isEmpty() && security != QStringLiteral("starttls")) {
+        return usage();
+    }
+    settings.user = stringOption(args, QStringLiteral("--user"));
+    settings.password = qEnvironmentVariable("FB2LIB_SMTP_PASSWORD");
+    settings.from = stringOption(args, QStringLiteral("--from"));
+    settings.timeoutMs = optionValue(args, QStringLiteral("--timeout"), 60) * 1000;
+    const QString to = stringOption(args, QStringLiteral("--to"));
+    if (settings.host.isEmpty() || settings.from.isEmpty() || to.isEmpty() || files.isEmpty()) {
+        return usage();
+    }
+    if (!settings.user.isEmpty() && settings.password.isEmpty()) {
+        err() << "WARNING FB2LIB_SMTP_PASSWORD is not set\n";
+    }
+
+    Mail mail;
+    mail.to = to;
+    qint64 bytes = 0;
+    for (const QString &file : std::as_const(files)) {
+        const QFileInfo info(file);
+        if (!info.isFile()) {
+            return fail(QStringLiteral("file not found: %1").arg(file));
+        }
+        bytes += info.size();
+        if (isKindleAddress(to) && !Kindle::isAcceptedFile(file)) {
+            err() << "WARNING Send to Kindle does not accept ." << info.suffix() << " (accepted: "
+                  << Kindle::acceptedFormats().join(QLatin1Char(' ')) << ")\n";
+        }
+        mail.attachments << Kindle::makeMail(to, file).attachments;
+    }
+    const bool convert = args.contains(QStringLiteral("--convert"));
+    mail.subject = args.contains(QStringLiteral("--subject")) ? stringOption(args, QStringLiteral("--subject"))
+                   : convert ? QStringLiteral("convert")
+                             : QFileInfo(files.first()).completeBaseName();
+    mail.body = QStringLiteral("Sent by fb2lib.");
+    if (isKindleAddress(to) && (bytes > Kindle::kMaxMailBytes || files.size() > Kindle::kMaxAttachments)) {
+        err() << "WARNING Send to Kindle accepts at most " << Kindle::kMaxAttachments << " files and 50 MB per e-mail\n";
+    }
+    err().flush();
+
+    out() << "TLS " << SmtpMailer::tlsBackendDescription() << '\n';
+    out().flush();
+    QElapsedTimer throttle;
+    throttle.start();
+    QString errorMessage;
+    const bool ok = SmtpMailer::send(settings, mail, &errorMessage, [&](qint64 sent, qint64 total) {
+        if (throttle.hasExpired(1000) || sent >= total) {
+            out() << "PROGRESS " << sent << ' ' << total << '\n';
+            out().flush();
+            throttle.restart();
+        }
+    });
+    if (!ok) {
+        return fail(errorMessage);
+    }
+    out() << "DONE sent=" << files.size() << " to=" << to << '\n';
+    out().flush();
+    return 0;
 }
 
 int syncInpx(BookDatabase &database, const QString &libraryPath, bool force)
@@ -171,12 +263,20 @@ bool Cli::isCliInvocation(int argc, char *argv[])
 {
     // Any "--option" is ours (Qt's own GUI options use a single dash), so a typo prints
     // usage instead of silently opening the GUI.
-    return argc > 1 && QString::fromLocal8Bit(argv[1]).startsWith(QStringLiteral("--"));
+    return argc > 1
+           && (QString::fromLocal8Bit(argv[1]).startsWith(QStringLiteral("--"))
+               || QString::fromLocal8Bit(argv[1]) == QStringLiteral("send-mail"));
 }
 
 int Cli::run(const QStringList &args)
 {
-    const QString command = args.value(1);
+    QString command = args.value(1);
+    if (command == QStringLiteral("send-mail")) {
+        command = QStringLiteral("--send-mail");
+    }
+    if (command == QStringLiteral("--send-mail")) {
+        return sendMail(args);
+    }
     const QStringList params = positional(args);
 
     if (command == QStringLiteral("--genres-json")) {
