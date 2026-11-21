@@ -1542,6 +1542,8 @@ void MainWindow::restoreUiState()
         select(m_libRateCombo, extra.libRateMin);
         select(m_myRatingCombo, extra.userRatingMin);
         select(m_readCombo, extra.readState);
+        select(m_alsoInCombo, extra.alsoInState);
+        m_fullTextEdit->setText(extra.fullText);
         m_addedSinceCombo->setCurrentIndex(
             qBound(0, m_settings.uiValue(QStringLiteral("filter/addedSinceIndex"), 0).toInt(), m_addedSinceCombo->count() - 1));
         // The group combo is filled once the database is open; remember the id meanwhile.

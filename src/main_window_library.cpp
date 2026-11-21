@@ -93,8 +93,13 @@ void MainWindow::buildLibraryUi(QWidget *central, QVBoxLayout *rootLayout, QHBox
     yearsLayout->addWidget(m_deletePresetButton);
 
     m_moreFiltersWidget = new QWidget(central);
-    auto *more = new QHBoxLayout(m_moreFiltersWidget);
-    more->setContentsMargins(0, 0, 0, 0);
+    // Two rows: text fields (annotation, keywords, text inside books), then the choices.
+    auto *moreRows = new QVBoxLayout(m_moreFiltersWidget);
+    moreRows->setContentsMargins(0, 0, 0, 0);
+    auto *moreText = new QHBoxLayout;
+    auto *more = new QHBoxLayout;
+    moreRows->addLayout(moreText);
+    moreRows->addLayout(more);
     m_annotationEdit = new QLineEdit(m_moreFiltersWidget);
     m_keywordsEdit = new QLineEdit(m_moreFiltersWidget);
     m_formatCombo = new QComboBox(m_moreFiltersWidget);
@@ -111,13 +116,13 @@ void MainWindow::buildLibraryUi(QWidget *central, QVBoxLayout *rootLayout, QHBox
     m_folderCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     for (QLineEdit *edit : {m_annotationEdit, m_keywordsEdit}) {
         edit->setClearButtonEnabled(true);
-        more->addWidget(edit, 2);
+        moreText->addWidget(edit, 2);
     }
+    moreText->addWidget(m_fullTextEdit, 3);
     for (QComboBox *combo : {m_formatCombo, m_addedSinceCombo, m_libRateCombo, m_myRatingCombo, m_readCombo, m_groupCombo,
                              m_folderCombo, m_alsoInCombo}) {
         more->addWidget(combo);
     }
-    more->addWidget(m_fullTextEdit, 2);
     more->addStretch();
     m_moreFiltersWidget->setVisible(false);
     rootLayout->addWidget(m_moreFiltersWidget);
@@ -142,6 +147,7 @@ void MainWindow::buildLibraryUi(QWidget *central, QVBoxLayout *rootLayout, QHBox
     addAction(m_toolsMenu, "tools.import_files", &MainWindow::importFiles);
     addAction(m_toolsMenu, "suggest.menu", &MainWindow::suggestGenresForSelected);
     addAction(m_toolsMenu, "identical.menu", &MainWindow::findIdenticalFiles);
+    addAction(m_toolsMenu, "fulltext.menu", &MainWindow::showFullTextDialog);
     addAction(m_toolsMenu, "kindle.settings_menu", &MainWindow::editKindleSettings);
     addAction(m_toolsMenu, "tools.sync_inpx", &MainWindow::syncInpxNow);
     addAction(m_toolsMenu, "tools.relocate", &MainWindow::relocateLibrary);
@@ -177,6 +183,11 @@ void MainWindow::buildLibraryUi(QWidget *central, QVBoxLayout *rootLayout, QHBox
         }
     });
     connect(m_fullTextEdit, &QLineEdit::returnPressed, this, &MainWindow::applyFilters);
+    connect(m_fullTextEdit, &QLineEdit::textChanged, this, [this](const QString &text) {
+        if (text.isEmpty()) {
+            applyFilters();  // the clear button
+        }
+    });
     connect(m_moreFiltersButton, &QToolButton::toggled, this, [this](bool on) {
         m_moreFiltersWidget->setVisible(on);
         m_moreFiltersButton->setArrowType(on ? Qt::UpArrow : Qt::DownArrow);
@@ -551,6 +562,7 @@ void MainWindow::onCurrentBookChanged()
         m_detailsPanel->setCollectionName(m_model->sourceCount() > 1 ? m_model->sourceName(slot) : QString());
         m_detailsPanel->setFormats(book.formats.isEmpty() ? QList<BookRecord>() : database->formatSiblings(id));
         m_detailsPanel->setAlsoIn(alsoInText(book, true));
+        m_detailsPanel->setTextHits(fullTextHitsHtml(book));
         m_detailsPanel->setGenreSuggestions(genreSuggestionsFor(book));
         m_detailsPanel->showBook(book);
     } else {

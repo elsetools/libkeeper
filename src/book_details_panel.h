@@ -29,6 +29,8 @@ public:
     void setFormats(const QList<BookRecord> &formats) { m_formats = formats; }
     // Other collections with the same book ("Librusec (fb2)"), shown as plain text.
     void setAlsoIn(const QString &text) { m_alsoIn = text; }
+    // Full-text search hits in this book (HTML: page + snippet lines), "" = none.
+    void setTextHits(const QString &html) { m_textHits = html; }
     // Genres suggested for a book without one: (code, display name, why). A click applies it.
     struct Suggestion {
         QString code;
@@ -60,6 +62,7 @@ private:
     QString m_collectionName;
     QList<BookRecord> m_formats;
     QString m_alsoIn;
+    QString m_textHits;
     QList<Suggestion> m_suggestions;
     quint64 m_coverGeneration = 0;
 

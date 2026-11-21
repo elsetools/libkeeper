@@ -236,6 +236,7 @@ void BookDetailsPanel::showBook(const BookRecord &record)
     row("table.language", record.language.toHtmlEscaped());
     row("details.added", record.addedDate);
     row("details.also_in", m_alsoIn.toHtmlEscaped());
+    row("details.text_hits", m_textHits);
     if (!record.openedAt.isEmpty()) {
         row("details.opened", record.openedAt.left(16).replace(QLatin1Char('T'), QLatin1Char(' ')));
     }

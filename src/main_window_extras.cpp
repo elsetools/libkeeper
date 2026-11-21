@@ -7,6 +7,7 @@
 #include "book_details_panel.h"
 #include "book_table_model.h"
 #include "collection_insights.h"
+#include "fulltext_index.h"
 #include "genre_catalog.h"
 #include "text_catalog.h"
 #include "zip_reader.h"
@@ -27,9 +28,14 @@
 #include <QFutureWatcher>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLineEdit>
 #include <QLocale>
 #include <QMenu>
 #include <QMessageBox>
+#include <QCheckBox>
+#include <QHBoxLayout>
+#include <QPointer>
+#include <QProgressDialog>
 #include <QPushButton>
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -210,11 +216,237 @@ std::shared_ptr<const QSet<int>> MainWindow::intersectIds(const std::shared_ptr<
     return result;
 }
 
+FullTextIndex *MainWindow::fullTextIndexFor(int slot) const
+{
+    const BookDatabase *database = databaseAt(slot);
+    if (!database || !database->isOpen()) {
+        return nullptr;
+    }
+    const QString path = database->databasePath();
+    if (auto it = m_fullTextIndexes.constFind(path); it != m_fullTextIndexes.constEnd()) {
+        return it->get();
+    }
+    // Searching never creates an index file; Tools → Full-text index does.
+    if (!QFileInfo::exists(FullTextIndex::indexPathFor(path))) {
+        return nullptr;
+    }
+    auto index = std::make_shared<FullTextIndex>();
+    if (!index->open(path)) {
+        return nullptr;
+    }
+    m_fullTextIndexes.insert(path, index);
+    return index.get();
+}
+
 std::shared_ptr<const QSet<int>> MainWindow::fullTextIds(int slot, const QString &query) const
 {
-    Q_UNUSED(slot);
-    Q_UNUSED(query);
-    return nullptr;  // wired to the full-text index below
+    static const auto none = std::make_shared<const QSet<int>>();
+    FullTextIndex *index = fullTextIndexFor(slot);
+    if (!index) {
+        return none;  // no index for this collection: nothing matches
+    }
+    const QString key = index->indexPath() + QLatin1Char('\n') + query;
+    if (auto it = m_fullTextCache.constFind(key); it != m_fullTextCache.constEnd()) {
+        return *it;
+    }
+    QString error;
+    auto ids = std::make_shared<const QSet<int>>(index->matchingBookIds(query, &error));
+    if (!error.isEmpty()) {
+        const_cast<MainWindow *>(this)->updateStatus(error);
+    }
+    m_fullTextCache.insert(key, ids);
+    return ids;
+}
+
+QString MainWindow::fullTextHitsHtml(const BookRecord &book) const
+{
+    const QString query = m_fullTextEdit ? m_fullTextEdit->text().trimmed() : QString();
+    FullTextIndex *index = query.isEmpty() ? nullptr : fullTextIndexFor(book.collection);
+    if (!index) {
+        return {};
+    }
+    QStringList keys{book.bookKey};
+    if (!book.formats.isEmpty()) {
+        if (const BookDatabase *database = databaseAt(book.collection)) {
+            for (const BookRecord &file : database->formatSiblings(book.id)) {
+                if (!keys.contains(file.bookKey)) {
+                    keys << file.bookKey;
+                }
+            }
+        }
+    }
+    QStringList lines;
+    int total = 0;
+    for (const QString &key : std::as_const(keys)) {
+        const QList<FullTextHit> hits = index->searchInBook(key, query, 200);
+        total += int(hits.size());
+        for (const FullTextHit &hit : hits) {
+            if (lines.size() >= 6) {
+                break;
+            }
+            const QString where = hit.page > 0 ? tr2("fulltext.page").arg(hit.page) : hit.format.toUpper();
+            lines << QStringLiteral("<i>%1</i>: %2").arg(where.toHtmlEscaped(), FullTextIndex::snippetToHtml(hit.snippet));
+        }
+    }
+    if (total == 0) {
+        return {};
+    }
+    QString html = lines.join(QStringLiteral("<br>"));
+    if (total > lines.size()) {
+        html += QStringLiteral("<br>") + tr2("fulltext.more").arg(total - lines.size());
+    }
+    return html;
+}
+
+void MainWindow::showFullTextDialog()
+{
+    if (!m_database.isOpen()) {
+        return;
+    }
+    QString why;
+    if (!FullTextIndex::isAvailable(&why)) {
+        QMessageBox::warning(this, tr2("fulltext.title"), tr2("fulltext.unavailable").arg(why));
+        return;
+    }
+    const QString id = m_settings.currentCollection();
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr2("fulltext.title"));
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *hint = new QLabel(tr2("fulltext.hint").arg(m_settings.collectionName(id)), &dialog);
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+    // Current state of the index.
+    QString state = tr2("fulltext.no_index");
+    if (QFileInfo::exists(FullTextIndex::indexPathFor(m_database.databasePath()))) {
+        FullTextIndex index;
+        if (index.open(m_database.databasePath())) {
+            const FullTextCounts counts = index.counts();
+            state = tr2("fulltext.state")
+                        .arg(counts.withText)
+                        .arg(counts.documents)
+                        .arg(counts.noText)
+                        .arg(QLocale().toString(counts.pages))
+                        .arg(QLocale().formattedDataSize(counts.fileSize));
+        }
+    }
+    layout->addWidget(new QLabel(state, &dialog));
+    const QStringList chosen = m_settings.collectionValue(id, QStringLiteral("fulltextFormats"),
+                                                          FullTextIndex::defaultFormats()).toStringList();
+    QList<QCheckBox *> boxes;
+    auto *formats = new QHBoxLayout;
+    for (const QString &format : FullTextIndex::supportedFormats()) {
+        auto *box = new QCheckBox(format.toUpper(), &dialog);
+        box->setChecked(chosen.contains(format));
+        box->setProperty("format", format);
+        boxes << box;
+        formats->addWidget(box);
+    }
+    formats->addStretch();
+    layout->addLayout(formats);
+    auto *note = new QLabel(tr2("fulltext.formats_note"), &dialog);
+    note->setWordWrap(true);
+    layout->addWidget(note);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
+    QPushButton *start = buttons->addButton(tr2("fulltext.start"), QDialogButtonBox::AcceptRole);
+    QPushButton *clear = buttons->addButton(tr2("fulltext.clear"), QDialogButtonBox::DestructiveRole);
+    start->setDefault(true);
+    start->setEnabled(!m_fullTextRunning);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(clear, &QPushButton::clicked, &dialog, [&]() {
+        if (QMessageBox::question(&dialog, tr2("fulltext.title"), tr2("fulltext.clear_confirm")) != QMessageBox::Yes) {
+            return;
+        }
+        m_fullTextIndexes.remove(m_database.databasePath());
+        m_fullTextCache.clear();
+        FullTextIndex index;
+        if (index.open(m_database.databasePath())) {
+            index.clear();
+        }
+        dialog.reject();
+    });
+    layout->addWidget(buttons);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    QStringList selected;
+    for (QCheckBox *box : std::as_const(boxes)) {
+        if (box->isChecked()) {
+            selected << box->property("format").toString();
+        }
+    }
+    m_settings.setCollectionValue(id, QStringLiteral("fulltextFormats"), selected);
+    startFullTextIndexing(m_database.databasePath(), selected, false);
+}
+
+void MainWindow::startFullTextIndexing(const QString &databasePath, const QStringList &formats, bool quiet)
+{
+    if (m_fullTextRunning || formats.isEmpty()) {
+        return;
+    }
+    m_fullTextRunning = true;
+    m_fullTextCancel = std::make_shared<std::atomic_bool>(false);
+    const auto cancel = m_fullTextCancel;
+    QPointer<QProgressDialog> progress;
+    if (!quiet) {
+        progress = new QProgressDialog(tr2("fulltext.running").arg(0).arg(0).arg(QString()), tr2("settings.cancel"), 0, 0, this);
+        progress->setWindowTitle(tr2("fulltext.title"));
+        progress->setWindowModality(Qt::NonModal);  // keep working while the index is built
+        progress->setMinimumDuration(0);
+        progress->setAttribute(Qt::WA_DeleteOnClose);
+        connect(progress, &QProgressDialog::canceled, this, [cancel]() { cancel->store(true); });
+        progress->show();
+    }
+    const QString name = QFileInfo(databasePath).completeBaseName();
+    auto *watcher = new QFutureWatcher<FullTextStats>(this);
+    connect(watcher, &QFutureWatcher<FullTextStats>::finished, this, [this, watcher, progress]() {
+        const FullTextStats stats = watcher->result();
+        watcher->deleteLater();
+        m_fullTextRunning = false;
+        if (progress) {
+            progress->close();
+        }
+        m_fullTextCache.clear();
+        if (!stats.error.isEmpty()) {
+            updateStatus(stats.error);
+        } else {
+            updateStatus(tr2("fulltext.done").arg(stats.indexed).arg(stats.noText).arg(stats.unchanged)
+                             .arg(stats.elapsedMs / 1000));
+        }
+        if (m_fullTextEdit && !m_fullTextEdit->text().trimmed().isEmpty()) {
+            m_model->refresh();
+        }
+    });
+    watcher->setFuture(QtConcurrent::run([this, databasePath, formats, cancel, progress, quiet, name,
+                                          language = m_settings.language()]() {
+        FullTextIndex index;
+        QString error;
+        if (!index.open(databasePath, &error)) {
+            FullTextStats stats;
+            stats.error = error;
+            return stats;
+        }
+        FullTextIndex::Options options;
+        options.formats = formats;
+        return index.indexBooks(
+            options,
+            [this, progress, quiet, name, language](int done, int total, const QString &title) {
+                QMetaObject::invokeMethod(this, [this, progress, quiet, name, language, done, total, title]() {
+                    const QString text = Strings::text(QStringLiteral("fulltext.running"), language)
+                                             .arg(done)
+                                             .arg(total)
+                                             .arg(title);
+                    if (progress) {
+                        progress->setMaximum(total);
+                        progress->setValue(done);
+                        progress->setLabelText(text);
+                    } else if (quiet) {
+                        updateStatus(name + QStringLiteral(": ") + text);
+                    }
+                });
+            },
+            cancel.get());
+    }));
 }
 
 // ---- genre suggestions ---------------------------------------------------------------------------
@@ -600,9 +832,9 @@ bool MainWindow::startBackgroundUpdate(const QString &collectionId, bool reportN
     connect(updater.get(), &LibraryUpdater::progress, this, [this, name](int done, int total) {
         updateStatus(tr2("watch.progress").arg(name).arg(done).arg(total));
     });
-    connect(updater.get(), &LibraryUpdater::finished, this, [this, name](const LibraryUpdater::Summary &summary) {
+    connect(updater.get(), &LibraryUpdater::finished, this, [this, name, collectionId](const LibraryUpdater::Summary &summary) {
         // Deleting the updater inside its own signal is unsafe: do it on the next turn.
-        QTimer::singleShot(0, this, [this, name, summary]() {
+        QTimer::singleShot(0, this, [this, name, summary, collectionId]() {
             m_backgroundUpdater.reset();
             m_backgroundDatabase.reset();
             if (!summary.error.isEmpty()) {
@@ -614,6 +846,15 @@ bool MainWindow::startBackgroundUpdate(const QString &collectionId, bool reportN
             populateGenreCombo();
             populateFolderCombo();
             scheduleInsightsRebuild();
+            // A collection with a full-text index keeps it current.
+            const int slot = slotOfCollection(collectionId);
+            if (const BookDatabase *database = databaseAt(slot);
+                database && QFileInfo::exists(FullTextIndex::indexPathFor(database->databasePath()))) {
+                startFullTextIndexing(database->databasePath(),
+                                      m_settings.collectionValue(collectionId, QStringLiteral("fulltextFormats"),
+                                                                 FullTextIndex::defaultFormats()).toStringList(),
+                                      true);
+            }
             if (!m_watchDirty.isEmpty()) {
                 m_watchTimer->start();
             }

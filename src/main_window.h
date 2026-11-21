@@ -42,6 +42,7 @@ class QDragEnterEvent;
 class QDropEvent;
 class QFileSystemWatcher;
 class CollectionInsights;
+class FullTextIndex;
 
 // Runs `work` on a worker thread while a modal busy dialog is shown.
 void runBusy(QWidget *parent, const QString &title, const QString &label, const std::function<void()> &work);
@@ -152,6 +153,10 @@ private:
     static std::shared_ptr<const QSet<int>> intersectIds(const std::shared_ptr<const QSet<int>> &a,
                                                          const std::shared_ptr<const QSet<int>> &b);
     std::shared_ptr<const QSet<int>> fullTextIds(int slot, const QString &query) const;
+    FullTextIndex *fullTextIndexFor(int slot) const;  // nullptr = the collection has no index
+    QString fullTextHitsHtml(const BookRecord &book) const;
+    void showFullTextDialog();
+    void startFullTextIndexing(const QString &databasePath, const QStringList &formats, bool quiet);
     QList<BookDetailsPanel::Suggestion> genreSuggestionsFor(const BookRecord &book) const;
     void applyGenreToBook(const BookRecord &book, const QString &code);
     void suggestGenresForSelected();
@@ -268,6 +273,10 @@ private:
     QSet<QString> m_watchDirty;              // collections with changed folders
     std::unique_ptr<BookDatabase> m_backgroundDatabase;    // declared before the updater: destroyed after it
     std::unique_ptr<LibraryUpdater> m_backgroundUpdater;
+    mutable QHash<QString, std::shared_ptr<FullTextIndex>> m_fullTextIndexes;     // library DB path → index
+    mutable QHash<QString, std::shared_ptr<const QSet<int>>> m_fullTextCache;    // index path + query → ids
+    bool m_fullTextRunning = false;
+    std::shared_ptr<std::atomic_bool> m_fullTextCancel;
     QPushButton *m_devicesButton = nullptr;
     QMenu *m_devicesMenu = nullptr;
     QTimer *m_deviceTimer = nullptr;
