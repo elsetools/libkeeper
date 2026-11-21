@@ -81,6 +81,11 @@ On btrfs, per-file zstd compression stores it in ≈ 236 MB (`btrfs property set
 | Full-text search (PDF/DjVu text layers) | done | `FullTextIndex`, separate `<db>.fulltext.sqlite`; Books folder: 903 of 1,701 books have text, 634 MB, searches 1–5 ms |
 | Packaging | done | AppImage (built), Windows/macOS scripts, GitHub workflow — [packaging.md](packaging.md) |
 | Column menu | done | right-click the header |
+| Collection = database | done | Collections menu (first button): new collection, open a database as a collection, update (F5), collection settings window (name, books folder, database file, auto-indexing, re-index); a moved books folder is relocated (sampled check) or re-indexed |
+| Settings in tabs | done | General (theme, language, export), E-mail (Send to Kindle), Apps (readers, converter) |
+| Device status like calibre | done | USB vendor/product ids from calibre's drivers (Linux sysfs) + mounted volumes; button always shows: none / connected (green) / plugged in but not mounted (amber, Mount via udisksctl / gio); Export → to the device; send marked books |
+| KEPUB for Kobo | done | built-in converter `kepub` (koboSpan sentences, book-columns/book-inner); Kobo devices get `.kepub.epub` from EPUB/FB2; export format too |
+| Library catalog e-book | done | `LibraryCatalog`: by author / series / genre, annotations, ≤ 2,000 covers; FB2 → EPUB/KEPUB/AZW3/MOBI; Tools, Devices menu, `--catalog` CLI; 50k books ≈ 1 s without covers |
 
 ## Web interface (Rust, `web/`) — see [web.md](web.md)
 

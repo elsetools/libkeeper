@@ -168,7 +168,8 @@ void applyKind(ReaderDevice &device, const QString &kind)
         device.booksPath = root;
         device.formats = {QStringLiteral("epub"), QStringLiteral("pdf"), QStringLiteral("mobi"), QStringLiteral("rtf"),
                           QStringLiteral("txt")};
-        device.convertTo = QStringLiteral("epub");
+        // Kobo's own reader is faster and keeps statistics/progress with KEPUB: EPUB and FB2 go as .kepub.epub.
+        device.convertTo = QStringLiteral("kepub");
     } else if (kind == QStringLiteral("pocketbook")) {
         device.booksPath = firstFolder(root, {QStringLiteral("Books"), QStringLiteral("books")}, QString());
         // PocketBook reads FB2 natively.

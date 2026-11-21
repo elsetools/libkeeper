@@ -164,6 +164,10 @@ void MainWindow::buildLibraryUi(QWidget *central, QVBoxLayout *rootLayout, QHBox
     m_toolsMenu->addSeparator();
     addAction(m_toolsMenu, "tools.statistics", &MainWindow::showStatistics);
     addAction(m_toolsMenu, "tools.export_list", &MainWindow::exportBookList);
+    {
+        QAction *catalog = m_toolsMenu->addAction(QString(), this, [this]() { createCatalog(); });
+        m_translatedActions << qMakePair(catalog, QStringLiteral("catalog.menu"));
+    }
     addAction(m_toolsMenu, "tools.export_userdata", &MainWindow::exportUserData);
     addAction(m_toolsMenu, "tools.import_userdata", &MainWindow::importUserData);
 
@@ -239,6 +243,9 @@ void MainWindow::buildLibraryUi(QWidget *central, QVBoxLayout *rootLayout, QHBox
 
 void MainWindow::retranslateLibraryUi()
 {
+    if (m_devicesMenu) {
+        updateDevicesButton();
+    }
     m_anyTextEdit->setPlaceholderText(tr2("search.any"));
     m_anyTextEdit->setToolTip(tr2("search.any_tooltip"));
     m_collectionLabel->setText(tr2("collection.label"));

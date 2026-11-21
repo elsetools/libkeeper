@@ -1,5 +1,9 @@
 #include "cli.h"
 
+#include "book_files.h"
+
+#include "library_catalog.h"
+
 #include "archive_scanner.h"
 #include "genre_catalog.h"
 #include "book_database.h"
@@ -22,7 +26,7 @@ namespace {
 const QStringList kCommands{QStringLiteral("--update"), QStringLiteral("--rebuild"), QStringLiteral("--import-inpx"),
                             QStringLiteral("--verify-inpx"), QStringLiteral("--vacuum"), QStringLiteral("--sync-inpx"), QStringLiteral("--genres-json"),
                             QStringLiteral("--send-mail"), QStringLiteral("--fulltext-index"),
-                            QStringLiteral("--fulltext-search"), QStringLiteral("--help")};
+                            QStringLiteral("--fulltext-search"), QStringLiteral("--catalog"), QStringLiteral("--help")};
 
 QTextStream &out()
 {
@@ -52,6 +56,8 @@ int usage()
              "  fb2lib --fulltext-index <db.sqlite> [--formats pdf,djvu,...] [--threads N] [--retry-failed]\n"
              "         [--pdf auto|qtpdf|pdftotext]   (index file: <db>.fulltext.sqlite)\n"
              "  fb2lib --fulltext-search <db.sqlite> <query...> [--limit N] [--per-book N] [--ids]\n"
+             "  fb2lib --catalog <db.sqlite> <out.epub|.kepub.epub|.azw3|.mobi|.fb2> [--group author|series|genre]\n"
+             "         [--author A] [--genre G] [--title T] [--lang en|ru|be] [--limit N] [--covers] [--no-annotations]\n"
              "Output: PROGRESS <done> <total>, STAGE <name> <done> <total>, WARNING <text>,\n"
              "        DONE books=<n> files=<n> removed=<n> warnings=<n>\n";
     err().flush();
@@ -356,6 +362,85 @@ int runFullText(const QString &command, const QStringList &args)
     return 0;
 }
 
+// fb2lib --catalog <db> <out> ...: a catalog of (filtered) books as an e-book (LibraryCatalog).
+int runCatalog(const QStringList &args)
+{
+    QStringList params;
+    for (qsizetype i = 2; i < args.size(); ++i) {
+        const QString &arg = args.at(i);
+        if (arg == QStringLiteral("--covers") || arg == QStringLiteral("--no-annotations")) {
+            continue;
+        }
+        if (arg.startsWith(QStringLiteral("--"))) {
+            ++i;
+            continue;
+        }
+        params << arg;
+    }
+    if (params.size() < 2) {
+        return usage();
+    }
+    const QString dbPath = params.at(0);
+    const QString output = params.at(1);
+    BookDatabase database;
+    QString error;
+    if (!QFileInfo::exists(dbPath) || !database.open(dbPath, &error)) {
+        return fail(error.isEmpty() ? QStringLiteral("database not found: %1").arg(dbPath) : error);
+    }
+    if (database.needsMigration()) {
+        return fail(QStringLiteral("the database needs migration: open it in the app or run --update first"));
+    }
+    BookFilter filter;
+    filter.author = stringOption(args, QStringLiteral("--author"));
+    filter.genre = stringOption(args, QStringLiteral("--genre"));
+    QVector<int> ids = database.queryBookIds(filter, BookDatabase::AuthorColumn, Qt::AscendingOrder, &error);
+    const int limit = optionValue(args, QStringLiteral("--limit"), 0);
+    if (limit > 0 && ids.size() > limit) {
+        ids.resize(limit);
+    }
+    QElapsedTimer timer;
+    timer.start();
+    QList<BookRecord> books;
+    for (qsizetype start = 0; start < ids.size(); start += 5000) {
+        const QVector<int> chunk = ids.mid(start, 5000);
+        const QHash<int, BookRecord> records = database.loadBooksByIds(chunk, &error);
+        for (int id : chunk) {
+            if (records.contains(id)) {
+                books << records.value(id);
+            }
+        }
+    }
+    const qint64 readMs = timer.restart();
+    LibraryCatalog::Options options;
+    options.title = stringOption(args, QStringLiteral("--title"));
+    options.grouping = LibraryCatalog::groupingFromString(stringOption(args, QStringLiteral("--group")));
+    const QString lang = stringOption(args, QStringLiteral("--lang"));
+    options.language = lang == QStringLiteral("ru")   ? AppLanguage::Russian
+                       : lang == QStringLiteral("be") ? AppLanguage::Belarusian
+                                                      : AppLanguage::English;
+    options.includeAnnotations = !args.contains(QStringLiteral("--no-annotations"));
+    options.includeCovers = args.contains(QStringLiteral("--covers"));
+    LibraryCatalog::Callbacks callbacks;
+    if (options.includeCovers) {
+        callbacks.coverImage = [](const BookRecord &book) { return BookFiles::coverBytes(book, 600); };
+    }
+    const QString lower = output.toLower();
+    const QString format = lower.endsWith(QStringLiteral(".kepub.epub")) ? QStringLiteral("kepub")
+                                                                          : QFileInfo(output).suffix().toLower();
+    const QByteArray bytes = LibraryCatalog::build(books, options, callbacks, format, &error);
+    if (bytes.isEmpty()) {
+        return fail(error);
+    }
+    QFile file(output);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size()) {
+        return fail(file.errorString());
+    }
+    out() << "DONE books=" << books.size() << " bytes=" << bytes.size() << " read_ms=" << readMs
+          << " build_ms=" << timer.elapsed() << "\n";
+    out().flush();
+    return 0;
+}
+
 int migrateWithOutput(BookDatabase &database)
 {
     QString errorMessage;
@@ -415,6 +500,9 @@ int Cli::run(const QStringList &args)
     const int threads = optionValue(args, QStringLiteral("--threads"), qMax(1, QThread::idealThreadCount()));
     if (!kCommands.contains(command) || command == QStringLiteral("--help") || params.isEmpty()) {
         return usage();
+    }
+    if (command == QStringLiteral("--catalog")) {
+        return runCatalog(args);
     }
     if (command == QStringLiteral("--fulltext-index") || command == QStringLiteral("--fulltext-search")) {
         return runFullText(command, args);

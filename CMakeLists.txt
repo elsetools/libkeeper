@@ -88,6 +88,7 @@ set(FB2LIB_APP_SOURCES
     src/main_window_extras.cpp
     src/main_window_kindle.cpp
     src/main_window_devices.cpp
+    src/main_window_catalog.cpp
     src/settings_dialog.cpp
 )
 qt_add_executable(fb2lib ${FB2LIB_APP_SOURCES})

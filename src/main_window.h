@@ -186,6 +186,8 @@ private:
     void sendSelectedToDevice(const ReaderDevice &device);
     void sendBooksToDevice(const ReaderDevice &device, const QList<BookRecord> &books);
     void updateDevicesButton();
+    // Library catalog as an e-book; with a device, it is sent there in the device's format.
+    void createCatalog(const ReaderDevice *device = nullptr);
     void showBooksOnDevice(const ReaderDevice &device);
     QStringList libraryFoldersOfCollections() const;
     // Send to Kindle (main_window_kindle.cpp)
@@ -288,6 +290,7 @@ private:
     QMenu *m_devicesMenu = nullptr;
     QTimer *m_deviceTimer = nullptr;
     QList<ReaderDevice> m_devices;
+    QList<UsbReader> m_unmountedReaders;  // plugged in (USB ids) but not mounted
     bool m_queryRunning = false;
     qint64 m_lastQueryMs = -1;
 };

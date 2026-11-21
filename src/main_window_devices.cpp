@@ -55,12 +55,12 @@ void MainWindow::setupDeviceWatching()
 {
     m_devicesMenu = new QMenu(m_devicesButton);
     m_devicesButton->setMenu(m_devicesMenu);
-    m_devicesButton->setVisible(false);
     connect(m_devicesMenu, &QMenu::aboutToShow, this, &MainWindow::populateDevicesMenu);
     m_deviceTimer = new QTimer(this);
     m_deviceTimer->setInterval(kDevicePollMs);
     connect(m_deviceTimer, &QTimer::timeout, this, &MainWindow::refreshDevices);
     m_deviceTimer->start();
+    updateDevicesButton();
     QTimer::singleShot(500, this, &MainWindow::refreshDevices);
 }
 
@@ -78,8 +78,15 @@ QStringList MainWindow::libraryFoldersOfCollections() const
 
 void MainWindow::refreshDevices()
 {
-    // Detection only stats a few folders per volume; it runs in the GUI thread.
+    // Like calibre: USB vendor/product ids say an e-reader or phone is plugged in (even before it
+    // is mounted); the mounted volumes say where its books go. Both only read a few small files.
     const QList<ReaderDevice> devices = ReaderDevices::detect(libraryFoldersOfCollections());
+    QList<UsbReader> unmounted;
+    for (const UsbReader &reader : ReaderDevices::usbReaders()) {
+        if (!reader.mounted) {
+            unmounted << reader;
+        }
+    }
     QStringList before, after;
     for (const ReaderDevice &device : std::as_const(m_devices)) {
         before << device.rootPath;
@@ -90,27 +97,76 @@ void MainWindow::refreshDevices()
             updateStatus(tr2("device.connected").arg(device.name));
         }
     }
-    m_devices = devices;
-    if (before != after || m_devicesButton->isVisible() != !devices.isEmpty()) {
-        m_devicesButton->setVisible(!devices.isEmpty());
-        m_devicesButton->setText(devices.size() == 1 ? devices.first().name : tr2("device.button").arg(devices.size()));
-        m_devicesButton->setToolTip(tr2("device.button_tooltip"));
+    for (const ReaderDevice &device : std::as_const(m_devices)) {
+        if (!after.contains(device.rootPath)) {
+            updateStatus(tr2("device.disconnected").arg(device.name));
+        }
     }
+    QStringList unmountedBefore, unmountedAfter;
+    for (const UsbReader &reader : std::as_const(m_unmountedReaders)) {
+        unmountedBefore << reader.sysPath;
+    }
+    for (const UsbReader &reader : std::as_const(unmounted)) {
+        unmountedAfter << reader.sysPath;
+        if (!unmountedBefore.contains(reader.sysPath) && devices.isEmpty()) {
+            updateStatus(tr2("device.not_mounted_status").arg(reader.name));
+        }
+    }
+    const bool changed = before != after || unmountedBefore != unmountedAfter;
+    m_devices = devices;
+    m_unmountedReaders = unmounted;
+    if (changed) {
+        updateDevicesButton();
+    }
+}
+
+void MainWindow::updateDevicesButton()
+{
+    QString text;
+    QStringList tips;
+    for (const ReaderDevice &device : std::as_const(m_devices)) {
+        tips << (device.bytesFree >= 0 ? tr2("device.free").arg(device.name, freeSpaceText(device)) : device.name);
+    }
+    for (const UsbReader &reader : std::as_const(m_unmountedReaders)) {
+        tips << tr2("device.not_mounted").arg(reader.name);
+    }
+    if (m_devices.size() == 1 && m_unmountedReaders.isEmpty()) {
+        text = QStringLiteral("● ") + m_devices.first().name;
+    } else if (m_devices.isEmpty() && m_unmountedReaders.size() == 1) {
+        text = QStringLiteral("○ ") + tr2("device.not_mounted").arg(m_unmountedReaders.first().name);
+    } else if (!m_devices.isEmpty() || !m_unmountedReaders.isEmpty()) {
+        text = QStringLiteral("● ") + tr2("device.button").arg(m_devices.size() + m_unmountedReaders.size());
+    } else {
+        text = tr2("device.none_button");
+        tips << tr2("device.none");
+    }
+    m_devicesButton->setText(text);
+    m_devicesButton->setToolTip(tr2("device.button_tooltip") + QStringLiteral("\n\n") + tips.join(QLatin1Char('\n')));
+    // Connected: green; plugged in but not mounted: amber; nothing: the normal look.
+    m_devicesButton->setStyleSheet(!m_devices.isEmpty()            ? QStringLiteral("QPushButton { color: #2e7d32; font-weight: bold; }")
+                                   : !m_unmountedReaders.isEmpty() ? QStringLiteral("QPushButton { color: #b26a00; }")
+                                                                   : QString());
 }
 
 void MainWindow::populateDevicesMenu()
 {
     m_devicesMenu->clear();
     const int selected = int(selectedIds().size());
+    const int marked = int(m_model->checkedIds().size());
     for (const ReaderDevice &device : std::as_const(m_devices)) {
-        QMenu *menu = m_devices.size() == 1 ? m_devicesMenu : m_devicesMenu->addMenu(device.name);
+        QMenu *menu = m_devices.size() == 1 && m_unmountedReaders.isEmpty() ? m_devicesMenu
+                                                                             : m_devicesMenu->addMenu(device.name);
         QAction *title = menu->addAction(device.bytesFree >= 0
                                              ? tr2("device.free").arg(device.name, freeSpaceText(device))
                                              : device.name);
         title->setEnabled(false);
+        QAction *sendMarked = menu->addAction(tr2("device.send_marked").arg(marked), this,
+                                              [this, device]() { sendBooksToDevice(device, markedBooks()); });
+        sendMarked->setEnabled(marked > 0);
         QAction *send = menu->addAction(tr2("device.send_selected").arg(selected), this,
                                         [this, device]() { sendSelectedToDevice(device); });
         send->setEnabled(selected > 0);
+        menu->addAction(tr2("catalog.menu_device"), this, [this, device]() { createCatalog(&device); });
         menu->addAction(tr2("device.books_on"), this, [this, device]() { showBooksOnDevice(device); });
         menu->addAction(tr2("menu.show_in_folder"), this, [device]() {
             QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(device.booksPath).isDir() ? device.booksPath
@@ -130,6 +186,45 @@ void MainWindow::populateDevicesMenu()
             }
         });
     }
+    for (const UsbReader &reader : std::as_const(m_unmountedReaders)) {
+        QAction *title = m_devicesMenu->addAction(tr2("device.not_mounted").arg(reader.name));
+        title->setEnabled(false);
+        m_devicesMenu->addAction(tr2("device.mount").arg(reader.name), this, [this, reader]() {
+            QString mountPoint, error;
+            QApplication::setOverrideCursor(Qt::WaitCursor);
+            const bool ok = ReaderDevices::mount(reader, &mountPoint, &error);
+            QApplication::restoreOverrideCursor();
+            if (!ok) {
+                QMessageBox::warning(this, tr2("device.title"), tr2("device.mount_failed").arg(reader.name, error));
+            }
+            refreshDevices();
+        });
+        if (reader.mtpOnly) {
+            auto *hint = m_devicesMenu->addAction(tr2("device.mtp_hint"));
+            hint->setEnabled(false);
+        }
+    }
+    if (m_devices.isEmpty() && m_unmountedReaders.isEmpty()) {
+        QAction *none = m_devicesMenu->addAction(tr2("device.none"));
+        none->setEnabled(false);
+    }
+    m_devicesMenu->addSeparator();
+    QAction *toFolder = m_devicesMenu->addAction(tr2("device.send_marked_folder").arg(marked), this, [this]() {
+        const QString folder = QFileDialog::getExistingDirectory(
+            this, tr2("device.choose_folder"), m_settings.uiValue(QStringLiteral("device/lastFolder")).toString());
+        if (folder.isEmpty()) {
+            return;
+        }
+        m_settings.setUiValue(QStringLiteral("device/lastFolder"), folder);
+        ReaderDevice device = ReaderDevices::identify(folder);
+        device.booksPath = folder;
+        sendBooksToDevice(device, markedBooks());
+    });
+    toFolder->setEnabled(marked > 0);
+    m_devicesMenu->addAction(tr2("device.check_again"), this, [this]() {
+        refreshDevices();
+        updateDevicesButton();
+    });
 }
 
 void MainWindow::addDeviceActions(QMenu &menu)
@@ -242,6 +337,14 @@ void MainWindow::sendBooksToDevice(const ReaderDevice &device, const QList<BookR
             job.source = files.first();
             job.target = job.source.format;
         } else {
+            // Kobo: EPUB and FB2 become KEPUB before any other format is considered.
+            if (device.convertTo == QStringLiteral("kepub")) {
+                const BookRecord source = BookFiles::exportSource(files, QStringLiteral("epub"));
+                if (source.format == QStringLiteral("fb2") || source.format == QStringLiteral("epub")) {
+                    job.source = source;
+                    job.target = device.convertTo;
+                }
+            }
             for (const QString &wanted : device.formats) {
                 for (const BookRecord &file : std::as_const(files)) {
                     if (job.target.isEmpty() && file.format == wanted) {
