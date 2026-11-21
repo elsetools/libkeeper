@@ -133,6 +133,7 @@ private:
     void populatePresets();
     void populateCollections();
     void populateCollectionsMenu();
+    void updateCollectionsButton();
     void populateFolderCombo();
     // Opens the visible collections other than the active one and hands them to the model.
     void openExtraCollections();

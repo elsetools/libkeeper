@@ -69,8 +69,9 @@ void MainWindow::buildLibraryUi(QWidget *central, QVBoxLayout *rootLayout, QHBox
     m_anyTextEdit->setClearButtonEnabled(true);
     m_anyTextEdit->setMinimumWidth(320);
     buttonLayout->addWidget(m_anyTextEdit, 2);
-    buttonLayout->addWidget(m_collectionLabel);
-    buttonLayout->addWidget(m_collectionCombo);
+    // The active collection is chosen from the Collections menu; the combo only keeps the list.
+    m_collectionLabel->hide();
+    m_collectionCombo->hide();
     // Collections come first: create/open/update a collection's database, its settings, which are shown.
     buttonLayout->insertWidget(0, m_collectionsButton);
     auto *updateShortcut = new QShortcut(QKeySequence(Qt::Key_F5), this);
@@ -112,7 +113,9 @@ void MainWindow::buildLibraryUi(QWidget *central, QVBoxLayout *rootLayout, QHBox
     m_addedSinceCombo = new QComboBox(m_moreFiltersWidget);
     m_libRateCombo = new QComboBox(m_moreFiltersWidget);
     m_myRatingCombo = new QComboBox(m_moreFiltersWidget);
-    m_readCombo = new QComboBox(m_moreFiltersWidget);
+    // Read / unread / opened in the app: always shown, next to "hide duplicates".
+    m_readCombo = new QComboBox(central);
+    yearsLayout->insertWidget(yearsLayout->indexOf(m_moreFiltersButton), m_readCombo);
     m_groupCombo = new QComboBox(m_moreFiltersWidget);
     m_folderCombo = new QComboBox(m_moreFiltersWidget);
     m_alsoInCombo = new QComboBox(m_moreFiltersWidget);
@@ -125,7 +128,7 @@ void MainWindow::buildLibraryUi(QWidget *central, QVBoxLayout *rootLayout, QHBox
         moreText->addWidget(edit, 2);
     }
     moreText->addWidget(m_fullTextEdit, 3);
-    for (QComboBox *combo : {m_formatCombo, m_addedSinceCombo, m_libRateCombo, m_myRatingCombo, m_readCombo, m_groupCombo,
+    for (QComboBox *combo : {m_formatCombo, m_addedSinceCombo, m_libRateCombo, m_myRatingCombo, m_groupCombo,
                              m_folderCombo, m_alsoInCombo}) {
         more->addWidget(combo);
     }
@@ -249,7 +252,7 @@ void MainWindow::retranslateLibraryUi()
     m_anyTextEdit->setPlaceholderText(tr2("search.any"));
     m_anyTextEdit->setToolTip(tr2("search.any_tooltip"));
     m_collectionLabel->setText(tr2("collection.label"));
-    m_collectionsButton->setText(tr2("collection.menu"));
+    updateCollectionsButton();
     m_collectionsButton->setToolTip(tr2("collection.menu_tooltip"));
     m_folderCombo->setToolTip(tr2("filter.folder_tooltip"));
     m_moreFiltersButton->setText(tr2("filter.more"));
@@ -387,7 +390,7 @@ void MainWindow::setFiltersFrom(const BookFilter &filter)
     select(m_alsoInCombo, filter.alsoInState);
     m_fullTextEdit->setText(filter.fullText);
     const bool moreUsed = !filter.annotation.isEmpty() || !filter.keywords.isEmpty() || !filter.format.isEmpty()
-        || days > 0 || filter.libRateMin > 0 || filter.userRatingMin > 0 || filter.readState > 0 || filter.groupId > 0
+        || days > 0 || filter.libRateMin > 0 || filter.userRatingMin > 0 || filter.groupId > 0
         || !filter.folder.isEmpty() || filter.alsoInState > 0 || !filter.fullText.isEmpty();
     if (moreUsed) {
         m_moreFiltersButton->setChecked(true);

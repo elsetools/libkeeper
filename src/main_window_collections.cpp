@@ -24,6 +24,7 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QMenu>
+#include <QPushButton>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QSqlDatabase>
@@ -204,9 +205,20 @@ void MainWindow::populateCollections()
         m_collectionCombo->addItem(m_settings.collectionName(id), id);
     }
     m_collectionCombo->setCurrentIndex(qMax(0, m_collectionCombo->findData(m_settings.currentCollection())));
-    const bool several = m_collectionCombo->count() > 1;
-    m_collectionCombo->setVisible(several);
-    m_collectionLabel->setVisible(several);
+    updateCollectionsButton();
+}
+
+// "Collections" — or, with several, "Collections: <active>", since the button is where they are switched.
+void MainWindow::updateCollectionsButton()
+{
+    if (!m_collectionsButton) {
+        return;
+    }
+    QString text = tr2("collection.menu");
+    if (m_collectionCombo && m_collectionCombo->count() > 1) {
+        text += QStringLiteral(": ") + m_settings.collectionName(m_settings.currentCollection());
+    }
+    m_collectionsButton->setText(text);
 }
 
 void MainWindow::populateCollectionsMenu()
