@@ -24,3 +24,13 @@
 /web/target/
 other
 /.claude/worktrees/
+
+# packaging output and caches (never commit binaries / AppImages)
+/dist/
+/build-appimage/
+/build-macos/
+/build-windows-*/
+/packaging/.cache/
+*.AppImage
+*.dmg
+squashfs-root/
