@@ -9,7 +9,7 @@ set(CMAKE_AUTOUIC ON)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Gui Widgets Sql Test Concurrent)
+find_package(Qt6 REQUIRED COMPONENTS Gui Widgets Sql Network Concurrent Test)
 find_package(ZLIB REQUIRED)
 # QtPdf (optional): PDF covers and a metadata fallback for damaged / encrypted PDFs.
 find_package(Qt6 OPTIONAL_COMPONENTS Pdf)
@@ -53,11 +53,12 @@ add_library(fb2lib_core STATIC
     src/library_updater.cpp
     src/scan_distribution.cpp
     src/scan_worker.cpp
+    src/smtp_mailer.cpp
     src/text_catalog.cpp
     src/zip_reader.cpp
 )
 target_include_directories(fb2lib_core PUBLIC src)
-target_link_libraries(fb2lib_core PUBLIC Qt6::Core Qt6::Gui Qt6::Sql ZLIB::ZLIB)
+target_link_libraries(fb2lib_core PUBLIC Qt6::Core Qt6::Gui Qt6::Sql Qt6::Network ZLIB::ZLIB)
 if(TARGET Qt6::Pdf)
     target_link_libraries(fb2lib_core PRIVATE Qt6::Pdf)
     target_compile_definitions(fb2lib_core PRIVATE FB2LIB_HAS_QTPDF)
@@ -166,3 +167,15 @@ target_link_libraries(fb2lib_document_formats_tests PRIVATE
 )
 target_include_directories(fb2lib_document_formats_tests PRIVATE src)
 add_test(NAME fb2lib_document_formats_tests COMMAND $<TARGET_FILE:fb2lib_document_formats_tests>)
+
+qt_add_executable(fb2lib_smtp_mailer_tests
+    tests/tst_smtp_mailer.cpp
+)
+target_link_libraries(fb2lib_smtp_mailer_tests PRIVATE
+    fb2lib_core
+    Qt6::Network
+    Qt6::Concurrent
+    Qt6::Test
+)
+target_include_directories(fb2lib_smtp_mailer_tests PRIVATE src)
+add_test(NAME fb2lib_smtp_mailer_tests COMMAND $<TARGET_FILE:fb2lib_smtp_mailer_tests>)
