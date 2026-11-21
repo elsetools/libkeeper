@@ -139,6 +139,7 @@ void MainWindow::buildLibraryUi(QWidget *central, QVBoxLayout *rootLayout, QHBox
     addAction(m_toolsMenu, "tools.import_files", &MainWindow::importFiles);
     addAction(m_toolsMenu, "suggest.menu", &MainWindow::suggestGenresForSelected);
     addAction(m_toolsMenu, "identical.menu", &MainWindow::findIdenticalFiles);
+    addAction(m_toolsMenu, "kindle.settings_menu", &MainWindow::editKindleSettings);
     addAction(m_toolsMenu, "tools.sync_inpx", &MainWindow::syncInpxNow);
     addAction(m_toolsMenu, "tools.relocate", &MainWindow::relocateLibrary);
     m_toolsMenu->addSeparator();
@@ -964,6 +965,7 @@ void MainWindow::showTableContextMenu(const QPoint &position)
         });
     }
     menu.addAction(tr2("menu.toggle_export"), this, &MainWindow::toggleSelectedRowsForExport);
+    menu.addAction(tr2("kindle.send"), this, &MainWindow::sendSelectedToKindle);
     QMenu *exportMenu = menu.addMenu(tr2("menu.export_as"));
     const QList<QPair<QString, QString>> formats{
         {QStringLiteral("FB2"), QStringLiteral("fb2")},

@@ -83,6 +83,7 @@ qt_add_executable(fb2lib
     src/main_window_library.cpp
     src/main_window_collections.cpp
     src/main_window_extras.cpp
+    src/main_window_kindle.cpp
     src/settings_dialog.cpp
 )
 

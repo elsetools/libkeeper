@@ -1,9 +1,36 @@
 #include "appsettings.h"
 
+#include <QDir>
+#include <QFileInfo>
+#include <QStandardPaths>
 #include <QStyle>
 
+namespace {
+
+// "sttings.ini" in the working directory (portable / development setups) when it exists,
+// FB2LIB_SETTINGS when set; otherwise the per-user config folder, so an AppImage, a macOS
+// bundle started from Finder or an installed Windows app keep their settings.
+QString settingsFilePath()
+{
+    const QString explicitPath = qEnvironmentVariable("FB2LIB_SETTINGS");
+    if (!explicitPath.isEmpty()) {
+        return explicitPath;
+    }
+    if (QFileInfo::exists(QStringLiteral("sttings.ini"))) {
+        return QStringLiteral("sttings.ini");
+    }
+    const QString folder = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+    if (folder.isEmpty()) {
+        return QStringLiteral("sttings.ini");
+    }
+    QDir().mkpath(folder);
+    return QDir(folder).filePath(QStringLiteral("settings.ini"));
+}
+
+} // namespace
+
 AppSettings::AppSettings()
-    : m_settings(QStringLiteral("sttings.ini"), QSettings::IniFormat)
+    : m_settings(settingsFilePath(), QSettings::IniFormat)
 {
 }
 

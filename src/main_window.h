@@ -166,6 +166,9 @@ private:
     // Indexes new/changed files of an open collection without a dialog (separate DB connection).
     bool startBackgroundUpdate(const QString &collectionId, bool reportNothing);
     void findIdenticalFiles();
+    // Send to Kindle (main_window_kindle.cpp)
+    bool editKindleSettings();
+    void sendSelectedToKindle();
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dropEvent(QDropEvent *event) override;
     void fillLibraryFilter(BookFilter &filter) const;
