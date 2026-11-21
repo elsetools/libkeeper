@@ -974,6 +974,29 @@ void MainWindow::exportSelectedBooks()
         updateStatus(Strings::text(QStringLiteral("message.nothing_selected"), m_settings.language()));
         return;
     }
+    // An e-reader or phone is connected: export to it or to the export folder.
+    if (!m_devices.isEmpty()) {
+        QMenu menu(this);
+        QAction *toFolder = menu.addAction(tr2("device.export_to_folder")
+                                               .arg(QDir::toNativeSeparators(m_settings.exportFolder())));
+        QList<QPair<QAction *, ReaderDevice>> targets;
+        for (const ReaderDevice &device : std::as_const(m_devices)) {
+            targets.append({menu.addAction(tr2("device.export_to").arg(device.name)), device});
+        }
+        QAction *chosen = menu.exec(m_exportButton->mapToGlobal(QPoint(0, m_exportButton->height())));
+        if (!chosen) {
+            return;
+        }
+        for (const auto &target : std::as_const(targets)) {
+            if (chosen == target.first) {
+                sendBooksToDevice(target.second, markedBooks());
+                return;
+            }
+        }
+        if (chosen != toFolder) {
+            return;
+        }
+    }
     QVector<int> ids(checked.cbegin(), checked.cend());
     std::sort(ids.begin(), ids.end());
     exportBooks(ids, m_settings.exportFormat());

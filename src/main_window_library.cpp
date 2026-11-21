@@ -509,10 +509,22 @@ QVector<int> MainWindow::selectedIds() const
 
 QList<BookRecord> MainWindow::selectedBooks() const
 {
+    return booksByIds(selectedIds());
+}
+
+QList<BookRecord> MainWindow::markedBooks() const
+{
+    const QSet<int> checked = m_model->checkedIds();
+    QVector<int> ids(checked.cbegin(), checked.cend());
+    std::sort(ids.begin(), ids.end());
+    return booksByIds(ids);
+}
+
+QList<BookRecord> MainWindow::booksByIds(const QVector<int> &ids) const
+{
     // Global ids (BookTableModel): rows may come from several collections.
     QList<BookRecord> books;
     QString error;
-    const QVector<int> ids = selectedIds();
     QHash<int, QVector<int>> idsBySlot;
     for (int id : ids) {
         idsBySlot[BookTableModel::slotOf(id)] << BookTableModel::localId(id);

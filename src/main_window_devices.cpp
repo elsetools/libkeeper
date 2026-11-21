@@ -5,6 +5,7 @@
 
 #include "book_files.h"
 #include "book_table_model.h"
+#include "ebook_converter.h"
 #include "reader_devices.h"
 #include "text_catalog.h"
 
@@ -155,7 +156,11 @@ void MainWindow::addDeviceActions(QMenu &menu)
 
 void MainWindow::sendSelectedToDevice(const ReaderDevice &device)
 {
-    const QList<BookRecord> selected = selectedBooks();
+    sendBooksToDevice(device, selectedBooks());
+}
+
+void MainWindow::sendBooksToDevice(const ReaderDevice &device, const QList<BookRecord> &selected)
+{
     if (selected.isEmpty()) {
         return;
     }
@@ -175,7 +180,7 @@ void MainWindow::sendSelectedToDevice(const ReaderDevice &device)
     } else {
         format->addItem(tr2("device.format_original"), QString());
     }
-    for (const char *value : {"epub", "azw3", "mobi", "fb2", "fb2.zip"}) {
+    for (const char *value : {"epub", "kepub", "azw3", "mobi", "fb2", "fb2.zip"}) {
         format->addItem(QString::fromLatin1(value).toUpper(), QString::fromLatin1(value));
     }
     format->setCurrentIndex(qMax(0, format->findData(m_settings.uiValue(settingsKey + QStringLiteral("/format")))));
@@ -313,7 +318,7 @@ void MainWindow::sendSelectedToDevice(const ReaderDevice &device)
             });
             const QString extension = job.target;
             const QString destination = QDir(device.booksPath).filePath(
-                ReaderDevices::deviceFileName(job.book, extension, perAuthor));
+                ReaderDevices::deviceFileName(job.book, EbookConverter::fileExtension(extension), perAuthor));
             if (QFileInfo::exists(destination)) {
                 ++result.existing;  // already sent
                 continue;

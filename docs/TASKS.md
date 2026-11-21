@@ -101,12 +101,36 @@ On btrfs, per-file zstd compression stores it in ≈ 236 MB (`btrfs property set
 v4 → v5 migration on the real DB (471k books): 1.3 s. Showing a second collection next to Librusec
 costs ≈ 0.25 s per whole-library sort (sort keys for the merge).
 
+## Ideas from calibre (not done)
+
+calibre (GPLv3, sources in `other/calibre`) has these features that fb2lib does not. Ordered by
+how useful they look for this library; effort is a rough guess.
+
+| Idea | What it gives | calibre reference | Effort |
+|---|---|---|---|
+| Metadata and cover download | fill missing authors/series/genres/annotations/covers from Google Books, Open Library; Fantlab / LitRes for Russian books; review before applying | `src/calibre/ebooks/metadata/sources/` | medium–large |
+| Tag browser / side tree | browse by author, series, genre, language, rating, group in a collapsible tree with counts; click to filter | `gui2/tag_browser/` | medium |
+| Search language | `author:Толстой and (genre:sf or rating:>=4) and not read:yes`, saved searches | `library/db/search.py` | medium |
+| Virtual libraries | a saved search shown as its own "library" tab (e.g. "unread SF") | `gui2/library/` | small (on top of presets) |
+| Highlights and notes import | Kindle "My Clippings.txt", KOReader `.sdr/metadata.*.lua`, PocketBook `books.db` → notes per book | `devices/kindle/apnx`, plugins | medium |
+| KOReader reading-progress sync | read position/percentage from KOReader sidecars (or kosync server) → Read/progress columns | KOReader plugin | medium |
+| Reading progress from devices | Kobo `KoboReader.sqlite`, PocketBook `explorer-3.db` → "read" marks | `devices/kobo/driver.py` | medium |
+| "On device" column | mark books already on the connected reader (match by title + author or file name) | `gui2/device.py` | small |
+| Kobo cover cache | write the cover thumbnails Kobo keeps in `.kobo-images` so sideloaded books show covers at once | `devices/kobo/driver.py` | small |
+| Windows MTP (WPD) | Android phones and new Kindles on Windows | `devices/mtp/windows/` | large |
+| Edit book / polish | fix EPUB metadata in the file, embed fonts, subset fonts, smarten punctuation, remove unused CSS | `ebooks/oeb/polish/` | medium–large |
+| More conversion inputs | DOCX/RTF/HTML/TXT → EPUB natively (today FB2/EPUB only) | `ebooks/conversion/plugins/` | large |
+| PDF output | print a FB2/EPUB as PDF (Qt can render HTML to PDF) | `ebooks/pdf/` | medium |
+| Wireless device connection | calibre's "smart device app" protocol, or a simple upload page in the web server for phones | `devices/smart_device_app/` | medium |
+| Content server write access | upload books and edit metadata from the browser | `srv/` | medium |
+| Duplicate finder by content | fuzzy title/author duplicates across formats and editions (we have byte-identical + "also in") | Find Duplicates plugin | small–medium |
+| News download (RSS → e-book) | periodic e-books of news sites sent to the reader | `web/feeds/` | large |
+| Custom columns | user-defined columns (text, number, yes/no, date) per collection | `library/field_metadata.py` | medium |
+| Book jacket | a first page with title, series, rating, tags and annotation inserted on conversion | `ebooks/oeb/transforms/jacket.py` | small |
+| Heuristic processing | fix broken paragraphs, scene breaks, italics in poorly made books on conversion | `ebooks/conversion/utils.py` | medium |
+
 ## Open
 
-- Ideas from calibre: metadata/cover download (Google Books, Open Library, Fantlab/LitRes), tag browser /
-  virtual libraries, search language, KOReader sync / annotations import, KEPUB for Kobo, catalog EPUB.
 - Windows MTP devices (WPD API) and Kobo cover cache are not handled.
-
 - Try the OPDS catalog (now with covers and groups) in KOReader / PocketBook / FBReader.
-- Export as EPUB needs a converter installed (Calibre's `ebook-convert`); not bundled.
 - Build and run the Docker image.

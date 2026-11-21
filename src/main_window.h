@@ -184,6 +184,8 @@ private:
     void populateDevicesMenu();
     void addDeviceActions(QMenu &menu);
     void sendSelectedToDevice(const ReaderDevice &device);
+    void sendBooksToDevice(const ReaderDevice &device, const QList<BookRecord> &books);
+    void updateDevicesButton();
     void showBooksOnDevice(const ReaderDevice &device);
     QStringList libraryFoldersOfCollections() const;
     // Send to Kindle (main_window_kindle.cpp)
@@ -196,6 +198,8 @@ private:
     void userDataChanged();
     void checkLibraryLocation();
     QList<BookRecord> selectedBooks() const;
+    QList<BookRecord> markedBooks() const;  // checked for export
+    QList<BookRecord> booksByIds(const QVector<int> &ids) const;
     // Selected books grouped by collection slot → their book keys.
     QHash<int, QStringList> selectedKeysBySlot() const;
     QVector<int> selectedIds() const;
