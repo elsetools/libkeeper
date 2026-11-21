@@ -61,9 +61,7 @@ void MainWindow::buildLibraryUi(QWidget *central, QVBoxLayout *rootLayout, QHBox
     m_collectionLabel = new QLabel(central);
     m_collectionCombo = new QComboBox(central);
     m_collectionCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-    m_collectionsButton = new QToolButton(central);
-    m_collectionsButton->setPopupMode(QToolButton::InstantPopup);
-    m_collectionsButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_collectionsButton = new QPushButton(central);
     m_collectionsMenu = new QMenu(m_collectionsButton);
     m_collectionsButton->setMenu(m_collectionsMenu);
     connect(m_collectionsMenu, &QMenu::aboutToShow, this, &MainWindow::populateCollectionsMenu);
@@ -73,7 +71,8 @@ void MainWindow::buildLibraryUi(QWidget *central, QVBoxLayout *rootLayout, QHBox
     buttonLayout->addWidget(m_anyTextEdit, 2);
     buttonLayout->addWidget(m_collectionLabel);
     buttonLayout->addWidget(m_collectionCombo);
-    buttonLayout->addWidget(m_collectionsButton);
+    // Collections sit with the other menus: Tools, Collections, Settings.
+    buttonLayout->insertWidget(buttonLayout->indexOf(m_settingsButton), m_collectionsButton);
 
     m_moreFiltersButton = new QToolButton(central);
     m_moreFiltersButton->setCheckable(true);
@@ -102,6 +101,9 @@ void MainWindow::buildLibraryUi(QWidget *central, QVBoxLayout *rootLayout, QHBox
     m_readCombo = new QComboBox(m_moreFiltersWidget);
     m_groupCombo = new QComboBox(m_moreFiltersWidget);
     m_folderCombo = new QComboBox(m_moreFiltersWidget);
+    m_alsoInCombo = new QComboBox(m_moreFiltersWidget);
+    m_fullTextEdit = new QLineEdit(m_moreFiltersWidget);
+    m_fullTextEdit->setClearButtonEnabled(true);
     m_folderCombo->setMinimumContentsLength(14);
     m_folderCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     for (QLineEdit *edit : {m_annotationEdit, m_keywordsEdit}) {
@@ -109,9 +111,10 @@ void MainWindow::buildLibraryUi(QWidget *central, QVBoxLayout *rootLayout, QHBox
         more->addWidget(edit, 2);
     }
     for (QComboBox *combo : {m_formatCombo, m_addedSinceCombo, m_libRateCombo, m_myRatingCombo, m_readCombo, m_groupCombo,
-                             m_folderCombo}) {
+                             m_folderCombo, m_alsoInCombo}) {
         more->addWidget(combo);
     }
+    more->addWidget(m_fullTextEdit, 2);
     more->addStretch();
     m_moreFiltersWidget->setVisible(false);
     rootLayout->addWidget(m_moreFiltersWidget);
@@ -134,6 +137,8 @@ void MainWindow::buildLibraryUi(QWidget *central, QVBoxLayout *rootLayout, QHBox
     };
     m_toolsMenu->addSeparator();
     addAction(m_toolsMenu, "tools.import_files", &MainWindow::importFiles);
+    addAction(m_toolsMenu, "suggest.menu", &MainWindow::suggestGenresForSelected);
+    addAction(m_toolsMenu, "identical.menu", &MainWindow::findIdenticalFiles);
     addAction(m_toolsMenu, "tools.sync_inpx", &MainWindow::syncInpxNow);
     addAction(m_toolsMenu, "tools.relocate", &MainWindow::relocateLibrary);
     m_toolsMenu->addSeparator();
@@ -157,9 +162,17 @@ void MainWindow::buildLibraryUi(QWidget *central, QVBoxLayout *rootLayout, QHBox
         applyFilters();
     });
     for (QComboBox *combo : {m_formatCombo, m_addedSinceCombo, m_libRateCombo, m_myRatingCombo, m_readCombo, m_groupCombo,
-                             m_folderCombo}) {
+                             m_folderCombo, m_alsoInCombo}) {
         connect(combo, &QComboBox::activated, this, &MainWindow::applyFilters);
     }
+    // Reading history: show the "Opened" column, most recent first.
+    connect(m_readCombo, &QComboBox::activated, this, [this]() {
+        applyColumnVisibility();
+        if (m_readCombo->currentData().toInt() == 3) {
+            m_tableView->sortByColumn(BookDatabase::OpenedColumn, Qt::DescendingOrder);
+        }
+    });
+    connect(m_fullTextEdit, &QLineEdit::returnPressed, this, &MainWindow::applyFilters);
     connect(m_moreFiltersButton, &QToolButton::toggled, this, [this](bool on) {
         m_moreFiltersWidget->setVisible(on);
         m_moreFiltersButton->setArrowType(on ? Qt::UpArrow : Qt::DownArrow);
@@ -178,6 +191,13 @@ void MainWindow::buildLibraryUi(QWidget *central, QVBoxLayout *rootLayout, QHBox
     connect(m_detailsPanel, &BookDetailsPanel::userDataChanged, this, &MainWindow::userDataChanged);
     connect(m_detailsPanel, &BookDetailsPanel::openRequested, this, &MainWindow::openCurrentBook);
     connect(m_detailsPanel, &BookDetailsPanel::editRequested, this, &MainWindow::editSelectedBooks);
+    connect(m_detailsPanel, &BookDetailsPanel::openFormatRequested, this, &MainWindow::openBook);
+    connect(m_detailsPanel, &BookDetailsPanel::applyGenreRequested, this, [this](const QString &code) {
+        const QList<BookRecord> books = selectedBooks();
+        if (!books.isEmpty()) {
+            applyGenreToBook(books.first(), code);
+        }
+    });
 
     auto *openShortcut = new QShortcut(QKeySequence(Qt::Key_Return), m_tableView);
     openShortcut->setContext(Qt::WidgetShortcut);
@@ -240,7 +260,12 @@ void MainWindow::retranslateLibraryUi()
     }
     fill(m_libRateCombo, libRates);
     fill(m_myRatingCombo, myRates);
-    fill(m_readCombo, {{tr2("filter.read_any"), 0}, {tr2("filter.read_yes"), 1}, {tr2("filter.read_no"), 2}});
+    fill(m_readCombo, {{tr2("filter.read_any"), 0}, {tr2("filter.read_yes"), 1}, {tr2("filter.read_no"), 2},
+                       {tr2("filter.read_opened"), 3}});
+    fill(m_alsoInCombo, {{tr2("filter.also_any"), 0}, {tr2("filter.also_yes"), 1}, {tr2("filter.also_no"), 2}});
+    m_alsoInCombo->setToolTip(tr2("filter.also_tooltip"));
+    m_fullTextEdit->setPlaceholderText(tr2("filter.fulltext"));
+    m_fullTextEdit->setToolTip(tr2("filter.fulltext_tooltip"));
     populateGroupCombo();
     populateFolderCombo();
     populatePresets();
@@ -270,6 +295,8 @@ void MainWindow::fillLibraryFilter(BookFilter &filter) const
         }
     }
     filter.folder = m_folderCombo->currentData().toString();
+    filter.alsoInState = m_alsoInCombo->currentData().toInt();
+    filter.fullText = m_fullTextEdit->text().trimmed();
 }
 
 void MainWindow::setFiltersFrom(const BookFilter &filter)
@@ -328,9 +355,11 @@ void MainWindow::setFiltersFrom(const BookFilter &filter)
         m_folderCombo->addItem(filter.folder, filter.folder);
     }
     select(m_folderCombo, filter.folder);
+    select(m_alsoInCombo, filter.alsoInState);
+    m_fullTextEdit->setText(filter.fullText);
     const bool moreUsed = !filter.annotation.isEmpty() || !filter.keywords.isEmpty() || !filter.format.isEmpty()
         || days > 0 || filter.libRateMin > 0 || filter.userRatingMin > 0 || filter.readState > 0 || filter.groupId > 0
-        || !filter.folder.isEmpty();
+        || !filter.folder.isEmpty() || filter.alsoInState > 0 || !filter.fullText.isEmpty();
     if (moreUsed) {
         m_moreFiltersButton->setChecked(true);
     }
@@ -516,6 +545,8 @@ void MainWindow::onCurrentBookChanged()
         m_detailsPanel->setDatabase(database);
         m_detailsPanel->setCollectionName(m_model->sourceCount() > 1 ? m_model->sourceName(slot) : QString());
         m_detailsPanel->setFormats(book.formats.isEmpty() ? QList<BookRecord>() : database->formatSiblings(id));
+        m_detailsPanel->setAlsoIn(alsoInText(book, true));
+        m_detailsPanel->setGenreSuggestions(genreSuggestionsFor(book));
         m_detailsPanel->showBook(book);
     } else {
         m_detailsPanel->clear();
@@ -569,7 +600,9 @@ void MainWindow::openBook(const BookRecord &book)
     }
     if (!started) {
         QMessageBox::warning(this, tr2("app.title"), tr2("message.open_failed").arg(path));
+        return;
     }
+    recordOpened(book);
 }
 
 void MainWindow::editSelectedBooks()
@@ -950,6 +983,9 @@ void MainWindow::showTableContextMenu(const QPoint &position)
     ratingMenu->addAction(tr2("menu.rating_none"), this, [this]() { setRatingOfSelected(0); });
     menu.addAction(tr2("menu.mark_read"), this, [this]() { setReadOfSelected(true); });
     menu.addAction(tr2("menu.mark_unread"), this, [this]() { setReadOfSelected(false); });
+    if (std::any_of(books.cbegin(), books.cend(), [](const BookRecord &book) { return !book.openedAt.isEmpty(); })) {
+        menu.addAction(tr2("menu.clear_history"), this, &MainWindow::clearHistoryOfSelected);
+    }
     QMenu *addMenu = menu.addMenu(tr2("menu.add_group"));
     QMenu *removeMenu = menu.addMenu(tr2("menu.remove_group"));
     for (const UserGroup &group : m_database.groups()) {
@@ -961,6 +997,9 @@ void MainWindow::showTableContextMenu(const QPoint &position)
     addMenu->addAction(tr2("menu.new_group"), this, &MainWindow::addSelectedToNewGroup);
     menu.addSeparator();
     menu.addAction(tr2("menu.edit"), this, &MainWindow::editSelectedBooks);
+    if (std::any_of(books.cbegin(), books.cend(), [](const BookRecord &book) { return book.genre.isEmpty(); })) {
+        menu.addAction(tr2("suggest.menu"), this, &MainWindow::suggestGenresForSelected);
+    }
     menu.addAction(tr2("menu.clear_edits"), this, &MainWindow::clearSelectedEdits);
     {
         bool oneCollection = true;

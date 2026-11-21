@@ -33,6 +33,8 @@ public:
         LocationColumn,
         FormatColumn,      // v5: "epub, pdf"
         CollectionColumn,  // which collection a row comes from (several collections shown)
+        OpenedColumn,      // when the user last opened the book from the app
+        AlsoInColumn,      // other collections that have the same book (not sortable)
         ColumnCount
     };
 
@@ -112,6 +114,9 @@ public:
     BookUserData userData(const QString &bookKey) const;
     bool setRating(const QStringList &bookKeys, int rating, QString *errorMessage);
     bool setRead(const QStringList &bookKeys, bool read, QString *errorMessage);
+    // Reading history: opened_at = now, open_count + 1 / forget the history of these books.
+    bool markOpened(const QStringList &bookKeys, QString *errorMessage);
+    bool clearOpened(const QStringList &bookKeys, QString *errorMessage);
     bool setReview(const QString &bookKey, const QString &review, QString *errorMessage);
     QList<UserGroup> groups() const;
     int createGroup(const QString &name, QString *errorMessage);   // -1 on error

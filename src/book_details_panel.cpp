@@ -72,6 +72,8 @@ BookDetailsPanel::BookDetailsPanel(const AppSettings &settings, QWidget *parent)
                 file.collection = m_record.collection;
                 emit openFormatRequested(file);
             }
+        } else if (link.startsWith(QStringLiteral("fb2lib-genre:"))) {
+            emit applyGenreRequested(link.mid(13));
         } else {
             QDesktopServices::openUrl(QUrl(link));
         }
@@ -221,9 +223,22 @@ void BookDetailsPanel::showBook(const BookRecord &record)
                                   : record.series.toHtmlEscaped());
     }
     row("table.genre", GenreCatalog::displayList(record.genre, language).toHtmlEscaped());
+    if (record.genre.isEmpty() && !m_suggestions.isEmpty()) {
+        QStringList links;
+        for (const Suggestion &suggestion : std::as_const(m_suggestions)) {
+            links << QStringLiteral("<a href=\"fb2lib-genre:%1\" title=\"%3\">%2</a>")
+                         .arg(suggestion.code.toHtmlEscaped(), suggestion.name.toHtmlEscaped(),
+                              suggestion.reason.toHtmlEscaped());
+        }
+        row("details.suggested_genre", links.join(QStringLiteral(" · ")));
+    }
     row("table.year_publication", record.yearOfPublication > 0 ? QString::number(record.yearOfPublication) : QString());
     row("table.language", record.language.toHtmlEscaped());
     row("details.added", record.addedDate);
+    row("details.also_in", m_alsoIn.toHtmlEscaped());
+    if (!record.openedAt.isEmpty()) {
+        row("details.opened", record.openedAt.left(16).replace(QLatin1Char('T'), QLatin1Char(' ')));
+    }
     if (m_formats.size() > 1) {
         // Every file of the book; a click opens that one.
         QStringList links;

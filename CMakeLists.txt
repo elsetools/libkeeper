@@ -9,7 +9,7 @@ set(CMAKE_AUTOUIC ON)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Gui Widgets Sql Test)
+find_package(Qt6 REQUIRED COMPONENTS Gui Widgets Sql Test Concurrent)
 find_package(ZLIB REQUIRED)
 # QtPdf (optional): PDF covers and a metadata fallback for damaged / encrypted PDFs.
 find_package(Qt6 OPTIONAL_COMPONENTS Pdf)
@@ -37,6 +37,8 @@ add_library(fb2lib_core STATIC
     src/book_database.cpp
     src/book_files.cpp
     src/document_formats.cpp
+    src/book_matching.cpp
+    src/collection_insights.cpp
     src/book_table_model.cpp
     src/ebook_model.cpp
     src/epub_reader.cpp
@@ -79,6 +81,7 @@ qt_add_executable(fb2lib
     src/main_window.cpp
     src/main_window_library.cpp
     src/main_window_collections.cpp
+    src/main_window_extras.cpp
     src/settings_dialog.cpp
 )
 
@@ -88,6 +91,7 @@ target_link_libraries(fb2lib PRIVATE
     fb2lib_core
     Qt6::Widgets
     Qt6::Sql
+    Qt6::Concurrent
 )
 
 enable_testing()

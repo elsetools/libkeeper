@@ -417,8 +417,25 @@ QVariant BookTableModel::data(const QModelIndex &index, int role) const
         return book->formats.isEmpty() ? book->format : QString(book->formats).replace(QLatin1Char(','), QStringLiteral(", "));
     case BookDatabase::CollectionColumn:
         return sourceName(book->collection);
+    case BookDatabase::OpenedColumn:
+        return book->openedAt.left(16).replace(QLatin1Char('T'), QLatin1Char(' '));
+    case BookDatabase::AlsoInColumn:
+        return m_alsoInProvider ? m_alsoInProvider(*book) : QString();
     default:
         return {};
+    }
+}
+
+void BookTableModel::setAlsoInProvider(std::function<QString(const BookRecord &)> provider)
+{
+    m_alsoInProvider = std::move(provider);
+    refreshDisplayedValues();
+}
+
+void BookTableModel::refreshDisplayedValues()
+{
+    if (!m_ids.isEmpty()) {
+        emit dataChanged(index(0, 0), index(int(m_ids.size()) - 1, BookDatabase::ColumnCount - 1));
     }
 }
 

@@ -4,6 +4,7 @@
 #include "book_details_panel.h"
 #include "book_files.h"
 #include "book_table_model.h"
+#include "collection_insights.h"
 #include "create_db_dialog.h"
 #include "database_load_worker.h"
 #include "genre_catalog.h"
@@ -358,6 +359,12 @@ void MainWindow::runIncrementalUpdate(const QString &libraryPath, int threadCoun
 void MainWindow::runScan(const LibraryUpdater::Job &job)
 {
     const AppLanguage language = m_settings.language();
+    if (m_backgroundUpdater) {
+        // Automatic indexing of a watched folder is still writing: one writer at a time.
+        QMessageBox::information(this, Strings::text(QStringLiteral("app.title"), language),
+                                 Strings::text(QStringLiteral("watch.busy"), language));
+        return;
+    }
     detachModel();
 
     LibraryUpdater updater(&m_database);
@@ -1239,21 +1246,9 @@ void MainWindow::buildUi()
 
     m_model = new BookTableModel(this);
     // A group filter means "the group with this name" in the other shown collections.
-    m_model->setFilterAdjuster([this](int slot, const BookFilter &filter) {
-        if (slot == 0 || filter.groupId <= 0 || filter.groupId == 1) {
-            return filter;
-        }
-        BookFilter adjusted = filter;
-        adjusted.groupId = std::numeric_limits<int>::max();  // no such group: no books
-        if (const BookDatabase *database = databaseAt(slot)) {
-            for (const UserGroup &group : database->groups()) {
-                if (group.name == filter.groupName) {
-                    adjusted.groupId = group.id;
-                }
-            }
-        }
-        return adjusted;
-    });
+    // Per collection: group ids by name, "also in other collections", full-text matches.
+    m_model->setFilterAdjuster([this](int slot, const BookFilter &filter) { return adjustFilterForSlot(slot, filter); });
+    m_model->setAlsoInProvider([this](const BookRecord &book) { return alsoInText(book); });
     m_model->setGenreFormatter([this](const QString &codes) {
         return GenreCatalog::displayList(codes, m_settings.language());
     });
@@ -1268,6 +1263,14 @@ void MainWindow::buildUi()
     m_tableView->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     m_tableView->horizontalHeader()->setSortIndicatorShown(true);
     m_tableView->horizontalHeader()->setSortIndicator(BookDatabase::AuthorColumn, Qt::AscendingOrder);
+    m_tableView->horizontalHeader()->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_tableView->horizontalHeader(), &QHeaderView::customContextMenuRequested, this, &MainWindow::showHeaderMenu);
+    m_insightsWatcher = new QFutureWatcher<std::shared_ptr<const CollectionInsights>>(this);
+    connect(m_insightsWatcher, &QFutureWatcherBase::finished, this, &MainWindow::onInsightsReady);
+    m_insightsTimer = new QTimer(this);
+    m_insightsTimer->setSingleShot(true);
+    m_insightsTimer->setInterval(1500);
+    connect(m_insightsTimer, &QTimer::timeout, this, &MainWindow::rebuildInsights);
     // Fixed row height: the view never has to measure rows it does not show.
     m_tableView->verticalHeader()->setVisible(false);
     m_tableView->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
@@ -1335,7 +1338,8 @@ void MainWindow::buildUi()
     auto *toggleSelectionShortcut = new QShortcut(QKeySequence(Qt::Key_Space), m_tableView);
     toggleSelectionShortcut->setContext(Qt::WidgetWithChildrenShortcut);
     connect(toggleSelectionShortcut, &QShortcut::activated, this, &MainWindow::toggleSelectedRowsForExport);
-    connect(m_tableView, &QTableView::doubleClicked, this, &MainWindow::toggleRowExportByIndex);
+    // Double click opens the book (Space and the check box column mark rows for export).
+    connect(m_tableView, &QTableView::doubleClicked, this, &MainWindow::openBookByIndex);
 }
 
 QString MainWindow::stageText(const QString &stage, int processed, int total) const
@@ -1389,6 +1393,8 @@ void MainWindow::retranslateUi()
         Strings::text(QStringLiteral("table.location"), language),
         Strings::text(QStringLiteral("table.format"), language),
         Strings::text(QStringLiteral("table.collection"), language),
+        Strings::text(QStringLiteral("table.opened"), language),
+        Strings::text(QStringLiteral("table.also_in"), language),
     });
     retranslateLibraryUi();
     // Genre names are language dependent.
@@ -1448,10 +1454,14 @@ void MainWindow::toggleSelectedRowsForExport()
     }
 }
 
-void MainWindow::toggleRowExportByIndex(const QModelIndex &index)
+void MainWindow::openBookByIndex(const QModelIndex &index)
 {
-    if (index.isValid() && index.column() != BookDatabase::SelectColumn) {
-        m_model->toggleRows({index.row()});
+    if (!index.isValid() || index.column() == BookDatabase::SelectColumn) {
+        return;
+    }
+    const BookRecord book = m_model->bookAt(index.row());
+    if (book.id > 0) {
+        openBook(book);
     }
 }
 
@@ -1461,7 +1471,7 @@ void MainWindow::saveUiState()
 {
     m_settings.setUiValue(QStringLiteral("geometry"), saveGeometry());
     // v5 added the Format and Collection columns: older saved states have fewer sections.
-    m_settings.setUiValue(QStringLiteral("header5"), m_tableView->horizontalHeader()->saveState());
+    m_settings.setUiValue(QStringLiteral("header6"), m_tableView->horizontalHeader()->saveState());
     m_settings.setUiValue(QStringLiteral("filter/title"), m_titleFilterEdit->text());
     m_settings.setUiValue(QStringLiteral("filter/author"), m_authorFilterEdit->text());
     m_settings.setUiValue(QStringLiteral("filter/series"), m_seriesFilterEdit->text());
@@ -1485,10 +1495,21 @@ void MainWindow::saveUiState()
 void MainWindow::restoreUiState()
 {
     restoreGeometry(m_settings.uiValue(QStringLiteral("geometry")).toByteArray());
-    const QByteArray header = m_settings.uiValue(QStringLiteral("header5")).toByteArray();
+    const QByteArray header = m_settings.uiValue(QStringLiteral("header6")).toByteArray();
     if (!header.isEmpty()) {
         m_tableView->horizontalHeader()->restoreState(header);
     }
+    // Columns hidden from the header menu (default: the reading-history column).
+    m_userHiddenColumns.clear();
+    const QVariant hidden = m_settings.uiValue(QStringLiteral("hiddenColumns"));
+    if (hidden.isValid()) {
+        for (const QVariant &value : hidden.toList()) {
+            m_userHiddenColumns.insert(value.toInt());
+        }
+    } else {
+        m_userHiddenColumns.insert(BookDatabase::OpenedColumn);
+    }
+    applyColumnVisibility();
     // Sorting follows the restored header indicator.
     m_tableView->setSortingEnabled(true);
 

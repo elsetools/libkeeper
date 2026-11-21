@@ -87,6 +87,9 @@ QStringList orderByTerms(int sortColumn)
         return {QStringLiteral("archive_path"), QStringLiteral("entry_path")};
     case BookDatabase::FormatColumn:
         return {QStringLiteral("COALESCE(formats, format)"), QStringLiteral("author_lc"), QStringLiteral("title_lc")};
+    case BookDatabase::OpenedColumn:
+        return {QStringLiteral("COALESCE((SELECT opened_at FROM user_books u WHERE u.book_key = books.book_key), '')"),
+                QStringLiteral("author_lc"), QStringLiteral("title_lc")};
     case BookDatabase::AuthorColumn:
     default:
         return {QStringLiteral("author_lc"), QStringLiteral("title_lc")};
@@ -97,7 +100,7 @@ const char *kBookColumns =
     "b.id, b.title, b.author, b.genre, b.series, b.year_of_publication, b.year_added_to_library, "
     "b.language, b.archive_path, b.entry_path, b.series_number, b.annotation, b.book_size, b.doc_id, "
     "b.lib_id, b.lib_date, b.keywords, b.format, b.book_key, b.added_date, b.lib_rate, ub.rating, ub.read, "
-    "b.formats, b.format_of, b.page_count";
+    "b.formats, b.format_of, b.page_count, ub.opened_at";
 
 BookRecord readBookRow(const QSqlQuery &query)
 {
@@ -128,6 +131,7 @@ BookRecord readBookRow(const QSqlQuery &query)
     record.formats = query.value(23).toString();
     record.formatOf = query.value(24).toInt();
     record.pageCount = query.value(25).toInt();
+    record.openedAt = query.value(26).toString();
     record.authors = record.author.split(QStringLiteral(", "), Qt::SkipEmptyParts);
     record.genres = record.genre.split(QStringLiteral(", "), Qt::SkipEmptyParts);
     return record;
@@ -338,6 +342,11 @@ bool BookDatabase::ensureSchema(QString *errorMessage)
         if (!exec(sql, errorMessage)) {
             return false;
         }
+    }
+    // Reading history: the last time the book was opened from the app and how often.
+    if (!addColumn(QStringLiteral("user_books"), QStringLiteral("opened_at"), QStringLiteral("TEXT"))
+        || !addColumn(QStringLiteral("user_books"), QStringLiteral("open_count"), QStringLiteral("INTEGER NOT NULL DEFAULT 0"))) {
+        return false;
     }
     if (!addColumn(QStringLiteral("scanned_archives"), QStringLiteral("file_size"), QStringLiteral("INTEGER NOT NULL DEFAULT -1"))
         || !addColumn(QStringLiteral("scanned_archives"), QStringLiteral("modified_time"), QStringLiteral("INTEGER NOT NULL DEFAULT -1"))) {
@@ -1634,6 +1643,8 @@ QVector<int> BookDatabase::queryBookIds(const BookFilter &filter,
         conditions << QStringLiteral("book_key IN (SELECT book_key FROM user_books WHERE read = 1)");
     } else if (filter.readState == 2) {
         conditions << QStringLiteral("book_key NOT IN (SELECT book_key FROM user_books WHERE read = 1)");
+    } else if (filter.readState == 3) {
+        conditions << QStringLiteral("book_key IN (SELECT book_key FROM user_books WHERE opened_at IS NOT NULL)");
     }
     if (filter.groupId > 0) {
         conditions << QStringLiteral("book_key IN (SELECT book_key FROM user_group_books WHERE group_id = ?)");
@@ -1692,6 +1703,9 @@ QVector<int> BookDatabase::queryBookIds(const BookFilter &filter,
         if (postFilter
             && ((!annotationKey.isEmpty() && !searchKey(query.value(1).toString()).contains(annotationKey))
                 || (!keywordsKey.isEmpty() && !searchKey(query.value(2).toString()).contains(keywordsKey)))) {
+            continue;
+        }
+        if ((filter.onlyIds && !filter.onlyIds->contains(id)) || (filter.excludeIds && filter.excludeIds->contains(id))) {
             continue;
         }
         if (hidden.isEmpty() || !hidden.contains(id)) {
@@ -2230,13 +2244,16 @@ BookUserData BookDatabase::userData(const QString &bookKey) const
         return data;
     }
     QSqlQuery query(m_database);
-    query.prepare(QStringLiteral("SELECT rating, read, read_date, review FROM user_books WHERE book_key = ?"));
+    query.prepare(QStringLiteral("SELECT rating, read, read_date, review, opened_at, open_count "
+                                 "FROM user_books WHERE book_key = ?"));
     query.addBindValue(bookKey);
     if (query.exec() && query.next()) {
         data.rating = query.value(0).toInt();
         data.read = query.value(1).toInt() != 0;
         data.readDate = query.value(2).toString();
         data.review = query.value(3).toString();
+        data.openedAt = query.value(4).toString();
+        data.openCount = query.value(5).toInt();
     }
     query.prepare(QStringLiteral("SELECT group_id FROM user_group_books WHERE book_key = ? ORDER BY group_id"));
     query.addBindValue(bookKey);
@@ -2283,7 +2300,7 @@ bool upsertUserColumn(QSqlDatabase &db, const QStringList &keys, const QString &
         }
     }
     QSqlQuery(db).exec(QStringLiteral("DELETE FROM user_books WHERE rating = 0 AND read = 0 "
-                                      "AND (review IS NULL OR review = '')"));
+                                      "AND (review IS NULL OR review = '') AND opened_at IS NULL"));
     return db.commit();
 }
 } // namespace
@@ -2291,6 +2308,18 @@ bool upsertUserColumn(QSqlDatabase &db, const QStringList &keys, const QString &
 bool BookDatabase::setRating(const QStringList &bookKeys, int rating, QString *errorMessage)
 {
     return upsertUserColumn(m_database, bookKeys, QStringLiteral("rating = ?"), {qBound(0, rating, 5)}, errorMessage);
+}
+
+bool BookDatabase::markOpened(const QStringList &bookKeys, QString *errorMessage)
+{
+    return upsertUserColumn(m_database, bookKeys, QStringLiteral("opened_at = ?, open_count = open_count + 1"),
+                            {nowIso()}, errorMessage);
+}
+
+bool BookDatabase::clearOpened(const QStringList &bookKeys, QString *errorMessage)
+{
+    return upsertUserColumn(m_database, bookKeys, QStringLiteral("opened_at = ?, open_count = 0"),
+                            {QVariant(QMetaType(QMetaType::QString))}, errorMessage);
 }
 
 bool BookDatabase::setRead(const QStringList &bookKeys, bool read, QString *errorMessage)
@@ -2777,7 +2806,8 @@ QJsonObject BookDatabase::exportUserData() const
     QJsonArray books;
     if (query.exec(QStringLiteral("SELECT u.book_key, u.rating, u.read, u.read_date, u.review, u.updated_at, "
                                   "(SELECT title FROM books b WHERE b.book_key = u.book_key LIMIT 1), "
-                                  "(SELECT author FROM books b WHERE b.book_key = u.book_key LIMIT 1) "
+                                  "(SELECT author FROM books b WHERE b.book_key = u.book_key LIMIT 1), "
+                                  "u.opened_at, u.open_count "
                                   "FROM user_books u ORDER BY u.book_key"))) {
         while (query.next()) {
             QJsonObject book;
@@ -2789,6 +2819,10 @@ QJsonObject BookDatabase::exportUserData() const
             book.insert(QStringLiteral("updated_at"), query.value(5).toString());
             book.insert(QStringLiteral("title"), jsonOptional(query.value(6)));
             book.insert(QStringLiteral("author"), jsonOptional(query.value(7)));
+            if (!query.value(8).isNull()) {
+                book.insert(QStringLiteral("opened_at"), query.value(8).toString());
+                book.insert(QStringLiteral("open_count"), query.value(9).toInt());
+            }
             books.append(book);
         }
     }
@@ -2877,8 +2911,8 @@ bool BookDatabase::importUserData(const QJsonObject &data, QString *errorMessage
         return false;
     };
     QSqlQuery query(m_database);
-    query.prepare(QStringLiteral("INSERT OR REPLACE INTO user_books (book_key, rating, read, read_date, review, updated_at) "
-                                 "VALUES (?, ?, ?, ?, ?, ?)"));
+    query.prepare(QStringLiteral("INSERT OR REPLACE INTO user_books (book_key, rating, read, read_date, review, updated_at, "
+                                 "opened_at, open_count) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"));
     for (const QJsonValue &value : data.value(QStringLiteral("books")).toArray()) {
         const QJsonObject book = value.toObject();
         query.addBindValue(book.value(QStringLiteral("key")).toString());
@@ -2891,6 +2925,10 @@ bool BookDatabase::importUserData(const QJsonObject &data, QString *errorMessage
                                ? QVariant(book.value(QStringLiteral("review")).toString())
                                : QVariant(QMetaType(QMetaType::QString)));
         query.addBindValue(book.value(QStringLiteral("updated_at")).toString(nowIso()));
+        query.addBindValue(book.value(QStringLiteral("opened_at")).isString()
+                               ? QVariant(book.value(QStringLiteral("opened_at")).toString())
+                               : QVariant(QMetaType(QMetaType::QString)));
+        query.addBindValue(book.value(QStringLiteral("open_count")).toInt());
         if (!query.exec()) {
             return fail(query);
         }
@@ -3189,6 +3227,8 @@ QVariantMap BookFilter::toVariantMap() const
     put("groupId", groupId, groupId > 0);
     put("groupName", groupName, !groupName.isEmpty());
     put("folder", folder, !folder.isEmpty());
+    put("alsoIn", alsoInState, alsoInState > 0);
+    put("fullText", fullText, !fullText.isEmpty());
     return map;
 }
 
@@ -3217,5 +3257,7 @@ BookFilter BookFilter::fromVariantMap(const QVariantMap &map)
     filter.groupId = map.value(QStringLiteral("groupId")).toInt();
     filter.groupName = map.value(QStringLiteral("groupName")).toString();
     filter.folder = map.value(QStringLiteral("folder")).toString();
+    filter.alsoInState = map.value(QStringLiteral("alsoIn")).toInt();
+    filter.fullText = map.value(QStringLiteral("fullText")).toString();
     return filter;
 }

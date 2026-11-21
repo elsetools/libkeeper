@@ -68,6 +68,10 @@ public:
     bool isQueryRunning() const { return m_pendingGeneration != m_appliedGeneration; }
     // Formats the stored genre string (codes) for display, e.g. translated names.
     void setGenreFormatter(std::function<QString(const QString &)> formatter);
+    // Text of the "Also in" column (other collections with the same book); "" = none.
+    void setAlsoInProvider(std::function<QString(const BookRecord &)> provider);
+    // Re-reads the visible rows' values (e.g. after the "Also in" index was rebuilt).
+    void refreshDisplayedValues();
 
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     int columnCount(const QModelIndex &parent = QModelIndex()) const override;
@@ -127,6 +131,7 @@ private:
     quint64 m_pendingGeneration = 0;
     quint64 m_appliedGeneration = 0;
     std::function<QString(const QString &)> m_genreFormatter;
+    std::function<QString(const BookRecord &)> m_alsoInProvider;
 
 public:
     ~BookTableModel() override;

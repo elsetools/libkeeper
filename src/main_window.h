@@ -2,12 +2,18 @@
 
 #include "appsettings.h"
 #include "book_database.h"
+#include "book_details_panel.h"
 #include "library_updater.h"
 
 #include <QList>
 #include <QMainWindow>
 #include <QModelIndex>
+#include <QFutureWatcher>
+#include <QHash>
 #include <QPair>
+#include <QSet>
+
+#include <atomic>
 
 #include <functional>
 #include <memory>
@@ -33,6 +39,8 @@ class QSplitter;
 class QToolButton;
 class QDragEnterEvent;
 class QDropEvent;
+class QFileSystemWatcher;
+class CollectionInsights;
 
 // Runs `work` on a worker thread while a modal busy dialog is shown.
 void runBusy(QWidget *parent, const QString &title, const QString &label, const std::function<void()> &work);
@@ -107,7 +115,7 @@ private:
     void updateStatus(const QString &message);
     void updateBooksInViewStatus();
     void toggleSelectedRowsForExport();
-    void toggleRowExportByIndex(const QModelIndex &index);
+    void openBookByIndex(const QModelIndex &index);
     void saveUiState();
     void restoreUiState();
     // library features
@@ -132,6 +140,32 @@ private:
     // Copies files into the active collection's library folder and indexes them.
     void importPaths(const QStringList &paths);
     void openBook(const BookRecord &book);
+    // ---- cross-collection features (main_window_extras.cpp) ----
+    QString collectionIdAt(int slot) const;
+    int slotOfCollection(const QString &id) const;  // -1 = not open
+    void scheduleInsightsRebuild();
+    void rebuildInsights();
+    void onInsightsReady();
+    QString alsoInText(const BookRecord &book, bool withFormats = false) const;
+    BookFilter adjustFilterForSlot(int slot, const BookFilter &filter) const;
+    static std::shared_ptr<const QSet<int>> intersectIds(const std::shared_ptr<const QSet<int>> &a,
+                                                         const std::shared_ptr<const QSet<int>> &b);
+    std::shared_ptr<const QSet<int>> fullTextIds(int slot, const QString &query) const;
+    QList<BookDetailsPanel::Suggestion> genreSuggestionsFor(const BookRecord &book) const;
+    void applyGenreToBook(const BookRecord &book, const QString &code);
+    void suggestGenresForSelected();
+    void recordOpened(const BookRecord &book);
+    void clearHistoryOfSelected();
+    void applyColumnVisibility();
+    void showHeaderMenu(const QPoint &position);
+    bool watchEnabled(const QString &collectionId) const;
+    void setupFolderWatching();
+    void onWatchedFolderChanged(const QString &path);
+    void runWatchedUpdates();
+    void scheduleWatchedUpdate(const QString &collectionId);
+    // Indexes new/changed files of an open collection without a dialog (separate DB connection).
+    bool startBackgroundUpdate(const QString &collectionId, bool reportNothing);
+    void findIdenticalFiles();
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dropEvent(QDropEvent *event) override;
     void fillLibraryFilter(BookFilter &filter) const;
@@ -187,7 +221,7 @@ private:
     QPushButton *m_deletePresetButton = nullptr;
     QComboBox *m_collectionCombo = nullptr;
     QLabel *m_collectionLabel = nullptr;
-    QToolButton *m_collectionsButton = nullptr;
+    QPushButton *m_collectionsButton = nullptr;
     QMenu *m_collectionsMenu = nullptr;
     QComboBox *m_folderCombo = nullptr;
     // Visible collections besides the active one: model slot i + 1.
@@ -204,6 +238,24 @@ private:
     QTimer *m_filterTimer = nullptr;
     QProgressDialog *m_loadingProgressDialog = nullptr;
     bool m_startupLoadTriggered = false;
+    // cross-collection features
+    std::shared_ptr<const CollectionInsights> m_insights;
+    QFutureWatcher<std::shared_ptr<const CollectionInsights>> *m_insightsWatcher = nullptr;
+    std::shared_ptr<std::atomic_bool> m_insightsCancel;
+    bool m_insightsRebuildPending = false;
+    QString m_insightsSignature;
+    QTimer *m_insightsTimer = nullptr;
+    QHash<QString, std::shared_ptr<const QSet<int>>> m_alsoInSets;  // collection id → ids also elsewhere
+    QSet<int> m_autoHiddenColumns;   // not applicable now (one collection, only FB2, …)
+    QSet<int> m_userHiddenColumns;   // hidden from the header menu
+    QComboBox *m_alsoInCombo = nullptr;
+    QLineEdit *m_fullTextEdit = nullptr;
+    QFileSystemWatcher *m_folderWatcher = nullptr;
+    QTimer *m_watchTimer = nullptr;
+    QHash<QString, QString> m_watchedRoots;  // canonical library folder → collection id
+    QSet<QString> m_watchDirty;              // collections with changed folders
+    std::unique_ptr<BookDatabase> m_backgroundDatabase;    // declared before the updater: destroyed after it
+    std::unique_ptr<LibraryUpdater> m_backgroundUpdater;
     bool m_queryRunning = false;
     qint64 m_lastQueryMs = -1;
 };

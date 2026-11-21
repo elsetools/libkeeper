@@ -6,6 +6,9 @@
 #include <QMetaType>
 #include <QVariantMap>
 
+#include <QSet>
+
+#include <memory>
 #include <optional>
 
 struct BookRecord {
@@ -38,6 +41,7 @@ struct BookRecord {
     int libRate = 0;          // Librusec rating 1..5 (INPX), 0 = none
     int userRating = 0;       // user_books.rating (0 = none)
     bool userRead = false;    // user_books.read
+    QString openedAt;         // user_books.opened_at: last opened from the app (ISO date-time), "" = never
 
     // schema v5
     QString formats;          // primary of a multi-format book: all formats "epub,pdf"; "" = single file
@@ -62,6 +66,8 @@ struct BookUserData {
     bool read = false;
     QString readDate;
     QString review;
+    QString openedAt;
+    int openCount = 0;
     QList<int> groupIds;
 };
 
@@ -132,11 +138,17 @@ struct BookFilter {
     QString addedSince;          // YYYY-MM-DD, "" = no bound ("new arrivals")
     int libRateMin = 0;          // Librusec rating >= (0 = any)
     int userRatingMin = 0;       // own rating >= (0 = any)
-    int readState = 0;           // 0 = any, 1 = read, 2 = unread
+    int readState = 0;           // 0 = any, 1 = read, 2 = unread, 3 = opened from the app (history)
     int groupId = 0;             // 0 = any, otherwise user_groups.id
     // v5
     QString folder;              // "" = any; otherwise files under this folder of the library ("history/war")
     QString groupName;           // set with groupId: the same group in other collections is found by name
+    int alsoInState = 0;         // 0 = any, 1 = also in another collection, 2 = only in this one
+    QString fullText;            // words in the books' text (full-text index), "" = any
+
+    // Set per collection by the UI from alsoInState/fullText (not saved in presets):
+    std::shared_ptr<const QSet<int>> onlyIds;     // non-null: only these book ids
+    std::shared_ptr<const QSet<int>> excludeIds;  // non-null: never these book ids
 
     bool operator==(const BookFilter &other) const = default;
 

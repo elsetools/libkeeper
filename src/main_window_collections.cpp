@@ -161,7 +161,10 @@ void MainWindow::openExtraCollections()
     m_settings.setVisibleCollections(visible);
     m_model->setSourceName(m_settings.collectionName());
     m_model->setExtraSources(sources);
-    m_tableView->setColumnHidden(BookDatabase::CollectionColumn, sources.isEmpty());
+    m_autoHiddenColumns.remove(BookDatabase::CollectionColumn);
+    if (sources.isEmpty()) {
+        m_autoHiddenColumns.insert(BookDatabase::CollectionColumn);
+    }
     // The Format column only helps when a collection has more than FB2.
     bool severalFormats = false;
     for (int slot = 0; slot < m_model->sourceCount() && !severalFormats; ++slot) {
@@ -171,7 +174,17 @@ void MainWindow::openExtraCollections()
             severalFormats = formats.size() > 1 || (formats.size() == 1 && formats.first() != QStringLiteral("fb2"));
         }
     }
-    m_tableView->setColumnHidden(BookDatabase::FormatColumn, !severalFormats);
+    m_autoHiddenColumns.remove(BookDatabase::FormatColumn);
+    if (!severalFormats) {
+        m_autoHiddenColumns.insert(BookDatabase::FormatColumn);
+    }
+    applyColumnVisibility();
+    // Watch the library folders and catch up with files added while the app was closed.
+    setupFolderWatching();
+    for (const QString &id : m_watchedRoots) {
+        scheduleWatchedUpdate(id);
+    }
+    scheduleInsightsRebuild();
     if (!warnings.isEmpty()) {
         QMessageBox::warning(this, tr2("app.title"), warnings.join(QStringLiteral("\n\n")));
     }
@@ -229,6 +242,18 @@ void MainWindow::populateCollectionsMenu()
     remove->setEnabled(m_settings.collectionIds().size() > 1);
     m_collectionsMenu->addSeparator();
     m_collectionsMenu->addAction(tr2("tools.import_files"), this, &MainWindow::importFiles);
+    QAction *watch = m_collectionsMenu->addAction(tr2("watch.toggle").arg(m_settings.collectionName(current)));
+    watch->setCheckable(true);
+    watch->setChecked(watchEnabled(current));
+    watch->setToolTip(tr2("watch.tooltip"));
+    connect(watch, &QAction::toggled, this, [this, current](bool on) {
+        m_settings.setCollectionValue(current, QStringLiteral("watchFolder"), on);
+        setupFolderWatching();
+        if (on) {
+            scheduleWatchedUpdate(current);
+        }
+    });
+    m_collectionsMenu->addAction(tr2("identical.menu"), this, &MainWindow::findIdenticalFiles);
 }
 
 void MainWindow::setCollectionVisible(const QString &id, bool visible)
