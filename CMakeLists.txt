@@ -42,6 +42,7 @@ add_library(fb2lib_core STATIC
     src/epub_reader.cpp
     src/epub_writer.cpp
     src/fb2_to_ebook.cpp
+    src/fulltext_index.cpp
     src/ebook_converter.cpp
     src/kf8_writer.cpp
     src/mobi6_writer.cpp
@@ -162,3 +163,18 @@ target_link_libraries(fb2lib_document_formats_tests PRIVATE
 )
 target_include_directories(fb2lib_document_formats_tests PRIVATE src)
 add_test(NAME fb2lib_document_formats_tests COMMAND $<TARGET_FILE:fb2lib_document_formats_tests>)
+
+qt_add_executable(fb2lib_fulltext_tests
+    tests/tst_fulltext.cpp
+)
+target_link_libraries(fb2lib_fulltext_tests PRIVATE
+    fb2lib_core
+    Qt6::Test
+    Qt6::Sql
+)
+target_include_directories(fb2lib_fulltext_tests PRIVATE src)
+if(TARGET Qt6::Pdf)
+    target_compile_definitions(fb2lib_fulltext_tests PRIVATE FB2LIB_HAS_QTPDF)
+endif()
+add_test(NAME fb2lib_fulltext_tests COMMAND $<TARGET_FILE:fb2lib_fulltext_tests>)
+set_tests_properties(fb2lib_fulltext_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

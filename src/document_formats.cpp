@@ -21,13 +21,18 @@
 
 #include <zlib.h>
 
+#include <QSet>
+
 #include <algorithm>
 #include <cstring>
+#include <limits>
+#include <memory>
 #include <vector>
 
 #ifdef FB2LIB_HAS_QTPDF
 #include <QMutex>
 #include <QPdfDocument>
+#include <QPdfSelection>
 #endif
 
 namespace DocumentFormats {
@@ -3541,6 +3546,472 @@ bool hasPdfRenderer()
 bool isJunkAuthorName(const QString &author)
 {
     return isJunkAuthor(author.trimmed());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Text layers (full-text indexing)
+
+namespace {
+
+// DjVu hidden text uses VT/GS/US/FF as column/region/paragraph/page separators.
+QString djvuPlainText(const QByteArray &utf8)
+{
+    QString text = QString::fromUtf8(utf8);
+    for (QChar &c : text) {
+        const char16_t u = c.unicode();
+        if (u == 0x0b || u == 0x1d || u == 0x1f || u == 0x0c) {
+            c = QLatin1Char('\n');
+        } else if (u < 0x20 && u != '\n' && u != '\t') {
+            c = QLatin1Char(' ');
+        }
+    }
+    return text;
+}
+
+// Text of one DjVu page FORM at formPos (TXTz / TXTa), "" when it has none.
+QString djvuFormText(QIODevice *device, qint64 formPos)
+{
+    const QByteArray header = readAt(device, formPos, 12);
+    if (!header.startsWith("FORM")) {
+        return {};
+    }
+    const qint64 end = qMin<qint64>(device->size(), formPos + 8 + be32(header, 4));
+    for (const IffChunk &chunk : iffChildren(device, formPos + 12, end, 512)) {
+        if ((chunk.id != "TXTz" && chunk.id != "TXTa") || chunk.size <= 0 || chunk.size > 64 * 1024 * 1024) {
+            continue;
+        }
+        QByteArray data = readAt(device, chunk.dataPos, chunk.size);
+        if (chunk.id == "TXTz") {
+            data = bzzDecode(data);
+        }
+        if (data.size() < 3) {
+            return {};
+        }
+        const qsizetype length = (qsizetype(uchar(data[0])) << 16) | (qsizetype(uchar(data[1])) << 8) | uchar(data[2]);
+        return djvuPlainText(data.mid(3, qMin<qsizetype>(length, data.size() - 3)));
+    }
+    return {};
+}
+
+QString docxText(QIODevice *device)
+{
+    ZipReader zip;
+    if (!openZip(&zip, device)) {
+        return {};
+    }
+    QString error;
+    const QByteArray xml = zip.read(QStringLiteral("word/document.xml"), &error);
+    if (xml.isEmpty()) {
+        return {};
+    }
+    QString text;
+    QXmlStreamReader reader(xml);
+    bool inText = false;
+    while (!reader.atEnd()) {
+        const auto token = reader.readNext();
+        if (token == QXmlStreamReader::StartElement) {
+            const QStringView name = reader.name();
+            if (name == u"t") {
+                inText = true;
+            } else if (name == u"tab") {
+                text += QLatin1Char(' ');
+            } else if (name == u"br" || name == u"cr") {
+                text += QLatin1Char('\n');
+            }
+        } else if (token == QXmlStreamReader::EndElement) {
+            const QStringView name = reader.name();
+            if (name == u"t") {
+                inText = false;
+            } else if (name == u"p") {
+                text += QLatin1Char('\n');
+            }
+        } else if (token == QXmlStreamReader::Characters && inText) {
+            text += reader.text();
+        }
+    }
+    return text;
+}
+
+// RTF body text: control words dropped, \'hh and \uN decoded, \par → line break; font
+// tables, pictures, \* destinations and the like skipped.
+QString rtfText(const QByteArray &data)
+{
+    if (!data.startsWith("{\\rtf")) {
+        return {};
+    }
+    struct Group {
+        bool skip = false;
+        int uc = 1;
+    };
+    QList<Group> stack{Group()};
+    int codepage = 0;
+    const bool cyrillicCharset = data.contains("\\fcharset204");
+    QByteArray pending;
+    QString text;
+    int skipChars = 0;
+    auto flush = [&]() {
+        if (!pending.isEmpty()) {
+            const int cp = codepage && codepage != 1252 ? codepage : (cyrillicCharset ? 1251 : 1252);
+            text += cp == 1252 ? decode8bit(pending, 1252) : decodeCodepage(pending, cp);
+            pending.clear();
+        }
+    };
+    auto append = [&](QChar c) {
+        if (!stack.last().skip) {
+            flush();
+            text += c;
+        }
+    };
+    static const QSet<QByteArray> skipped{"fonttbl", "colortbl", "stylesheet", "info", "pict", "object",
+                                           "header", "footer", "headerl", "headerr", "headerf", "footerl",
+                                           "footerr", "footerf", "themedata", "colorschememapping",
+                                           "datastore", "latentstyles", "listtable", "listoverridetable",
+                                           "rsidtbl", "generator", "xmlnstbl", "fldinst", "filetbl",
+                                           "revtbl", "pgdsctbl", "mmathPr", "wgrffmtfilter", "bkmkstart",
+                                           "bkmkend", "nonshppict"};
+    qsizetype i = 0;
+    while (i < data.size()) {
+        const char c = data[i];
+        if (c == '{') {
+            stack.append(stack.last());
+            skipChars = 0;
+            ++i;
+            if (stack.size() > 2000) {
+                break;
+            }
+            continue;
+        }
+        if (c == '}') {
+            if (!stack.last().skip) {
+                flush();
+            }
+            if (stack.size() > 1) {
+                stack.removeLast();
+            }
+            skipChars = 0;
+            ++i;
+            continue;
+        }
+        if (c == '\\') {
+            if (i + 1 >= data.size()) {
+                break;
+            }
+            const char n = data[i + 1];
+            if (n == '\'' && i + 3 < data.size()) {
+                bool ok = false;
+                const int value = data.mid(i + 2, 2).toInt(&ok, 16);
+                i += 4;
+                if (skipChars > 0) {
+                    --skipChars;
+                } else if (ok && !stack.last().skip) {
+                    pending += char(value);
+                }
+                continue;
+            }
+            if (!((n >= 'a' && n <= 'z') || (n >= 'A' && n <= 'Z'))) {
+                i += 2;
+                if (n == '*') {
+                    stack.last().skip = true;
+                    continue;
+                }
+                if (skipChars > 0) {
+                    --skipChars;
+                    continue;
+                }
+                if (n == '\\' || n == '{' || n == '}') {
+                    append(QLatin1Char(n));
+                } else if (n == '~') {
+                    append(QLatin1Char(' '));
+                } else if (n == '_') {
+                    append(QLatin1Char('-'));
+                } else if (n == '\n' || n == '\r') {
+                    append(QLatin1Char('\n'));
+                }
+                continue;
+            }
+            qsizetype p = i + 1;
+            while (p < data.size() && ((data[p] >= 'a' && data[p] <= 'z') || (data[p] >= 'A' && data[p] <= 'Z')) && p - i < 40) {
+                ++p;
+            }
+            const QByteArray word = data.mid(i + 1, p - i - 1);
+            qsizetype q = p;
+            if (q < data.size() && data[q] == '-') {
+                ++q;
+            }
+            while (q < data.size() && data[q] >= '0' && data[q] <= '9' && q - p < 11) {
+                ++q;
+            }
+            const bool hasParam = q > p && !(q == p + 1 && data[p] == '-');
+            const int param = hasParam ? data.mid(p, q - p).toInt() : 0;
+            i = q;
+            if (i < data.size() && data[i] == ' ') {
+                ++i;
+            }
+            if (word == "bin" && hasParam && param > 0) {
+                i += param;
+            } else if (word == "ansicpg" && hasParam) {
+                codepage = param;
+            } else if (word == "uc" && hasParam) {
+                stack.last().uc = qBound(0, param, 10);
+            } else if (word == "u" && hasParam) {
+                append(QChar(char16_t(param < 0 ? param + 65536 : param)));
+                skipChars = stack.last().uc;
+            } else if (word == "par" || word == "line" || word == "sect" || word == "page" || word == "row") {
+                append(QLatin1Char('\n'));
+            } else if (word == "tab" || word == "cell") {
+                append(QLatin1Char(' '));
+            } else if (skipped.contains(word)) {
+                stack.last().skip = true;
+            }
+            continue;
+        }
+        ++i;
+        if (c == '\r' || c == '\n') {
+            continue;
+        }
+        if (skipChars > 0) {
+            --skipChars;
+            continue;
+        }
+        if (stack.last().skip) {
+            continue;
+        }
+        if (uchar(c) >= 0x80) {
+            pending += c;
+        } else {
+            append(QLatin1Char(c));
+        }
+    }
+    flush();
+    return text;
+}
+
+// Size of the trailing entries of a MOBI text record (extra data flags of the MOBI header).
+qsizetype mobiTrailingSize(const QByteArray &record, quint32 flags)
+{
+    qsizetype size = record.size();
+    for (int bit = 15; bit >= 1; --bit) {
+        if (!(flags & (1u << bit))) {
+            continue;
+        }
+        // Backward variable-width integer at the end: its value is the entry size.
+        quint32 value = 0;
+        int shift = 0;
+        for (qsizetype k = size - 1; k >= 0 && k >= size - 4; --k) {
+            const uchar b = uchar(record[k]);
+            value |= quint32(b & 0x7f) << shift;
+            shift += 7;
+            if (b & 0x80) {
+                break;
+            }
+        }
+        size -= qMin<qsizetype>(qsizetype(value), size);
+    }
+    if ((flags & 1) && size > 0) {
+        size -= qMin<qsizetype>((uchar(record[size - 1]) & 3) + 1, size);
+    }
+    return record.size() - size;
+}
+
+QString mobiText(QIODevice *device)
+{
+    const MobiBook book = readMobiHeader(device);
+    if (!book.valid || book.record0.size() < 16) {
+        return {};
+    }
+    const QByteArray &rec = book.record0;
+    const int compression = int(be16(rec, 0));
+    const int textRecords = int(be16(rec, 8));
+    if (compression != 1 && compression != 2) {
+        return {};  // 17480 = HUFF/CDIC: not supported
+    }
+    quint32 extraFlags = 0;
+    int encoding = 1252;
+    if (rec.mid(16, 4) == "MOBI") {
+        const quint32 headerLength = be32(rec, 20);
+        encoding = book.encoding;
+        if (headerLength >= 0xe4 && rec.size() >= 16 + 0xe4) {
+            extraFlags = be16(rec, 16 + 0xe2);
+        }
+    }
+    QByteArray raw;
+    for (int r = 1; r <= textRecords && r < book.recordOffsets.size(); ++r) {
+        const qint64 start = book.recordOffsets[r];
+        const qint64 end = r + 1 < book.recordOffsets.size() ? book.recordOffsets[r + 1] : book.fileSize;
+        if (end <= start || end - start > 1024 * 1024) {
+            continue;
+        }
+        QByteArray record = readAt(device, start, end - start);
+        record.chop(mobiTrailingSize(record, extraFlags));
+        raw += compression == 2 ? Mobi::palmdocDecompress(record) : record;
+        if (raw.size() > 256 * 1024 * 1024) {
+            break;
+        }
+    }
+    const QString html = encoding == 65001 ? QString::fromUtf8(raw) : decode8bit(raw, 1252);
+    return BookContent::htmlToPlainText(html, std::numeric_limits<int>::max());
+}
+
+} // namespace
+
+QStringList readDjvuPageTexts(QIODevice *device, bool *ok)
+{
+    if (ok) {
+        *ok = false;
+    }
+    QStringList pages;
+    const QByteArray head = readAt(device, 0, 16);
+    if (!head.startsWith("AT&TFORM")) {
+        return pages;
+    }
+    const qint64 formEnd = qMin<qint64>(device->size(), 12 + be32(head, 8));
+    const QByteArray type = head.mid(12, 4);
+    if (type == "DJVU") {
+        pages.append(djvuFormText(device, 4));
+        if (ok) {
+            *ok = true;
+        }
+        return pages;
+    }
+    if (type != "DJVM") {
+        return pages;
+    }
+    const QList<IffChunk> top = iffChildren(device, 16, formEnd, 1);
+    if (top.isEmpty() || top.first().id != "DIRM") {
+        return pages;
+    }
+    const QByteArray dirm = readAt(device, top.first().dataPos, qMin<qint64>(top.first().size, 16 * 1024 * 1024));
+    if (dirm.size() < 3 || !(uchar(dirm[0]) & 0x80)) {
+        return pages;  // indirect document: the pages are separate files
+    }
+    const int count = int(be16(dirm, 1));
+    QList<qint64> offsets;
+    qsizetype pos = 3;
+    for (int i = 0; i < count && pos + 4 <= dirm.size(); ++i, pos += 4) {
+        offsets.append(be32(dirm, pos));
+    }
+    const QByteArray table = bzzDecode(dirm.mid(pos));
+    QList<int> flags;
+    if (table.size() >= count * 4) {
+        for (int i = 0; i < count; ++i) {
+            flags.append(uchar(table[count * 3 + i]) & 0x3f);
+        }
+    }
+    for (int i = 0; i < offsets.size(); ++i) {
+        const int kind = i < flags.size() ? flags[i] : -1;
+        qint64 form = offsets[i];
+        if (readAt(device, form, 4) != "FORM") {
+            form = readAt(device, form + 4, 4) == "FORM" ? form + 4 : -1;
+        }
+        if (form < 0) {
+            if (kind == 1) {
+                pages.append(QString());
+            }
+            continue;
+        }
+        if ((kind == 1 || kind == -1) && readAt(device, form + 8, 4) == "DJVU") {
+            pages.append(djvuFormText(device, form));
+        }
+    }
+    if (ok) {
+        *ok = true;
+    }
+    return pages;
+}
+
+QStringList readPdfPageTexts(QIODevice *device, int *pageCount, bool *ok, const std::atomic_bool *cancel)
+{
+    if (ok) {
+        *ok = false;
+    }
+    if (pageCount) {
+        *pageCount = 0;
+    }
+#ifdef FB2LIB_HAS_QTPDF
+    // pdfium is not thread-safe: every call (the destructor too) runs under the QtPdf mutex,
+    // but the lock is released between pages so covers / metadata of other books get through.
+    struct Guarded {
+        std::unique_ptr<QPdfDocument> document;
+        ~Guarded()
+        {
+            QMutexLocker locker(&pdfMutex());
+            document.reset();
+        }
+    } pdf;
+    int pages = 0;
+    {
+        QMutexLocker locker(&pdfMutex());
+        pdf.document = std::make_unique<QPdfDocument>();
+        if (!loadPdf(pdf.document.get(), device)) {
+            return {};
+        }
+        pages = pdf.document->pageCount();
+    }
+    if (pageCount) {
+        *pageCount = pages;
+    }
+    if (ok) {
+        *ok = true;
+    }
+    auto pageText = [&](int page) {
+        QMutexLocker locker(&pdfMutex());
+        return pdf.document->getAllText(page).text();
+    };
+    QStringList texts(pages);
+    // Scanned books (page images only) are recognised from a sample of pages.
+    QList<int> sample;
+    for (int p = 0; p < qMin(pages, 6); ++p) {
+        sample.append(p);
+    }
+    for (int k = 1; k <= 8; ++k) {
+        const int p = int(qint64(pages - 1) * k / 8);
+        if (!sample.contains(p)) {
+            sample.append(p);
+        }
+    }
+    qsizetype sampledChars = 0;
+    for (int p : std::as_const(sample)) {
+        if (cancel && cancel->load()) {
+            return {};
+        }
+        texts[p] = pageText(p);
+        sampledChars += texts[p].trimmed().size();
+    }
+    if (sampledChars < 10 * sample.size()) {
+        // A scan, maybe with a few printed words on the cover: no text layer.
+        return {};
+    }
+    for (int p = 0; p < pages; ++p) {
+        if (cancel && cancel->load()) {
+            return {};
+        }
+        if (!sample.contains(p)) {
+            texts[p] = pageText(p);
+        }
+    }
+    return texts;
+#else
+    Q_UNUSED(device);
+    Q_UNUSED(cancel);
+    return {};
+#endif
+}
+
+QString readPlainText(const QString &format, QIODevice *device)
+{
+    if (format == QStringLiteral("docx")) {
+        return docxText(device);
+    }
+    if (format == QStringLiteral("rtf")) {
+        if (device->size() > 256ll * 1024 * 1024 || !device->seek(0)) {
+            return {};
+        }
+        return rtfText(device->readAll());
+    }
+    if (format == QStringLiteral("mobi") || format == QStringLiteral("azw3")) {
+        return mobiText(device);
+    }
+    return {};
 }
 
 } // namespace DocumentFormats
