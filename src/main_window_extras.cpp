@@ -646,12 +646,19 @@ void MainWindow::clearHistoryOfSelected()
 
 // ---- columns ---------------------------------------------------------------------------------------
 
+namespace {
+// Shown in the book's details instead of the table (still used for sorting, e.g. the reading history).
+bool detailsOnlyColumn(int column)
+{
+    return column == BookDatabase::LocationColumn || column == BookDatabase::OpenedColumn;
+}
+} // namespace
+
 void MainWindow::applyColumnVisibility()
 {
     for (int column = BookDatabase::TitleColumn; column < BookDatabase::ColumnCount; ++column) {
-        const bool forced = column == BookDatabase::OpenedColumn && m_readCombo && m_readCombo->currentData().toInt() == 3;
-        m_tableView->setColumnHidden(column, !forced && (m_autoHiddenColumns.contains(column)
-                                                         || m_userHiddenColumns.contains(column)));
+        m_tableView->setColumnHidden(column, detailsOnlyColumn(column) || m_autoHiddenColumns.contains(column)
+                                                 || m_userHiddenColumns.contains(column));
     }
 }
 
@@ -659,6 +666,9 @@ void MainWindow::showHeaderMenu(const QPoint &position)
 {
     QMenu menu(this);
     for (int column = BookDatabase::AuthorColumn; column < BookDatabase::ColumnCount; ++column) {
+        if (detailsOnlyColumn(column)) {
+            continue;
+        }
         QAction *action = menu.addAction(m_model->headerData(column, Qt::Horizontal, Qt::DisplayRole).toString());
         action->setCheckable(true);
         action->setChecked(!m_userHiddenColumns.contains(column));

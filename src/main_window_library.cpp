@@ -188,9 +188,8 @@ void MainWindow::buildLibraryUi(QWidget *central, QVBoxLayout *rootLayout, QHBox
                              m_folderCombo, m_alsoInCombo}) {
         connect(combo, &QComboBox::activated, this, &MainWindow::applyFilters);
     }
-    // Reading history: show the "Opened" column, most recent first.
+    // Reading history: most recently opened first (the date is in the book's details).
     connect(m_readCombo, &QComboBox::activated, this, [this]() {
-        applyColumnVisibility();
         if (m_readCombo->currentData().toInt() == 3) {
             m_tableView->sortByColumn(BookDatabase::OpenedColumn, Qt::DescendingOrder);
         }
