@@ -16,7 +16,13 @@ bool isBuiltin(const QString &command)
 
 bool supportsFormat(const QString &format)
 {
-    return format == QLatin1String("epub") || format == QLatin1String("azw3") || format == QLatin1String("mobi");
+    return format == QLatin1String("epub") || format == QLatin1String("kepub") || format == QLatin1String("azw3")
+           || format == QLatin1String("mobi");
+}
+
+QString fileExtension(const QString &format)
+{
+    return format == QLatin1String("kepub") ? QStringLiteral("kepub.epub") : format;
 }
 
 bool load(const QByteArray &input, const QString &inputFormat, Ebook::Book *book, QString *error)
@@ -72,6 +78,11 @@ QByteArray write(const Ebook::Book &book, const QString &outputFormat, QString *
 {
     if (outputFormat == QLatin1String("epub")) {
         return EpubWriter::write(book, error);
+    }
+    if (outputFormat == QLatin1String("kepub")) {
+        EpubWriter::Options options;
+        options.kobo = true;
+        return EpubWriter::write(book, error, options);
     }
     if (outputFormat == QLatin1String("azw3")) {
         return Kf8Writer::write(book, error);

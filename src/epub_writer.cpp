@@ -5,6 +5,8 @@
 #include <QDateTime>
 #include <QSet>
 
+#include <utility>
+
 using Ebook::escapeAttribute;
 using Ebook::escapeText;
 
@@ -84,11 +86,198 @@ QString mediaTypeFor(const QString &href)
     return QStringLiteral("application/octet-stream");
 }
 
+// --- Kobo KEPUB markup
+
+struct KoboState {
+    int paragraph = 0;
+    int segment = 0;
+    bool newParagraph = true;  // the next span starts a new paragraph
+};
+
+bool isKoboBlock(const QString &name)
+{
+    static const QSet<QString> blocks{
+        QStringLiteral("p"),       QStringLiteral("div"),        QStringLiteral("h1"),      QStringLiteral("h2"),
+        QStringLiteral("h3"),      QStringLiteral("h4"),         QStringLiteral("h5"),      QStringLiteral("h6"),
+        QStringLiteral("li"),      QStringLiteral("td"),         QStringLiteral("th"),      QStringLiteral("dt"),
+        QStringLiteral("dd"),      QStringLiteral("dl"),         QStringLiteral("ol"),      QStringLiteral("ul"),
+        QStringLiteral("table"),   QStringLiteral("tr"),         QStringLiteral("thead"),   QStringLiteral("tbody"),
+        QStringLiteral("tfoot"),   QStringLiteral("caption"),    QStringLiteral("blockquote"), QStringLiteral("pre"),
+        QStringLiteral("figure"),  QStringLiteral("figcaption"), QStringLiteral("section"), QStringLiteral("article"),
+        QStringLiteral("aside"),   QStringLiteral("header"),     QStringLiteral("footer"),  QStringLiteral("nav"),
+        QStringLiteral("address"), QStringLiteral("center"),     QStringLiteral("main"),    QStringLiteral("hr")};
+    return blocks.contains(name);
+}
+
+// Subtrees left alone: no text to read there, or spans would break them.
+bool isKoboSkipped(const QString &name)
+{
+    static const QSet<QString> skipped{QStringLiteral("svg"),      QStringLiteral("math"),   QStringLiteral("script"),
+                                       QStringLiteral("style"),    QStringLiteral("head"),   QStringLiteral("title"),
+                                       QStringLiteral("textarea"), QStringLiteral("object"), QStringLiteral("video"),
+                                       QStringLiteral("audio"),    QStringLiteral("iframe")};
+    return skipped.contains(name);
+}
+
+bool hasKoboSpans(const Ebook::Node &node)
+{
+    if (node.name == QLatin1String("span")
+        && node.attribute(u"class").split(QLatin1Char(' ')).contains(QLatin1String("koboSpan"))) {
+        return true;
+    }
+    for (const Ebook::Node &child : node.children) {
+        if (hasKoboSpans(child)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool isSentenceEnd(QChar c)
+{
+    return c == QLatin1Char('.') || c == QLatin1Char('!') || c == QLatin1Char('?') || c == QChar(0x2026);
+}
+
+bool isClosingMark(QChar c)
+{
+    return c == QLatin1Char('"') || c == QLatin1Char('\'') || c == QLatin1Char(')') || c == QLatin1Char(']')
+           || c == QChar(0x201D) || c == QChar(0x2019) || c == QChar(0x00BB);
+}
+
+// Splits text into sentences; each piece keeps its trailing whitespace and the pieces concatenate
+// back to the text. A sentence ends with . ! ? … (then closing quotes / brackets) followed by
+// whitespace or the end of the text, so "3.14" or "e.g.x" stay whole.
+QStringList sentences(const QString &text)
+{
+    QStringList pieces;
+    const qsizetype size = text.size();
+    qsizetype start = 0;
+    qsizetype i = 0;
+    while (i < size) {
+        if (!isSentenceEnd(text.at(i))) {
+            ++i;
+            continue;
+        }
+        while (i < size && isSentenceEnd(text.at(i))) {
+            ++i;
+        }
+        while (i < size && isClosingMark(text.at(i))) {
+            ++i;
+        }
+        if (i < size && !text.at(i).isSpace()) {
+            continue;
+        }
+        while (i < size && text.at(i).isSpace()) {
+            ++i;
+        }
+        pieces << text.mid(start, i - start);
+        start = i;
+    }
+    if (start < size) {
+        pieces << text.mid(start);
+    }
+    return pieces;
+}
+
+Ebook::Node koboSpan(KoboState &state)
+{
+    if (state.newParagraph) {
+        ++state.paragraph;
+        state.segment = 0;
+        state.newParagraph = false;
+    }
+    ++state.segment;
+    Ebook::Node span(QStringLiteral("span"));
+    span.attributes = {{QStringLiteral("class"), QStringLiteral("koboSpan")},
+                       {QStringLiteral("id"), QStringLiteral("kobo.%1.%2").arg(state.paragraph).arg(state.segment)}};
+    return span;
+}
+
+// Appends text at the end of the element, sentences wrapped in koboSpans (whitespace left outside).
+void appendKoboText(Ebook::Node &element, const QString &text, KoboState &state)
+{
+    for (const QString &piece : sentences(text)) {
+        qsizetype lead = 0;
+        while (lead < piece.size() && piece.at(lead).isSpace()) {
+            ++lead;
+        }
+        if (lead > 0) {
+            element.appendText(piece.left(lead));
+        }
+        if (lead == piece.size()) {
+            continue;
+        }
+        Ebook::Node span = koboSpan(state);
+        span.text = piece.mid(lead);
+        element.children.push_back(std::move(span));
+    }
+}
+
+// Rebuilds the element's content with koboSpans; inline children keep their place and get the
+// spans inside them, so the markup stays properly nested.
+void kepubifyElement(Ebook::Node &element, KoboState &state)
+{
+    const QString text = std::exchange(element.text, QString());
+    std::vector<Ebook::Node> children = std::exchange(element.children, {});
+    appendKoboText(element, text, state);
+    for (Ebook::Node &child : children) {
+        const QString tail = std::exchange(child.tail, QString());
+        if (child.name == QLatin1String("img")) {
+            Ebook::Node span = koboSpan(state);
+            span.children.push_back(std::move(child));
+            element.children.push_back(std::move(span));
+        } else {
+            if (!isKoboSkipped(child.name)) {
+                const bool block = isKoboBlock(child.name);
+                state.newParagraph = state.newParagraph || block;
+                kepubifyElement(child, state);
+                state.newParagraph = state.newParagraph || block;
+            }
+            element.children.push_back(std::move(child));
+        }
+        appendKoboText(element, tail, state);
+    }
+}
+
 } // namespace
 
 namespace EpubWriter {
 
-QByteArray documentXhtml(const Ebook::Document &document, const QString &language)
+void kepubify(Ebook::Node *html)
+{
+    Ebook::Node *head = nullptr;
+    Ebook::Node *body = nullptr;
+    for (Ebook::Node &child : html->children) {
+        if (child.name == QLatin1String("head") && !head) {
+            head = &child;
+        } else if (child.name == QLatin1String("body") && !body) {
+            body = &child;
+        }
+    }
+    if (!body || hasKoboSpans(*html)) {
+        return;  // nothing to do / already a KEPUB
+    }
+    KoboState state;
+    kepubifyElement(*body, state);
+
+    Ebook::Node inner(QStringLiteral("div"));
+    inner.setAttribute(QStringLiteral("id"), QStringLiteral("book-inner"));
+    inner.text = std::exchange(body->text, QString());
+    inner.children = std::exchange(body->children, {});
+    Ebook::Node columns(QStringLiteral("div"));
+    columns.setAttribute(QStringLiteral("id"), QStringLiteral("book-columns"));
+    columns.children.push_back(std::move(inner));
+    body->children.push_back(std::move(columns));
+
+    if (head) {
+        Ebook::Node &style = head->append(QStringLiteral("style"));
+        style.setAttribute(QStringLiteral("type"), QStringLiteral("text/css"));
+        style.setAttribute(QStringLiteral("id"), QStringLiteral("kobostylehacks"));
+        style.text = QStringLiteral("div#book-inner { margin-top: 0; margin-bottom: 0; }");
+    }
+}
+
+QByteArray documentXhtml(const Ebook::Document &document, const QString &language, const Options &options)
 {
     Ebook::Node html = document.html;
     html.name = QStringLiteral("html");
@@ -130,13 +319,16 @@ QByteArray documentXhtml(const Ebook::Document &document, const QString &languag
         html.children.push_back(Ebook::Node(QStringLiteral("body")));
     }
     html.tail.clear();
+    if (options.kobo) {
+        kepubify(&html);
+    }
     QString out = QStringLiteral("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n");
     Ebook::serialize(html, out, false);
     out += QLatin1Char('\n');
     return out.toUtf8();
 }
 
-QByteArray write(const Ebook::Book &book, QString *error)
+QByteArray write(const Ebook::Book &book, QString *error, const Options &options)
 {
     const Ebook::Metadata &meta = book.metadata;
     const QString language = languageOrDefault(meta.language);
@@ -248,7 +440,7 @@ QByteArray write(const Ebook::Book &book, QString *error)
         } else if (firstTextHref.isEmpty()) {
             firstTextHref = document.href;
         }
-        entries.append({QStringLiteral("OEBPS/") + document.href, documentXhtml(document, language), false});
+        entries.append({QStringLiteral("OEBPS/") + document.href, documentXhtml(document, language, options), false});
     }
     for (int i = 0; i < book.stylesheets.size(); ++i) {
         const Ebook::Stylesheet &sheet = book.stylesheets.at(i);

@@ -14,7 +14,7 @@ class BookDatabase;
 namespace BookFiles {
 
 struct ExportOptions {
-    QString format = QStringLiteral("fb2");  // "fb2" | "fb2.zip" | "epub" | "azw3" | "mobi"
+    QString format = QStringLiteral("fb2");  // "fb2" | "fb2.zip" | "epub" | "kepub" | "azw3" | "mobi"
     bool writeMetadata = false;              // write DB metadata into exported .fb2
     // epub/azw3/mobi: "builtin" or empty = native converter (EbookConverter); otherwise an
     // external command with "%in" / "%out" placeholders (e.g. "ebook-convert %in %out").

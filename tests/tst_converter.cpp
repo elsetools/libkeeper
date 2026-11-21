@@ -267,6 +267,8 @@ private slots:
     void fb2Model_splitsLongChapters();
     void epub_structure();
     void epub_readBack();
+    void kepub_markup();
+    void kepub_structure();
     void azw3_structure();
     void azw3_bigParagraphs();
     void azw3_fromEpub();
@@ -598,6 +600,188 @@ void TestConverter::epub_readBack()
     QCOMPARE(back.toc.size(), book.toc.size());
     QCOMPARE(back.toc.at(0).children.size(), 2);
     QCOMPARE(back.toc.at(0).href, book.toc.at(0).href);
+}
+
+void TestConverter::kepub_markup()
+{
+    QString error;
+    Ebook::Node html = Ebook::parseXml(
+        QStringLiteral("<html><head><title>T</title></head><body>"
+                       "<p>One. Two <em>three. Four</em> five.</p>\n"
+                       "<p><img src=\"a.jpg\"/> Caption! <a href=\"#n\"><sup>[1]</sup></a></p>"
+                       "<svg><text>x</text></svg>"
+                       "<div><h2>Head</h2>Loose text 3.14 here.</div>"
+                       "</body></html>"),
+        &error);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    EpubWriter::kepubify(&html);
+    const Ebook::Node *body = html.find(u"body");
+    QVERIFY(body);
+    const auto span = [](const char *id, const char *text) {
+        return QStringLiteral("<span class=\"koboSpan\" id=\"kobo.%1\">%2</span>").arg(QLatin1String(id), QString::fromUtf8(text));
+    };
+    const QString expected =
+        QStringLiteral("<body><div id=\"book-columns\"><div id=\"book-inner\">")
+        + QStringLiteral("<p>") + span("1.1", "One. ") + span("1.2", "Two ") + QStringLiteral("<em>") + span("1.3", "three. ")
+        + span("1.4", "Four") + QStringLiteral("</em> ") + span("1.5", "five.") + QStringLiteral("</p>\n")
+        + QStringLiteral("<p>") + span("2.1", "<img src=\"a.jpg\"/>") + QStringLiteral(" ") + span("2.2", "Caption! ")
+        + QStringLiteral("<a href=\"#n\"><sup>") + span("2.3", "[1]") + QStringLiteral("</sup></a></p>")
+        + QStringLiteral("<svg><text>x</text></svg>")
+        + QStringLiteral("<div><h2>") + span("3.1", "Head") + QStringLiteral("</h2>") + span("4.1", "Loose text 3.14 here.")
+        + QStringLiteral("</div></div></div></body>");
+    QCOMPARE(Ebook::serialized(*body, false), expected);
+    QVERIFY(Ebook::serialized(*html.find(u"head"), false).contains(QLatin1String("kobostylehacks")));
+    // Already kepubified: left as it is.
+    const QString once = Ebook::serialized(html, false);
+    EpubWriter::kepubify(&html);
+    QCOMPARE(Ebook::serialized(html, false), once);
+}
+
+void TestConverter::kepub_structure()
+{
+    QVERIFY(EbookConverter::supportsFormat(QStringLiteral("kepub")));
+    QCOMPARE(EbookConverter::fileExtension(QStringLiteral("kepub")), QStringLiteral("kepub.epub"));
+    QCOMPARE(EbookConverter::fileExtension(QStringLiteral("epub")), QStringLiteral("epub"));
+    QCOMPARE(EbookConverter::fileExtension(QStringLiteral("azw3")), QStringLiteral("azw3"));
+
+    QString error;
+    const QByteArray kepub = EbookConverter::convert(richFb2(), QStringLiteral("fb2"), QStringLiteral("kepub"), nullptr, &error);
+    QVERIFY2(!kepub.isEmpty(), qPrintable(error));
+    const QByteArray epub = EbookConverter::convert(richFb2(), QStringLiteral("fb2"), QStringLiteral("epub"), nullptr, &error);
+    QVERIFY2(!epub.isEmpty(), qPrintable(error));
+
+    ZipReader zip;
+    QVERIFY(zip.openData(kepub, &error));
+    const ZipEntry &first = zip.entries().first();
+    QCOMPARE(first.name, QStringLiteral("mimetype"));
+    QCOMPARE(first.method, quint16(0));
+    QCOMPARE(kepub.mid(30, 8), QByteArray("mimetype"));
+    QCOMPARE(zip.read(first, &error), QByteArray("application/epub+zip"));
+    ZipReader plain;
+    QVERIFY(plain.openData(epub, &error));
+    QCOMPARE(zip.entryNames(), plain.entryNames());
+
+    static const QRegularExpression idRe(QStringLiteral("^kobo\\.(\\d+)\\.(\\d+)$"));
+    int documents = 0;
+    QStringList spannedText;
+    for (const QString &name : zip.entryNames()) {
+        const QByteArray plainData = plain.read(name, &error);
+        const QByteArray data = zip.read(name, &error);
+        const bool content = name.endsWith(QLatin1String(".xhtml")) && !name.endsWith(QLatin1String("nav.xhtml"));
+        if (!content) {
+            if (name != QLatin1String("OEBPS/content.opf")) {  // dcterms:modified may differ
+                QCOMPARE(data, plainData);
+            }
+            continue;
+        }
+        // The plain EPUB has no Kobo markup.
+        QVERIFY(!plainData.contains("koboSpan"));
+        QVERIFY(!plainData.contains("book-columns"));
+        ++documents;
+        QXmlStreamReader reader(data);
+        QStringList stack;  // element names; "koboSpan" for Kobo spans
+        QSet<QString> ids;
+        int bodyDepth = -1;
+        int lastParagraph = 0;
+        int lastSegment = 0;
+        bool sawColumns = false;
+        bool sawInner = false;
+        while (!reader.atEnd()) {
+            const auto token = reader.readNext();
+            if (token == QXmlStreamReader::StartElement) {
+                const auto attributes = reader.attributes();
+                const QString id = attributes.value(QStringLiteral("id")).toString();
+                QString element = reader.name().toString();
+                if (element == QLatin1String("body")) {
+                    bodyDepth = int(stack.size());
+                } else if (bodyDepth >= 0 && stack.size() == bodyDepth + 1) {
+                    QCOMPARE(id, QStringLiteral("book-columns"));  // the only child of <body>
+                    sawColumns = true;
+                } else if (bodyDepth >= 0 && stack.size() == bodyDepth + 2) {
+                    QCOMPARE(id, QStringLiteral("book-inner"));
+                    sawInner = true;
+                }
+                if (element == QLatin1String("span") && attributes.value(QStringLiteral("class")) == QLatin1String("koboSpan")) {
+                    QVERIFY2(!stack.contains(QStringLiteral("koboSpan")), "nested koboSpan");
+                    QVERIFY(!ids.contains(id));
+                    ids.insert(id);
+                    const QRegularExpressionMatch match = idRe.match(id);
+                    QVERIFY2(match.hasMatch(), qPrintable(id));
+                    const int paragraph = match.captured(1).toInt();
+                    const int segment = match.captured(2).toInt();
+                    // Paragraphs count from 1 without gaps, segments from 1 within a paragraph.
+                    if (paragraph == lastParagraph) {
+                        QCOMPARE(segment, lastSegment + 1);
+                    } else {
+                        QCOMPARE(paragraph, lastParagraph + 1);
+                        QCOMPARE(segment, 1);
+                    }
+                    lastParagraph = paragraph;
+                    lastSegment = segment;
+                    element = QStringLiteral("koboSpan");
+                } else if (element == QLatin1String("img")) {
+                    QCOMPARE(stack.last(), QStringLiteral("koboSpan"));
+                }
+                stack << element;
+            } else if (token == QXmlStreamReader::EndElement) {
+                stack.removeLast();
+            } else if (token == QXmlStreamReader::Characters && !reader.text().trimmed().isEmpty() && bodyDepth >= 0
+                       && stack.size() > bodyDepth && !stack.contains(QStringLiteral("svg"))) {
+                // Every piece of text in the body is inside a Kobo span.
+                QVERIFY2(stack.contains(QStringLiteral("koboSpan")), qPrintable(name + QStringLiteral(": ") + reader.text()));
+                spannedText << reader.text().toString();
+            }
+        }
+        QVERIFY2(!reader.hasError(), qPrintable(name + QStringLiteral(": ") + reader.errorString()));
+        QVERIFY(sawColumns);
+        QVERIFY(sawInner);
+        QVERIFY(lastParagraph > 0);
+        // Same ids as the plain document plus the Kobo ones: anchors are kept.
+        const QSet<QString> plainIds = documentIds(plainData);
+        QVERIFY(documentIds(data).contains(plainIds));
+    }
+    QVERIFY(documents >= 3);
+    const QString all = spannedText.join(QString());
+    QVERIFY(all.contains(kSentence1));
+    QVERIFY(all.contains(kTableCell));
+    QVERIFY(all.contains(QStringLiteral("курсив")));
+
+    // EpubWriter without options is the plain EPUB writer.
+    Ebook::Book book;
+    QVERIFY(Fb2ToEbook::convert(richFb2(), &book, &error));
+    for (const Ebook::Document &document : std::as_const(book.documents)) {
+        const QByteArray xhtml = EpubWriter::documentXhtml(document, book.metadata.language);
+        QCOMPARE(plain.read(QStringLiteral("OEBPS/") + document.href, &error), xhtml);
+    }
+
+    // Export: ".kepub.epub", converted even from an EPUB and even with an external converter set.
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.filePath(QStringLiteral("source.epub"));
+    QVERIFY(writeBytes(source, epub));
+    BookRecord record;
+    record.format = QStringLiteral("epub");
+    record.archivePath = source;
+    BookFiles::ExportOptions options;
+    options.format = QStringLiteral("kepub");
+    options.converterCommand = QStringLiteral("ebook-convert");
+    QString finalPath;
+    QVERIFY2(BookFiles::exportBook(record, tmp.filePath(QStringLiteral("out/book.epub")), options, &error, &finalPath),
+             qPrintable(error));
+    QCOMPARE(finalPath, tmp.filePath(QStringLiteral("out/book.kepub.epub")));
+    QVERIFY([&] {
+        ZipReader exported;
+        QString zipError;
+        if (!exported.openData(readBytes(finalPath), &zipError)) {
+            return false;
+        }
+        for (const QString &entry : exported.entryNames()) {
+            if (exported.read(entry, &zipError).contains("koboSpan")) {
+                return true;
+            }
+        }
+        return false;
+    }());
 }
 
 void TestConverter::azw3_structure()

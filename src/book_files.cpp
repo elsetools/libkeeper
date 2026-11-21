@@ -22,7 +22,7 @@ QString withExtension(const QString &path, const QString &extension)
 {
     // Strip any known book extension(s) and append the wanted one.
     QString base = path;
-    for (const char *suffix : {".fb2.zip", ".zip", ".fb2", ".epub", ".azw3", ".mobi"}) {
+    for (const char *suffix : {".fb2.zip", ".zip", ".fb2", ".kepub.epub", ".epub", ".azw3", ".mobi"}) {
         if (base.endsWith(QLatin1String(suffix), Qt::CaseInsensitive)) {
             base.chop(int(qstrlen(suffix)));
             break;
@@ -181,7 +181,9 @@ bool exportBook(const BookRecord &record, const QString &destinationPath, const 
     if (data.isEmpty()) {
         return false;
     }
-    const bool builtin = convert && EbookConverter::isBuiltin(options.converterCommand)
+    // KEPUB comes from the built-in converter only (external tools write a plain EPUB).
+    const bool builtin = convert
+                         && (EbookConverter::isBuiltin(options.converterCommand) || options.format == QStringLiteral("kepub"))
                          && EbookConverter::supportsFormat(options.format);
     if (builtin) {
         // Native conversion: library metadata goes straight into the converted book.
@@ -192,7 +194,7 @@ bool exportBook(const BookRecord &record, const QString &destinationPath, const 
             return false;
         }
         const QString target =
-            ArchiveScanner::uniqueFilePath(withExtension(destinationPath, QLatin1Char('.') + options.format));
+            ArchiveScanner::uniqueFilePath(withExtension(destinationPath, QLatin1Char('.') + EbookConverter::fileExtension(options.format)));
         if (!writeFile(target, converted, errorMessage)) {
             return false;
         }
@@ -261,7 +263,8 @@ bool exportBook(const BookRecord &record, const QString &destinationPath, const 
 
 bool needsConverter(const QString &format)
 {
-    return format == QStringLiteral("epub") || format == QStringLiteral("azw3") || format == QStringLiteral("mobi");
+    return format == QStringLiteral("epub") || format == QStringLiteral("kepub") || format == QStringLiteral("azw3")
+           || format == QStringLiteral("mobi");
 }
 
 bool converterAvailable(const QString &command)
