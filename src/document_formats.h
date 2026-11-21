@@ -4,6 +4,8 @@
 #include <QString>
 #include <QStringList>
 
+#include <atomic>
+
 class QIODevice;
 
 // Metadata and cover readers for "personal library" document formats that are not FB2/EPUB:
@@ -76,5 +78,21 @@ QByteArray bzzDecode(const QByteArray &data);
 QString ddjvuExecutable();
 // True when PDF covers (and the QtPdf metadata fallback) are available in this build.
 bool hasPdfRenderer();
+
+// --- text layers (full-text indexing, see FullTextIndex) ---
+
+// Hidden text of every page of a single-page or bundled multi-page DjVu (TXTz / TXTa chunks),
+// list index = page - 1, "" for pages without text. *ok = false when the data is not DjVu or is
+// an indirect (multi-file) document whose pages are separate files (use `djvutxt` on those).
+QStringList readDjvuPageTexts(QIODevice *device, bool *ok = nullptr);
+// Text of every PDF page through QtPdf (calls serialized with the other QtPdf users; the lock is
+// released between pages). Scans are recognised from a sample of ~14 pages: when the sample has
+// (almost) no text, an empty list is returned at once. *pageCount = pages; *ok = false when this
+// build has no QtPdf or QtPdf cannot open the file. `device` must stay open during the call.
+QStringList readPdfPageTexts(QIODevice *device, int *pageCount = nullptr, bool *ok = nullptr,
+                             const std::atomic_bool *cancel = nullptr);
+// Plain text of a whole "docx", "rtf", "mobi" or "azw3" document (MOBI: uncompressed or PalmDOC
+// records; HUFF/CDIC is not supported). "" when the format is unsupported or unreadable.
+QString readPlainText(const QString &format, QIODevice *device);
 
 } // namespace DocumentFormats

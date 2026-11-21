@@ -3,6 +3,7 @@
 #include "archive_scanner.h"
 #include "genre_catalog.h"
 #include "book_database.h"
+#include "fulltext_index.h"
 #include "inpx_catalog.h"
 #include "library_updater.h"
 #include "smtp_mailer.h"
@@ -20,7 +21,8 @@ namespace {
 
 const QStringList kCommands{QStringLiteral("--update"), QStringLiteral("--rebuild"), QStringLiteral("--import-inpx"),
                             QStringLiteral("--verify-inpx"), QStringLiteral("--vacuum"), QStringLiteral("--sync-inpx"), QStringLiteral("--genres-json"),
-                            QStringLiteral("--send-mail"), QStringLiteral("--help")};
+                            QStringLiteral("--send-mail"), QStringLiteral("--fulltext-index"),
+                            QStringLiteral("--fulltext-search"), QStringLiteral("--help")};
 
 QTextStream &out()
 {
@@ -47,6 +49,9 @@ int usage()
              "  fb2lib --send-mail --host <smtp> [--port N] [--security starttls|ssl|none] [--user U]\n"
              "         --from <addr> --to <addr> [--subject S] [--convert] [--timeout SEC] <file>...\n"
              "         (password from env FB2LIB_SMTP_PASSWORD; --convert = subject \"convert\" for PDF)\n"
+             "  fb2lib --fulltext-index <db.sqlite> [--formats pdf,djvu,...] [--threads N] [--retry-failed]\n"
+             "         [--pdf auto|qtpdf|pdftotext]   (index file: <db>.fulltext.sqlite)\n"
+             "  fb2lib --fulltext-search <db.sqlite> <query...> [--limit N] [--per-book N] [--ids]\n"
              "Output: PROGRESS <done> <total>, STAGE <name> <done> <total>, WARNING <text>,\n"
              "        DONE books=<n> files=<n> removed=<n> warnings=<n>\n";
     err().flush();
@@ -245,6 +250,112 @@ int runUpdater(BookDatabase &database, const LibraryUpdater::Job &job)
     return 0;
 }
 
+QString optionText(const QStringList &args, const QString &name, const QString &defaultValue = QString())
+{
+    const qsizetype index = args.indexOf(name);
+    return index >= 0 && index + 1 < args.size() ? args.at(index + 1) : defaultValue;
+}
+
+// Full-text commands only read the library DB (no migration, no writes to it).
+int runFullText(const QString &command, const QStringList &args)
+{
+    // Positional arguments: options with a value are skipped together with it.
+    static const QStringList withValue{QStringLiteral("--formats"), QStringLiteral("--threads"), QStringLiteral("--pdf"),
+                                       QStringLiteral("--limit"), QStringLiteral("--per-book")};
+    QStringList params;
+    for (qsizetype i = 2; i < args.size(); ++i) {
+        if (withValue.contains(args.at(i))) {
+            ++i;
+        } else if (!args.at(i).startsWith(QStringLiteral("--"))) {
+            params << args.at(i);
+        }
+    }
+    if (params.isEmpty() || (command == QStringLiteral("--fulltext-search") && params.size() < 2)) {
+        return usage();
+    }
+    const QString dbPath = params.at(0);
+    if (!QFileInfo::exists(dbPath)) {
+        return fail(QStringLiteral("database not found: %1").arg(dbPath));
+    }
+    FullTextIndex index;
+    QString errorMessage;
+    if (!index.open(dbPath, &errorMessage)) {
+        return fail(errorMessage);
+    }
+    QElapsedTimer timer;
+    timer.start();
+
+    if (command == QStringLiteral("--fulltext-index")) {
+        FullTextIndex::Options options;
+        const QString formats = optionText(args, QStringLiteral("--formats"));
+        if (!formats.isEmpty()) {
+            options.formats = formats.split(QLatin1Char(','), Qt::SkipEmptyParts);
+            for (const QString &format : std::as_const(options.formats)) {
+                if (!FullTextIndex::supportedFormats().contains(format.trimmed().toLower())) {
+                    return fail(QStringLiteral("unsupported format %1 (supported: %2)")
+                                    .arg(format, FullTextIndex::supportedFormats().join(QLatin1Char(','))));
+                }
+            }
+        }
+        options.threads = optionValue(args, QStringLiteral("--threads"), 0);
+        options.retryFailed = args.contains(QStringLiteral("--retry-failed"));
+        options.pdfExtractor = optionText(args, QStringLiteral("--pdf"), QStringLiteral("auto"));
+        out() << "INDEX " << index.indexPath() << " formats=" << options.formats.join(QLatin1Char(',')) << '\n';
+        out().flush();
+        QElapsedTimer throttle;
+        throttle.start();
+        const FullTextStats stats = index.indexBooks(options, [&](int done, int total, const QString &) {
+            if (throttle.hasExpired(1000) || done >= total) {
+                out() << "PROGRESS " << done << ' ' << total << '\n';
+                out().flush();
+                throttle.restart();
+            }
+        });
+        if (!stats.error.isEmpty()) {
+            return fail(stats.error);
+        }
+        const FullTextCounts counts = index.counts();
+        out() << "DONE candidates=" << stats.candidates << " indexed=" << stats.indexed << " no_text=" << stats.noText
+              << " failed=" << stats.failed << " unchanged=" << stats.unchanged << " unsupported=" << stats.unsupported
+              << " missing=" << stats.missing << " removed=" << stats.removed << " pages=" << stats.pages
+              << " chars=" << stats.characters << " ms=" << stats.elapsedMs << '\n';
+        out() << "INDEX documents=" << counts.documents << " with_text=" << counts.withText << " pages=" << counts.pages
+              << " size=" << counts.fileSize << '\n';
+        out().flush();
+        return 0;
+    }
+
+    const QString query = params.mid(1).join(QLatin1Char(' '));
+    out() << "QUERY " << FullTextIndex::ftsQuery(query) << '\n';
+    if (args.contains(QStringLiteral("--ids"))) {
+        const QSet<int> ids = index.matchingBookIds(query, &errorMessage);
+        if (!errorMessage.isEmpty()) {
+            return fail(errorMessage);
+        }
+        QList<int> sorted(ids.cbegin(), ids.cend());
+        std::sort(sorted.begin(), sorted.end());
+        for (int id : std::as_const(sorted)) {
+            out() << "ID " << id << '\n';
+        }
+        out() << "DONE books=" << sorted.size() << " ms=" << timer.elapsed() << '\n';
+        return 0;
+    }
+    const QList<FullTextHit> hits = index.search(query, optionValue(args, QStringLiteral("--limit"), 20),
+                                                 optionValue(args, QStringLiteral("--per-book"), 3), 24, &errorMessage);
+    if (!errorMessage.isEmpty()) {
+        return fail(errorMessage);
+    }
+    for (const FullTextHit &hit : hits) {
+        QString snippet = hit.snippet;
+        snippet.replace(FullTextIndex::kMatchStart, QLatin1Char('[')).replace(FullTextIndex::kMatchEnd, QLatin1Char(']'));
+        out() << "HIT book=" << hit.bookId << " page=" << hit.page << " rank=" << QString::number(hit.rank, 'f', 2) << ' '
+              << hit.format << " | " << hit.title << "\n    " << snippet << '\n';
+    }
+    out() << "DONE hits=" << hits.size() << " ms=" << timer.elapsed() << '\n';
+    out().flush();
+    return 0;
+}
+
 int migrateWithOutput(BookDatabase &database)
 {
     QString errorMessage;
@@ -304,6 +415,9 @@ int Cli::run(const QStringList &args)
     const int threads = optionValue(args, QStringLiteral("--threads"), qMax(1, QThread::idealThreadCount()));
     if (!kCommands.contains(command) || command == QStringLiteral("--help") || params.isEmpty()) {
         return usage();
+    }
+    if (command == QStringLiteral("--fulltext-index") || command == QStringLiteral("--fulltext-search")) {
+        return runFullText(command, args);
     }
 
     const QString dbPath = params.at(0);
