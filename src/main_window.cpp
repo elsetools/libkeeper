@@ -845,8 +845,10 @@ void MainWindow::onDatabaseLoadFinished(const QString &workerError)
     // Debug aid: FB2LIB_SCREENSHOT=/path/shot.png saves the window once loaded and quits.
     const QString screenshot = qEnvironmentVariable("FB2LIB_SCREENSHOT");
     if (!screenshot.isEmpty()) {
-        QTimer::singleShot(2500, this, [this, screenshot]() {
-            m_tableView->setCurrentIndex(m_model->index(0, BookDatabase::TitleColumn));
+        const int delay = qEnvironmentVariableIntValue("FB2LIB_SCREENSHOT_DELAY");
+        QTimer::singleShot(delay > 0 ? delay : 2500, this, [this, screenshot]() {
+            m_tableView->setCurrentIndex(
+                m_model->index(qEnvironmentVariableIntValue("FB2LIB_SCREENSHOT_ROW"), BookDatabase::TitleColumn));
             QTimer::singleShot(1500, this, [this, screenshot]() {
                 grab().save(screenshot);
                 QApplication::quit();

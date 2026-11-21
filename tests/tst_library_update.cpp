@@ -13,6 +13,8 @@
 #include "book_files.h"
 #include "genre_catalog.h"
 #include "book_table_model.h"
+#include "book_matching.h"
+#include "collection_insights.h"
 
 namespace {
 
@@ -73,6 +75,9 @@ private slots:
     void v5_formatsOfOneBook();
     void v5_folderFilter();
     void v5_modelMergesCollections();
+    void matching_keys();
+    void insights_alsoInAndGenreSuggestions();
+    void history_openedFilter();
 };
 
 void TestLibraryUpdate::incrementalUpdate_addsOnlyNewChangedAndRemovesMissing()
@@ -888,6 +893,105 @@ void TestLibraryUpdate::v5_modelMergesCollections()
     model.setExtraSources({});
     QCOMPARE(model.rowCount(), 2);
     QCOMPARE(column(BookDatabase::CollectionColumn), (QStringList{"One", "One"}));
+}
+
+void TestLibraryUpdate::matching_keys()
+{
+    using namespace BookMatching;
+    QCOMPARE(normalizedTitle(QStringLiteral("Брюс Ли. Я никогда не сдамся [litres]")), QStringLiteral("брюс ли я никогда не сдамся"));
+    QCOMPARE(normalizedTitle(QStringLiteral("Ёжик в тумане (сборник) 1999")), QStringLiteral("ежик в тумане"));
+    QCOMPARE(authorKeys(QStringLiteral("Иван Иванов")), authorKeys(QStringLiteral("Иванов Иван Иванович")));
+    QCOMPARE(authorKeys(QStringLiteral("Merridale, Catherine")), authorKeys(QStringLiteral("Catherine Merridale")));
+    QCOMPARE(authorKeys(QStringLiteral("Кевин Андерсон, Брайан Херберт")).size(), 2);
+    QVERIFY(!titleStems(QStringLiteral("Квантовая механика")).isEmpty());
+}
+
+void TestLibraryUpdate::insights_alsoInAndGenreSuggestions()
+{
+    QTemporaryDir tmp;
+    const QString lib1 = ArchiveScanner::canonicalDirectory(QDir(tmp.path()).filePath(QStringLiteral("one")));
+    const QString lib2 = ArchiveScanner::canonicalDirectory(QDir(tmp.path()).filePath(QStringLiteral("two")));
+    QVERIFY(writeFile(lib1 + "/a/dune.fb2", fb2("Дюна", "Херберт", "sf")));
+    QVERIFY(writeFile(lib1 + "/a/messiah.fb2", fb2("Мессия Дюны", "Херберт", "sf")));
+    QVERIFY(writeFile(lib1 + "/p/qm.fb2", fb2("Квантовая механика", "Ландау", "sci_phys")));
+    QVERIFY(writeFile(lib2 + "/x/dune.fb2", fb2("Дюна [litres]", "Херберт", "sf")));
+    QVERIFY(writeFile(lib2 + "/x/field.fb2", fb2("Теория поля", "Ландау", "")));
+    QVERIFY(writeFile(lib2 + "/x/other.fb2", fb2("Совсем другая книга", "Никто", "prose")));
+    const QString lib1c = ArchiveScanner::canonicalDirectory(lib1);
+    const QString lib2c = ArchiveScanner::canonicalDirectory(lib2);
+    BookDatabase db1, db2;
+    QString error;
+    QVERIFY(db1.open(tmp.filePath("one.sqlite"), &error));
+    QVERIFY(db2.open(tmp.filePath("two.sqlite"), &error));
+    QCOMPARE(scanAndApply(db1, lib1c, ArchiveScanner::listScannableFiles(lib1c), true), 3);
+    QCOMPARE(scanAndApply(db2, lib2c, ArchiveScanner::listScannableFiles(lib2c), true), 3);
+
+    const auto insights = CollectionInsights::build({{QStringLiteral("c1"), QStringLiteral("One"), tmp.filePath("one.sqlite")},
+                                                     {QStringLiteral("c2"), QStringLiteral("Two"), tmp.filePath("two.sqlite")}});
+    QVERIFY(insights);
+    QCOMPARE(insights->idsAlsoElsewhere(QStringLiteral("c1")).size(), 1);
+    QCOMPARE(insights->idsAlsoElsewhere(QStringLiteral("c2")).size(), 1);
+
+    const QVector<int> ids = db2.queryBookIds({}, BookDatabase::TitleColumn, Qt::AscendingOrder, &error);
+    const QHash<int, BookRecord> books = db2.loadBooksByIds(ids, &error);
+    bool checkedDune = false, checkedField = false;
+    for (const BookRecord &book : books) {
+        if (book.title.startsWith(QStringLiteral("Дюна"))) {
+            const auto also = insights->alsoIn(QStringLiteral("c2"), book);
+            QCOMPARE(also.size(), 1);
+            QCOMPARE(also.first().first, QStringLiteral("c1"));
+            QVERIFY(insights->isAlsoElsewhere(QStringLiteral("c2"), book.id));
+            checkedDune = true;
+        } else if (book.title == QStringLiteral("Теория поля")) {
+            QVERIFY(book.genre.isEmpty());
+            const auto suggestions = insights->suggestGenres(QStringLiteral("c2"), book);
+            QVERIFY(!suggestions.isEmpty());
+            QCOMPARE(suggestions.first().code, QStringLiteral("sci_phys"));  // same author in the other collection
+            QVERIFY(suggestions.first().reasons.contains(QStringLiteral("author")));
+            checkedField = true;
+        } else {
+            QVERIFY(!insights->isAlsoElsewhere(QStringLiteral("c2"), book.id));
+        }
+    }
+    QVERIFY(checkedDune && checkedField);
+
+    // The filter's id restriction (also-in / full-text) is applied by queryBookIds.
+    BookFilter filter;
+    filter.onlyIds = std::make_shared<const QSet<int>>(insights->idsAlsoElsewhere(QStringLiteral("c2")));
+    QCOMPARE(db2.queryBookIds(filter, BookDatabase::TitleColumn, Qt::AscendingOrder, &error).size(), 1);
+    filter.onlyIds.reset();
+    filter.excludeIds = std::make_shared<const QSet<int>>(insights->idsAlsoElsewhere(QStringLiteral("c2")));
+    QCOMPARE(db2.queryBookIds(filter, BookDatabase::TitleColumn, Qt::AscendingOrder, &error).size(), 2);
+}
+
+void TestLibraryUpdate::history_openedFilter()
+{
+    QTemporaryDir tmp;
+    const QString library = ArchiveScanner::canonicalDirectory(QDir(tmp.path()).filePath(QStringLiteral("lib")));
+    QVERIFY(writeFile(library + "/one.fb2", fb2("One", "Alpha")));
+    QVERIFY(writeFile(library + "/two.fb2", fb2("Two", "Beta")));
+    const QString lib = ArchiveScanner::canonicalDirectory(library);
+    BookDatabase db;
+    QString error;
+    QVERIFY(db.open(tmp.filePath("h.sqlite"), &error));
+    QCOMPARE(scanAndApply(db, lib, ArchiveScanner::listScannableFiles(lib), true), 2);
+    BookFilter filter;
+    filter.readState = 3;
+    QVERIFY(db.queryBookIds(filter, BookDatabase::OpenedColumn, Qt::DescendingOrder, &error).isEmpty());
+    const QVector<int> all = db.queryBookIds({}, BookDatabase::TitleColumn, Qt::AscendingOrder, &error);
+    const BookRecord one = db.loadBooksByIds(all, &error).value(all.first());
+    QVERIFY(db.markOpened({one.bookKey}, &error));
+    QVERIFY(db.markOpened({one.bookKey}, &error));
+    const QVector<int> opened = db.queryBookIds(filter, BookDatabase::OpenedColumn, Qt::DescendingOrder, &error);
+    QCOMPARE(opened, QVector<int>{one.id});
+    QCOMPARE(db.userData(one.bookKey).openCount, 2);
+    QVERIFY(!db.loadBooksByIds(opened, &error).value(one.id).openedAt.isEmpty());
+    // History survives export/import of user data.
+    const QJsonObject exported = db.exportUserData();
+    QVERIFY(db.clearOpened({one.bookKey}, &error));
+    QVERIFY(db.queryBookIds(filter, BookDatabase::OpenedColumn, Qt::DescendingOrder, &error).isEmpty());
+    QVERIFY2(db.importUserData(exported, &error), qPrintable(error));
+    QCOMPARE(db.userData(one.bookKey).openCount, 2);
 }
 
 QTEST_GUILESS_MAIN(TestLibraryUpdate)
