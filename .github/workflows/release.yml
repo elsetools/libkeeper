@@ -1,0 +1,132 @@
+# Builds the Linux AppImage, Windows zip/installer and macOS dmg with the scripts in packaging/
+# (see docs/packaging.md). Runs on version tags (v*) and manually; a tag run also creates a
+# draft GitHub release with the three packages attached.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+env:
+  QT_VERSION: '6.8.3'
+
+jobs:
+  linux:
+    # Oldest supported runner → oldest glibc baseline → the AppImage runs on most distros.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build zlib1g-dev libsqlite3-dev libfuse2 \
+            libgl1-mesa-dev libegl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
+            libxcb-xkb1 libwayland-client0 libwayland-cursor0 libwayland-egl1 djvulibre-bin
+
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          modules: qtpdf
+          cache: true
+
+      - name: Build AppImage
+        env:
+          QT_PREFIX: ${{ env.QT_ROOT_DIR }}
+        run: packaging/linux/build-appimage.sh
+
+      - name: Smoke test
+        run: |
+          chmod +x dist/*.AppImage
+          dist/*.AppImage --help || test $? -eq 2
+          QT_QPA_PLATFORM=offscreen timeout 5 dist/*.AppImage || test $? -eq 124
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fb2lib-linux-x86_64
+          path: dist/*.AppImage
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtpdf
+          cache: true
+
+      - name: Inno Setup
+        continue-on-error: true
+        run: choco install innosetup -y --no-progress
+
+      - name: Build zip + installer
+        shell: pwsh
+        # VCPKG_INSTALLATION_ROOT (C:\vcpkg) is preinstalled on the runner and provides zlib.
+        run: ./packaging/windows/build-windows.ps1 -Toolchain msvc -QtDir "$env:QT_ROOT_DIR"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fb2lib-windows-x64
+          path: |
+            dist/*.zip
+            dist/*.exe
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: mac
+          target: desktop
+          arch: clang_64
+          modules: qtpdf
+          cache: true
+
+      - name: Tools
+        run: brew install ninja
+
+      - name: Build dmg (universal)
+        env:
+          QT_PREFIX: ${{ env.QT_ROOT_DIR }}
+          CMAKE_OSX_ARCHITECTURES: 'arm64;x86_64'
+          # Optional: import a Developer ID certificate into a keychain in an earlier step and set
+          # CODESIGN_IDENTITY / NOTARY_PROFILE from repository secrets.
+          CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
+        run: packaging/macos/build-macos.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fb2lib-macos-universal
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: artifacts/*

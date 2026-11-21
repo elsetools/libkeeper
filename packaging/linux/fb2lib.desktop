@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=fb2lib
+GenericName=E-book Library
+Comment=Catalogue and browse FB2/EPUB/PDF/DjVu book collections
+Exec=fb2lib
+Icon=fb2lib
+Terminal=false
+Categories=Office;Viewer;Qt;
+Keywords=ebook;library;fb2;epub;inpx;catalog;
+StartupWMClass=fb2lib
