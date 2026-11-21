@@ -67,6 +67,21 @@ elsewhere annotation/keyword filters run in C++.
 On btrfs, per-file zstd compression stores it in ≈ 236 MB (`btrfs property set <db> compression zstd`
 + `btrfs filesystem defragment -czstd <db>`).
 
+## Cross-collection features, devices, packaging
+
+| Feature | Status | Notes |
+|---|---|---|
+| Double click opens a book; reading history | done | `user_books.opened_at/open_count`; Read filter "Opened in the app", Opened column, in user-data backup |
+| "Also in another collection" | done | `CollectionInsights` (background, ≈ 3.6 s for Librusec + Books); column, details row, filter; title + author keys (`BookMatching`) |
+| Genre suggestions | done | same folder, same author (all collections), folder names, title words; details link + bulk dialog; 708 of 1,719 genre-less books get one |
+| Folder watching | done | QFileSystemWatcher, incremental update on a separate connection, also on start; safe removal limit |
+| Identical files | done | format+size, then SHA-1; loose files to trash, one copy always kept |
+| Send to Kindle by e-mail | done | `SmtpMailer` (STARTTLS/SSL, PLAIN/LOGIN, streaming); FB2 → EPUB |
+| Send to connected devices | done | `ReaderDevices`: Kindle (AZW3 + 500 px thumbnails), Kobo, PocketBook (FB2), Nook, Sony, Android/MTP via GVFS; books on device, eject |
+| Full-text search (PDF/DjVu text layers) | done | `FullTextIndex`, separate `<db>.fulltext.sqlite`; Books folder: 903 of 1,701 books have text, 634 MB, searches 1–5 ms |
+| Packaging | done | AppImage (built), Windows/macOS scripts, GitHub workflow — [packaging.md](packaging.md) |
+| Column menu | done | right-click the header |
+
 ## Web interface (Rust, `web/`) — see [web.md](web.md)
 
 | # | Task | Status |
@@ -87,6 +102,10 @@ v4 → v5 migration on the real DB (471k books): 1.3 s. Showing a second collect
 costs ≈ 0.25 s per whole-library sort (sort keys for the merge).
 
 ## Open
+
+- Ideas from calibre: metadata/cover download (Google Books, Open Library, Fantlab/LitRes), tag browser /
+  virtual libraries, search language, KOReader sync / annotations import, KEPUB for Kobo, catalog EPUB.
+- Windows MTP devices (WPD API) and Kobo cover cache are not handled.
 
 - Try the OPDS catalog (now with covers and groups) in KOReader / PocketBook / FBReader.
 - Export as EPUB needs a converter installed (Calibre's `ebook-convert`); not bundled.
