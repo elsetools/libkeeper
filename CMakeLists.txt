@@ -52,6 +52,7 @@ add_library(fb2lib_core STATIC
     src/mobi_utils.cpp
     src/genre_catalog.cpp
     src/inpx_catalog.cpp
+    src/library_catalog.cpp
     src/library_updater.cpp
     src/scan_distribution.cpp
     src/scan_worker.cpp
@@ -252,3 +253,15 @@ target_link_libraries(fb2lib_devices_tests PRIVATE
 )
 target_include_directories(fb2lib_devices_tests PRIVATE src)
 add_test(NAME fb2lib_devices_tests COMMAND $<TARGET_FILE:fb2lib_devices_tests>)
+
+qt_add_executable(fb2lib_catalog_tests
+    tests/tst_catalog.cpp
+)
+target_link_libraries(fb2lib_catalog_tests PRIVATE
+    fb2lib_core
+    Qt6::Gui
+    Qt6::Test
+)
+target_include_directories(fb2lib_catalog_tests PRIVATE src)
+add_test(NAME fb2lib_catalog_tests COMMAND $<TARGET_FILE:fb2lib_catalog_tests>)
+set_tests_properties(fb2lib_catalog_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
