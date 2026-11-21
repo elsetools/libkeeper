@@ -4,6 +4,7 @@
 #include "book_database.h"
 #include "book_details_panel.h"
 #include "library_updater.h"
+#include "reader_devices.h"
 
 #include <QList>
 #include <QMainWindow>
@@ -166,6 +167,14 @@ private:
     // Indexes new/changed files of an open collection without a dialog (separate DB connection).
     bool startBackgroundUpdate(const QString &collectionId, bool reportNothing);
     void findIdenticalFiles();
+    // Connected e-readers (main_window_devices.cpp)
+    void setupDeviceWatching();
+    void refreshDevices();
+    void populateDevicesMenu();
+    void addDeviceActions(QMenu &menu);
+    void sendSelectedToDevice(const ReaderDevice &device);
+    void showBooksOnDevice(const ReaderDevice &device);
+    QStringList libraryFoldersOfCollections() const;
     // Send to Kindle (main_window_kindle.cpp)
     bool editKindleSettings();
     void sendSelectedToKindle();
@@ -259,6 +268,10 @@ private:
     QSet<QString> m_watchDirty;              // collections with changed folders
     std::unique_ptr<BookDatabase> m_backgroundDatabase;    // declared before the updater: destroyed after it
     std::unique_ptr<LibraryUpdater> m_backgroundUpdater;
+    QPushButton *m_devicesButton = nullptr;
+    QMenu *m_devicesMenu = nullptr;
+    QTimer *m_deviceTimer = nullptr;
+    QList<ReaderDevice> m_devices;
     bool m_queryRunning = false;
     qint64 m_lastQueryMs = -1;
 };

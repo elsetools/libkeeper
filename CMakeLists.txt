@@ -39,6 +39,7 @@ add_library(fb2lib_core STATIC
     src/document_formats.cpp
     src/book_matching.cpp
     src/collection_insights.cpp
+    src/reader_devices.cpp
     src/book_table_model.cpp
     src/ebook_model.cpp
     src/epub_reader.cpp
@@ -84,6 +85,7 @@ set(FB2LIB_APP_SOURCES
     src/main_window_collections.cpp
     src/main_window_extras.cpp
     src/main_window_kindle.cpp
+    src/main_window_devices.cpp
     src/settings_dialog.cpp
 )
 qt_add_executable(fb2lib ${FB2LIB_APP_SOURCES})

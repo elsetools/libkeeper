@@ -73,6 +73,9 @@ void MainWindow::buildLibraryUi(QWidget *central, QVBoxLayout *rootLayout, QHBox
     buttonLayout->addWidget(m_collectionCombo);
     // Collections sit with the other menus: Tools, Collections, Settings.
     buttonLayout->insertWidget(buttonLayout->indexOf(m_settingsButton), m_collectionsButton);
+    // Shown while an e-reader or phone is connected.
+    m_devicesButton = new QPushButton(central);
+    buttonLayout->insertWidget(buttonLayout->indexOf(m_settingsButton) + 1, m_devicesButton);
 
     m_moreFiltersButton = new QToolButton(central);
     m_moreFiltersButton->setCheckable(true);
@@ -213,6 +216,7 @@ void MainWindow::buildLibraryUi(QWidget *central, QVBoxLayout *rootLayout, QHBox
     }
 
     BookFiles::clearReadingFolder();  // books extracted for reading in the previous session
+    setupDeviceWatching();
     populateCollections();
 }
 
@@ -966,6 +970,7 @@ void MainWindow::showTableContextMenu(const QPoint &position)
     }
     menu.addAction(tr2("menu.toggle_export"), this, &MainWindow::toggleSelectedRowsForExport);
     menu.addAction(tr2("kindle.send"), this, &MainWindow::sendSelectedToKindle);
+    addDeviceActions(menu);
     QMenu *exportMenu = menu.addMenu(tr2("menu.export_as"));
     const QList<QPair<QString, QString>> formats{
         {QStringLiteral("FB2"), QStringLiteral("fb2")},

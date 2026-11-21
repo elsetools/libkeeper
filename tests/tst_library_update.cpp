@@ -15,6 +15,9 @@
 #include "book_table_model.h"
 #include "book_matching.h"
 #include "collection_insights.h"
+#include "reader_devices.h"
+#include <QImage>
+#include <QBuffer>
 
 namespace {
 
@@ -78,6 +81,7 @@ private slots:
     void matching_keys();
     void insights_alsoInAndGenreSuggestions();
     void history_openedFilter();
+    void devices_identifyAndSendToKindle();
 };
 
 void TestLibraryUpdate::incrementalUpdate_addsOnlyNewChangedAndRemovesMissing()
@@ -992,6 +996,70 @@ void TestLibraryUpdate::history_openedFilter()
     QVERIFY(db.queryBookIds(filter, BookDatabase::OpenedColumn, Qt::DescendingOrder, &error).isEmpty());
     QVERIFY2(db.importUserData(exported, &error), qPrintable(error));
     QCOMPARE(db.userData(one.bookKey).openCount, 2);
+}
+
+void TestLibraryUpdate::devices_identifyAndSendToKindle()
+{
+    QTemporaryDir tmp;
+    const QString kindle = tmp.filePath("KINDLE");
+    QVERIFY(QDir().mkpath(kindle + "/documents") && QDir().mkpath(kindle + "/system"));
+    const QString pocket = tmp.filePath("PB");
+    QVERIFY(QDir().mkpath(pocket + "/system/config") && QDir().mkpath(pocket + "/Books"));
+    const QString kobo = tmp.filePath("KOBOeReader");
+    QVERIFY(QDir().mkpath(kobo + "/.kobo"));
+    const QString phone = tmp.filePath("phone");
+    QVERIFY(QDir().mkpath(phone + "/Android") && QDir().mkpath(phone + "/Download"));
+
+    ReaderDevice device = ReaderDevices::identify(kindle);
+    QCOMPARE(device.kind, QStringLiteral("kindle"));
+    QCOMPARE(device.booksPath, QDir(kindle).filePath("documents"));
+    QCOMPARE(device.convertTo, QStringLiteral("azw3"));
+    QCOMPARE(ReaderDevices::identify(pocket).kind, QStringLiteral("pocketbook"));
+    QCOMPARE(ReaderDevices::identify(pocket).formats.first(), QStringLiteral("fb2"));
+    QCOMPARE(ReaderDevices::identify(pocket).booksPath, QDir(pocket).filePath("Books"));
+    QCOMPARE(ReaderDevices::identify(kobo).kind, QStringLiteral("kobo"));
+    QCOMPARE(ReaderDevices::identify(phone).kind, QStringLiteral("android"));
+    QCOMPARE(ReaderDevices::identify(tmp.filePath("PB/Books")).kind, QStringLiteral("generic"));
+
+    BookRecord book;
+    book.title = QStringLiteral("Дюна: «Мессия»?");
+    book.authors = {QStringLiteral("Фрэнк Херберт")};
+    QCOMPARE(ReaderDevices::deviceFileName(book, "azw3"), QStringLiteral("Фрэнк Херберт - Дюна_ «Мессия»_.azw3"));
+    QCOMPARE(ReaderDevices::deviceFileName(book, "epub", true), QStringLiteral("Фрэнк Херберт/Дюна_ «Мессия»_.epub"));
+
+    // FB2 → AZW3 with the built-in converter, then the home-screen thumbnail from its ASIN.
+    const QString library = ArchiveScanner::canonicalDirectory(tmp.filePath("lib"));
+    QVERIFY(writeFile(library + "/dune.fb2", fb2("Дюна", "Херберт", "sf")));
+    BookDatabase db;
+    QString error;
+    QVERIFY(db.open(tmp.filePath("d.sqlite"), &error));
+    QCOMPARE(scanAndApply(db, ArchiveScanner::canonicalDirectory(library),
+                          ArchiveScanner::listScannableFiles(ArchiveScanner::canonicalDirectory(library)), true), 1);
+    const QVector<int> ids = db.queryBookIds({}, BookDatabase::TitleColumn, Qt::AscendingOrder, &error);
+    const BookRecord record = db.loadBooksByIds(ids, &error).value(ids.first());
+    BookFiles::ExportOptions options;
+    options.format = QStringLiteral("azw3");
+    QString finalPath;
+    const QString destination = QDir(device.booksPath).filePath(ReaderDevices::deviceFileName(record, "azw3"));
+    QVERIFY2(BookFiles::exportBook(record, destination, options, &error, &finalPath), qPrintable(error));
+    QVERIFY(QFileInfo::exists(finalPath));
+    QImage cover(300, 450, QImage::Format_RGB32);
+    cover.fill(Qt::darkBlue);
+    QByteArray jpeg;
+    QBuffer buffer(&jpeg);
+    buffer.open(QIODevice::WriteOnly);
+    cover.save(&buffer, "JPEG");
+    QVERIFY(ReaderDevices::writeKindleThumbnail(device, finalPath, jpeg, &error));
+    const QStringList thumbnails = QDir(kindle + "/system/thumbnails").entryList(QDir::Files);
+    QCOMPARE(thumbnails.size(), 1);
+    QVERIFY(thumbnails.first().startsWith("thumbnail_") && thumbnails.first().endsWith("_EBOK_portrait.jpg"));
+    QCOMPARE(QImage(kindle + "/system/thumbnails/" + thumbnails.first()).height(), 500);
+
+    // Books on the device skip the Kindle's side files.
+    QVERIFY(QDir().mkpath(QFileInfo(finalPath).path() + "/" + QFileInfo(finalPath).completeBaseName() + ".sdr"));
+    QVERIFY(writeFile(QFileInfo(finalPath).path() + "/" + QFileInfo(finalPath).completeBaseName() + ".sdr/x.azw3f", "x"));
+    QCOMPARE(ReaderDevices::filesOnDevice(device).size(), 1);
+    QCOMPARE(ReaderDevices::sideFiles(finalPath).size(), 1);
 }
 
 QTEST_GUILESS_MAIN(TestLibraryUpdate)
