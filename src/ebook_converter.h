@@ -6,15 +6,19 @@
 #include <QByteArray>
 #include <QString>
 
-// Native book conversion (no external tools): FB2 / EPUB → EPUB / AZW3 (KF8) / MOBI.
+// Native book conversion (no external tools): FB2 / EPUB → EPUB / KEPUB / AZW3 (KF8) / MOBI.
 //   FB2  → Fb2ToEbook  ┐
 //   EPUB → EpubReader  ┴→ Ebook::Book → EpubWriter / Kf8Writer / Mobi6Writer
 namespace EbookConverter {
 
 // The command means "use the built-in converter": empty or "builtin".
 bool isBuiltin(const QString &command);
-// Output formats the built-in converter produces ("epub", "azw3", "mobi").
+// Output formats the built-in converter produces ("epub", "kepub", "azw3", "mobi").
+// "kepub" is Kobo's KEPUB: an EPUB with kepubified content documents (EpubWriter::kepubify).
 bool supportsFormat(const QString &format);
+// File name extension (without the leading dot) of an output format: "kepub.epub" for "kepub"
+// (Kobo recognizes KEPUBs by it), the format itself otherwise.
+QString fileExtension(const QString &format);
 
 // Reads a book ("fb2" or "epub" bytes) into the model.
 bool load(const QByteArray &input, const QString &inputFormat, Ebook::Book *book, QString *error);
