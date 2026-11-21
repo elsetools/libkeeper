@@ -79,7 +79,7 @@ set(FB2LIB_APP_SOURCES
     src/book_details_panel.cpp
     src/book_edit_dialog.cpp
     src/cli.cpp
-    src/create_db_dialog.cpp
+    src/collection_dialog.cpp
     src/database_load_worker.cpp
     src/main_window.cpp
     src/main_window_library.cpp

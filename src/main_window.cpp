@@ -5,7 +5,6 @@
 #include "book_files.h"
 #include "book_table_model.h"
 #include "collection_insights.h"
-#include "create_db_dialog.h"
 #include "database_load_worker.h"
 #include "genre_catalog.h"
 #include "inpx_catalog.h"
@@ -189,55 +188,47 @@ MainWindow::MainWindow(QWidget *parent)
 
 // ---- database creation / update --------------------------------------------------------
 
-void MainWindow::createDatabase()
+bool MainWindow::indexCollection(const QString &dbPath, const QString &archiveFolderInput, int threadCount,
+                                 bool fullRebuild)
 {
-    const QString initialDbFolder = m_database.databasePath().isEmpty()
-                                       ? QDir::homePath()
-                                       : QFileInfo(m_database.databasePath()).absolutePath();
-    const QString initialArchiveFolder = m_lastLibraryDirectory.isEmpty() ? QDir::homePath() : m_lastLibraryDirectory;
-
-    CreateDbDialog dialog(m_settings, initialDbFolder, initialArchiveFolder, this);
-    if (dialog.exec() != QDialog::Accepted) {
-        return;
-    }
-
-    const QString databaseFolder = dialog.databaseFolder();
-    const QString archiveFolderInput = dialog.archiveFolder();
     const AppLanguage language = m_settings.language();
-
-    if (databaseFolder.isEmpty() || archiveFolderInput.isEmpty() || !QDir(archiveFolderInput).exists()) {
+    if (archiveFolderInput.isEmpty() || !QDir(archiveFolderInput).exists()) {
         QMessageBox::warning(this, Strings::text(QStringLiteral("app.title"), language),
                              Strings::text(QStringLiteral("message.invalid_create_db"), language));
-        return;
+        return false;
     }
     const QString archiveFolder = ArchiveScanner::canonicalDirectory(archiveFolderInput);
-    const QString dbPath = QDir(databaseFolder).filePath(dialog.databaseFileName());
-
+    const QString databaseFolder = QFileInfo(dbPath).absolutePath();
     if (!QDir(databaseFolder).exists() && !QDir().mkpath(databaseFolder)) {
         QMessageBox::warning(this, Strings::text(QStringLiteral("app.title"), language),
                              Strings::text(QStringLiteral("message.db_open_failed"), language)
                                  .arg(QStringLiteral("Cannot create database folder.")));
-        return;
+        return false;
     }
 
     detachModel();
+    m_database.close();
     QString errorMessage;
     if (!m_database.open(dbPath, &errorMessage)) {
         QMessageBox::critical(this, Strings::text(QStringLiteral("app.title"), language),
                               Strings::text(QStringLiteral("message.db_open_failed"), language).arg(errorMessage));
-        return;
+        return false;
     }
     if (m_database.needsMigration()) {
         // An older database chosen as target: bring it to the current schema first.
         m_database.migrate(&errorMessage);
     }
     m_settings.setSqlitePath(dbPath);
+    m_settings.setCollectionValue(m_settings.currentCollection(), QStringLiteral("libraryPath"), archiveFolder);
     m_lastLibraryDirectory = archiveFolder;
+    if (m_database.databaseSetting(QStringLiteral("collectionName")).isEmpty()) {
+        m_database.setDatabaseSetting(QStringLiteral("collectionName"), m_settings.collectionName(), &errorMessage);
+    }
 
     const bool hasHistory = !m_database.archivePathOptions().isEmpty() || m_database.totalBookCount() > 0;
-    if (!dialog.fullRebuild() && hasHistory) {
-        runIncrementalUpdate(archiveFolder, dialog.threadCount());
-        return;
+    if (!fullRebuild && hasHistory) {
+        runIncrementalUpdate(archiveFolder, threadCount);
+        return true;
     }
 
     QApplication::setOverrideCursor(Qt::WaitCursor);
@@ -246,18 +237,16 @@ void MainWindow::createDatabase()
     if (files.isEmpty()) {
         attachModel();
         updateStatus(Strings::text(QStringLiteral("message.scan_failed"), language));
-        return;
+        return true;
     }
 
-    if (m_database.databaseSetting(QStringLiteral("collectionName")).isEmpty()) {
-        m_database.setDatabaseSetting(QStringLiteral("collectionName"), QFileInfo(archiveFolder).fileName(), &errorMessage);
-    }
     LibraryUpdater::Job job;
     job.libraryPath = archiveFolder;
     job.files = files;
-    job.threadCount = dialog.threadCount();
+    job.threadCount = threadCount;
     job.fullRebuild = true;
     runScan(job);
+    return true;
 }
 
 void MainWindow::updateDatabase()
@@ -725,7 +714,7 @@ void MainWindow::openDatabase()
         this, Strings::text(QStringLiteral("dialog.select_db"), m_settings.language()), m_settings.sqlitePath(),
         QStringLiteral("SQLite Database (*.sqlite *.db)"));
     if (!dbPath.isEmpty()) {
-        startDatabaseLoad(dbPath);
+        openDatabaseAsCollection(dbPath);
     }
 }
 
@@ -1113,15 +1102,19 @@ void MainWindow::exportBooks(const QVector<int> &ids, const QString &format)
 
 void MainWindow::openSettings()
 {
-    QString errorMessage;
+    openSettingsAt(SettingsDialog::GeneralTab);
+}
+
+bool MainWindow::openSettingsAt(int tab)
+{
     SettingsDialog dialog(m_settings, this);
     dialog.setLanguageContext(m_settings.language());
+    dialog.setCurrentTab(SettingsDialog::Tab(tab));
     if (dialog.exec() != QDialog::Accepted) {
-        return;
+        return false;
     }
 
-    const QString previousDbPath = m_database.databasePath();
-    m_settings.setCollectionName(dialog.collectionName());
+    QString errorMessage;
     m_settings.setExportFolder(dialog.exportFolder());
     m_settings.setExportPathTemplate(dialog.exportPathTemplate());
     m_settings.setExportFormat(dialog.exportFormat());
@@ -1130,23 +1123,16 @@ void MainWindow::openSettings()
     for (const char *format : {"fb2", "epub", "pdf", "djvu", "mobi", "azw3", "docx", "doc", "rtf", "chm"}) {
         m_settings.setReaderCommand(QLatin1String(format), dialog.readerCommand(QLatin1String(format)));
     }
+    dialog.saveEmailSettings(m_settings);
     m_settings.setTheme(dialog.theme());
     m_settings.setLanguage(dialog.language());
-    m_settings.setSqlitePath(dialog.sqlitePath());
     m_exportTemplate = m_settings.exportPathTemplate();
     m_settings.applyTheme(*qApp);
-    if (m_database.isOpen() && previousDbPath == m_settings.sqlitePath()) {
-        m_database.setDatabaseSetting(QStringLiteral("collectionName"), m_settings.collectionName(), &errorMessage);
+    if (m_database.isOpen()) {
         m_database.setDatabaseSetting(QStringLiteral("exportPathTemplate"), m_settings.exportPathTemplate(), &errorMessage);
     }
-    populateCollections();
-    m_model->setSourceName(m_settings.collectionName());
     retranslateUi();
-
-    if (!m_settings.sqlitePath().isEmpty() && m_settings.sqlitePath() != previousDbPath
-        && QFileInfo::exists(m_settings.sqlitePath())) {
-        startDatabaseLoad(m_settings.sqlitePath());
-    }
+    return true;
 }
 
 // ---- filters / UI ----------------------------------------------------------------------------
@@ -1185,9 +1171,6 @@ void MainWindow::buildUi()
     auto *rootLayout = new QVBoxLayout(centralWidget);
 
     auto *buttonLayout = new QHBoxLayout;
-    m_createDbButton = new QPushButton(centralWidget);
-    m_updateDbButton = new QPushButton(centralWidget);
-    m_openDbButton = new QPushButton(centralWidget);
     m_exportButton = new QPushButton(centralWidget);
     m_toolsButton = new QPushButton(centralWidget);
     m_settingsButton = new QPushButton(centralWidget);
@@ -1199,8 +1182,7 @@ void MainWindow::buildUi()
     m_toolsButton->setMenu(toolsMenu);
     m_toolsMenu = toolsMenu;
 
-    for (QPushButton *button : {m_createDbButton, m_updateDbButton, m_openDbButton, m_exportButton, m_toolsButton,
-                                m_settingsButton}) {
+    for (QPushButton *button : {m_exportButton, m_toolsButton, m_settingsButton}) {
         buttonLayout->addWidget(button);
     }
     buttonLayout->addStretch();
@@ -1305,9 +1287,6 @@ void MainWindow::buildUi()
     setCentralWidget(centralWidget);
     resize(1440, 820);
 
-    connect(m_createDbButton, &QPushButton::clicked, this, &MainWindow::createDatabase);
-    connect(m_updateDbButton, &QPushButton::clicked, this, &MainWindow::updateDatabase);
-    connect(m_openDbButton, &QPushButton::clicked, this, &MainWindow::openDatabase);
     connect(m_exportButton, &QPushButton::clicked, this, &MainWindow::exportSelectedBooks);
     connect(m_settingsButton, &QPushButton::clicked, this, &MainWindow::openSettings);
     for (QLineEdit *edit : textFilters + yearFilters) {
@@ -1355,10 +1334,6 @@ void MainWindow::retranslateUi()
     const AppLanguage language = m_settings.language();
 
     setWindowTitle(Strings::text(QStringLiteral("app.title"), language));
-    m_createDbButton->setText(Strings::text(QStringLiteral("button.create_db"), language));
-    m_updateDbButton->setText(Strings::text(QStringLiteral("button.update_db"), language));
-    m_updateDbButton->setToolTip(Strings::text(QStringLiteral("button.update_db_tooltip"), language));
-    m_openDbButton->setText(Strings::text(QStringLiteral("button.open_db"), language));
     m_exportButton->setText(Strings::text(QStringLiteral("button.export"), language));
     m_toolsButton->setText(Strings::text(QStringLiteral("button.tools"), language));
     m_settingsButton->setText(Strings::text(QStringLiteral("button.settings"), language));

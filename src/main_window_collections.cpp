@@ -4,6 +4,8 @@
 // are never open together.
 #include "main_window.h"
 
+#include "collection_dialog.h"
+
 #include "archive_scanner.h"
 #include "book_details_panel.h"
 #include "book_table_model.h"
@@ -24,6 +26,8 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QTableView>
 #include <QToolButton>
 #include <QUrl>
@@ -236,8 +240,15 @@ void MainWindow::populateCollectionsMenu()
         action->setChecked(id == current);
     }
     m_collectionsMenu->addSeparator();
+    const QString currentName = m_settings.collectionName(current);
+    QAction *update = m_collectionsMenu->addAction(tr2("collection.update").arg(currentName), this,
+                                                   &MainWindow::updateDatabase);
+    update->setToolTip(tr2("button.update_db_tooltip"));
+    update->setEnabled(m_database.isOpen());
+    m_collectionsMenu->addAction(tr2("collection.settings").arg(currentName), this, &MainWindow::editCollection);
+    m_collectionsMenu->addSeparator();
     m_collectionsMenu->addAction(tr2("collection.new"), this, &MainWindow::newCollection);
-    m_collectionsMenu->addAction(tr2("collection.rename"), this, &MainWindow::renameCollection);
+    m_collectionsMenu->addAction(tr2("collection.open_db"), this, &MainWindow::openDatabase);
     QAction *remove = m_collectionsMenu->addAction(tr2("collection.delete"), this, &MainWindow::deleteCollection);
     remove->setEnabled(m_settings.collectionIds().size() > 1);
     m_collectionsMenu->addSeparator();
@@ -310,16 +321,74 @@ void MainWindow::switchCollection(int index)
     }
 }
 
+namespace {
+
+// Reads a database file without changing it (read-only connection, no migration).
+CollectionDialog::DatabaseInfo probeDatabase(const QString &path)
+{
+    CollectionDialog::DatabaseInfo info;
+    if (!QFileInfo(path).isFile()) {
+        return info;
+    }
+    const QString connection = QStringLiteral("fb2lib_probe_%1").arg(quintptr(&info));
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+        db.setDatabaseName(path);
+        db.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY"));
+        if (db.open()) {
+            info.exists = true;
+            QSqlQuery query(db);
+            if (query.exec(QStringLiteral("SELECT key, value FROM settings WHERE key IN "
+                                          "('collectionName', 'absoluteLibraryPath')"))) {
+                while (query.next()) {
+                    if (query.value(0).toString() == QStringLiteral("collectionName")) {
+                        info.collectionName = query.value(1).toString();
+                    } else {
+                        info.libraryPath = query.value(1).toString();
+                    }
+                }
+            }
+            if (query.exec(QStringLiteral("SELECT count(*) FROM books")) && query.next()) {
+                info.bookCount = query.value(0).toLongLong();
+            }
+        }
+        db.close();
+    }
+    QSqlDatabase::removeDatabase(connection);
+    return info;
+}
+
+QString samePath(const QString &path)
+{
+    const QFileInfo info(path);
+    return info.exists() ? info.canonicalFilePath() : QDir::cleanPath(info.absoluteFilePath());
+}
+
+} // namespace
+
 void MainWindow::newCollection()
 {
-    bool ok = false;
-    const QString name = QInputDialog::getText(this, tr2("collection.new"), tr2("collection.name_prompt"),
-                                               QLineEdit::Normal, QString(), &ok)
-                             .trimmed();
-    if (!ok || name.isEmpty()) {
+    CollectionDialog dialog(CollectionDialog::NewCollection, m_settings.language(), probeDatabase, this);
+    const QString dbFolder = m_settings.sqlitePath().isEmpty() ? QDir::homePath()
+                                                               : QFileInfo(m_settings.sqlitePath()).absolutePath();
+    // The database goes next to the active one; choosing the books folder names it.
+    dialog.setValues(QString(), QDir(dbFolder).filePath(QStringLiteral("collection.sqlite")), QString(), true);
+    if (dialog.exec() != QDialog::Accepted) {
         return;
     }
-    const QString id = m_settings.addCollection(name);
+    const QString dbPath = dialog.databasePath();
+    // The same database already is a collection: show that one.
+    for (const QString &id : m_settings.collectionIds()) {
+        const QString other = m_settings.collectionValue(id, QStringLiteral("sqlitePath")).toString();
+        if (!other.isEmpty() && samePath(other) == samePath(dbPath)) {
+            QMessageBox::information(this, tr2("app.title"),
+                                     tr2("collection.already").arg(m_settings.collectionName(id)));
+            populateCollections();
+            switchCollection(m_collectionCombo->findData(id));
+            return;
+        }
+    }
+    const QString id = m_settings.addCollection(dialog.name());
     // A new collection starts with the export settings of the active one.
     for (const char *key : {"exportFolder", "exportPathTemplate", "exportFormat", "writeMetadata"}) {
         const QVariant value = m_settings.collectionValue(m_settings.currentCollection(), QLatin1String(key));
@@ -327,28 +396,182 @@ void MainWindow::newCollection()
             m_settings.setCollectionValue(id, QLatin1String(key), value);
         }
     }
+    m_settings.setCollectionValue(id, QStringLiteral("watchFolder"), dialog.watchFolder());
+    m_settings.setCollectionValue(id, QStringLiteral("sqlitePath"), dbPath);
+    if (!dialog.libraryPath().isEmpty()) {
+        m_settings.setCollectionValue(id, QStringLiteral("libraryPath"), dialog.libraryPath());
+    }
+
+    const CollectionDialog::DatabaseInfo info = probeDatabase(dbPath);
     populateCollections();
+    if (!info.exists) {
+        // New database: switch without loading, then create it and index the folder.
+        m_settings.setCollectionValue(id, QStringLiteral("sqlitePath"), QString());
+        switchCollection(m_collectionCombo->findData(id));
+        indexCollection(dbPath, dialog.libraryPath(), dialog.threadCount(), true);
+        return;
+    }
+    // Existing database whose books were moved: point it at the new folder first.
+    if (!dialog.libraryPath().isEmpty() && !info.libraryPath.isEmpty()
+        && samePath(info.libraryPath) != samePath(dialog.libraryPath())) {
+        BookDatabase database;
+        QString error;
+        if (database.open(dbPath, &error) && !database.needsMigration()
+            && !database.relocateLibrary(dialog.libraryPath(), &error)) {
+            QMessageBox::warning(this, tr2("app.title"), tr2("collection.relocate_failed").arg(error));
+        }
+    }
     switchCollection(m_collectionCombo->findData(id));
 }
 
-void MainWindow::renameCollection()
+void MainWindow::openDatabaseAsCollection(const QString &dbPath)
 {
-    bool ok = false;
-    const QString id = m_settings.currentCollection();
-    const QString name = QInputDialog::getText(this, tr2("collection.rename"), tr2("collection.name_prompt"),
-                                               QLineEdit::Normal, m_settings.collectionName(id), &ok)
-                             .trimmed();
-    if (!ok || name.isEmpty()) {
+    for (const QString &id : m_settings.collectionIds()) {
+        const QString other = m_settings.collectionValue(id, QStringLiteral("sqlitePath")).toString();
+        if (!other.isEmpty() && samePath(other) == samePath(dbPath)) {
+            if (id == m_settings.currentCollection() && m_database.isOpen()) {
+                return;
+            }
+            populateCollections();
+            switchCollection(m_collectionCombo->findData(id));
+            return;
+        }
+    }
+    const CollectionDialog::DatabaseInfo info = probeDatabase(dbPath);
+    QString name = info.collectionName;
+    if (name.isEmpty()) {
+        name = QFileInfo(dbPath).completeBaseName();
+    }
+    // The active collection has no database yet: this file becomes its database.
+    QString id = m_settings.currentCollection();
+    const QString currentDb = m_settings.sqlitePath();
+    if (!currentDb.isEmpty() && QFileInfo::exists(currentDb)) {
+        id = m_settings.addCollection(name);
+        for (const char *key : {"exportFolder", "exportPathTemplate", "exportFormat", "writeMetadata"}) {
+            const QVariant value = m_settings.collectionValue(m_settings.currentCollection(), QLatin1String(key));
+            if (value.isValid()) {
+                m_settings.setCollectionValue(id, QLatin1String(key), value);
+            }
+        }
+    }
+    m_settings.setCollectionValue(id, QStringLiteral("sqlitePath"), dbPath);
+    if (!info.libraryPath.isEmpty()) {
+        m_settings.setCollectionValue(id, QStringLiteral("libraryPath"), info.libraryPath);
+    }
+    populateCollections();
+    if (id == m_settings.currentCollection()) {
+        reloadActiveCollection();
+    } else {
+        switchCollection(m_collectionCombo->findData(id));
+    }
+}
+
+void MainWindow::reloadActiveCollection()
+{
+    saveUiState();
+    detachModel();
+    m_model->setAsyncDatabasePath(QString());
+    m_database.close();
+    m_detailsPanel->setDatabase(nullptr);
+    m_lastLibraryDirectory.clear();
+    updateBooksInViewStatus();
+    if (!m_settings.sqlitePath().isEmpty() && QFileInfo::exists(m_settings.sqlitePath())) {
+        startDatabaseLoad(m_settings.sqlitePath());
+    } else {
+        populateFolderCombo();
+        updateStatus(tr2("collection.new_hint"));
+    }
+}
+
+void MainWindow::editCollection()
+{
+    if (m_backgroundUpdater) {
+        QMessageBox::information(this, tr2("app.title"), tr2("watch.busy"));
         return;
     }
-    m_settings.renameCollection(id, name);
-    if (m_database.isOpen()) {
-        // The web server shows this name too.
-        m_database.setDatabaseSetting(QStringLiteral("collectionName"), name, nullptr);
+    const QString id = m_settings.currentCollection();
+    const QString oldName = m_settings.collectionName(id);
+    const QString oldDb = m_settings.sqlitePath();
+    QString oldLibrary = m_database.isOpen() ? m_database.databaseSetting(QStringLiteral("absoluteLibraryPath")) : QString();
+    if (oldLibrary.isEmpty()) {
+        oldLibrary = collectionLibraryPath(id);
     }
-    m_model->setSourceName(name);
-    populateCollections();
-    m_model->reloadRows();
+    CollectionDialog dialog(CollectionDialog::EditCollection, m_settings.language(), probeDatabase, this);
+    dialog.setValues(oldName, oldDb, oldLibrary, watchEnabled(id));
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    if (dialog.name() != oldName) {
+        m_settings.renameCollection(id, dialog.name());
+        if (m_database.isOpen()) {
+            // The web server shows this name too.
+            m_database.setDatabaseSetting(QStringLiteral("collectionName"), dialog.name(), nullptr);
+        }
+        m_model->setSourceName(dialog.name());
+        populateCollections();
+        m_model->reloadRows();
+    }
+    if (dialog.watchFolder() != watchEnabled(id)) {
+        m_settings.setCollectionValue(id, QStringLiteral("watchFolder"), dialog.watchFolder());
+        setupFolderWatching();
+    }
+
+    const QString newDb = dialog.databasePath();
+    const QString newLibrary = dialog.libraryPath();
+    const bool dbChanged = oldDb.isEmpty() || samePath(newDb) != samePath(oldDb);
+    const bool libraryChanged = !newLibrary.isEmpty()
+                                && (oldLibrary.isEmpty() || samePath(newLibrary) != samePath(oldLibrary));
+
+    if (dialog.fullRebuild() || !QFileInfo::exists(newDb)) {
+        // A new database file, or re-indexing from scratch.
+        indexCollection(newDb, newLibrary.isEmpty() ? oldLibrary : newLibrary, dialog.threadCount(), true);
+        return;
+    }
+    if (dbChanged) {
+        for (const QString &other : m_settings.collectionIds()) {
+            const QString path = m_settings.collectionValue(other, QStringLiteral("sqlitePath")).toString();
+            if (other != id && !path.isEmpty() && samePath(path) == samePath(newDb)) {
+                QMessageBox::warning(this, tr2("app.title"),
+                                     tr2("collection.already").arg(m_settings.collectionName(other)));
+                return;
+            }
+        }
+        if (libraryChanged) {
+            const CollectionDialog::DatabaseInfo info = probeDatabase(newDb);
+            if (!info.libraryPath.isEmpty() && samePath(info.libraryPath) != samePath(newLibrary)) {
+                BookDatabase database;
+                QString error;
+                if (database.open(newDb, &error) && !database.needsMigration()
+                    && !database.relocateLibrary(newLibrary, &error)) {
+                    QMessageBox::warning(this, tr2("app.title"), tr2("collection.relocate_failed").arg(error));
+                }
+            }
+        }
+        m_settings.setSqlitePath(newDb);
+        if (!newLibrary.isEmpty()) {
+            m_settings.setCollectionValue(id, QStringLiteral("libraryPath"), newLibrary);
+        }
+        reloadActiveCollection();
+        return;
+    }
+    if (libraryChanged && m_database.isOpen()) {
+        QString error;
+        if (m_database.relocateLibrary(newLibrary, &error)) {
+            m_settings.setCollectionValue(id, QStringLiteral("libraryPath"), newLibrary);
+            m_lastLibraryDirectory = newLibrary;
+            setupFolderWatching();
+            updateStatus(tr2("collection.relocated").arg(QDir::toNativeSeparators(newLibrary)));
+            m_model->reloadRows();
+            return;
+        }
+        // The books are not (all) there: index the new folder instead.
+        if (QMessageBox::question(this, tr2("app.title"), tr2("collection.reindex_question").arg(error))
+            == QMessageBox::Yes) {
+            m_settings.setCollectionValue(id, QStringLiteral("libraryPath"), newLibrary);
+            runIncrementalUpdate(ArchiveScanner::canonicalDirectory(newLibrary), dialog.threadCount());
+        }
+    }
 }
 
 void MainWindow::deleteCollection()

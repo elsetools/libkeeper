@@ -71,8 +71,14 @@ void MainWindow::buildLibraryUi(QWidget *central, QVBoxLayout *rootLayout, QHBox
     buttonLayout->addWidget(m_anyTextEdit, 2);
     buttonLayout->addWidget(m_collectionLabel);
     buttonLayout->addWidget(m_collectionCombo);
-    // Collections sit with the other menus: Tools, Collections, Settings.
-    buttonLayout->insertWidget(buttonLayout->indexOf(m_settingsButton), m_collectionsButton);
+    // Collections come first: create/open/update a collection's database, its settings, which are shown.
+    buttonLayout->insertWidget(0, m_collectionsButton);
+    auto *updateShortcut = new QShortcut(QKeySequence(Qt::Key_F5), this);
+    connect(updateShortcut, &QShortcut::activated, this, [this]() {
+        if (m_database.isOpen()) {
+            updateDatabase();
+        }
+    });
     // Shown while an e-reader or phone is connected.
     m_devicesButton = new QPushButton(central);
     buttonLayout->insertWidget(buttonLayout->indexOf(m_settingsButton) + 1, m_devicesButton);

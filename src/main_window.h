@@ -57,12 +57,12 @@ public:
     static QString exportRelativePath(const QString &pathTemplate, const BookRecord &record);
 
 private slots:
-    void createDatabase();
     void updateDatabase();
     void openDatabase();
     void exportSelectedBooks();
     void exportBooks(const QVector<int> &ids, const QString &format);
     void openSettings();
+    bool openSettingsAt(int tab);
     void applyFilters();
     void importFromInpx();
     void verifyAgainstInpx();
@@ -93,7 +93,7 @@ private slots:
     // collections (main_window_collections.cpp)
     void switchCollection(int index);
     void newCollection();
-    void renameCollection();
+    void editCollection();
     void deleteCollection();
     void setCollectionVisible(const QString &id, bool visible);
     void importFiles();
@@ -109,6 +109,12 @@ private:
     void startDatabaseLoad(const QString &databasePath);
     void applyDatabaseSettings(const QString &databasePath);
     void runIncrementalUpdate(const QString &libraryPath, int threadCount, bool preselectRetry = false);
+    // Opens (creating when missing) the active collection's database and indexes the folder.
+    bool indexCollection(const QString &dbPath, const QString &archiveFolder, int threadCount, bool fullRebuild);
+    // A database file chosen with "Open database…": its collection, or a new one for it.
+    void openDatabaseAsCollection(const QString &dbPath);
+    // Opens the active collection's database (closing the current one).
+    void reloadActiveCollection();
     void runScan(const LibraryUpdater::Job &job);
     void populateGenreCombo();
     void attachModel();
@@ -203,9 +209,6 @@ private:
     QString m_exportTemplate;
     QString m_pendingDatabasePath;
 
-    QPushButton *m_createDbButton = nullptr;
-    QPushButton *m_updateDbButton = nullptr;
-    QPushButton *m_openDbButton = nullptr;
     QPushButton *m_exportButton = nullptr;
     QPushButton *m_toolsButton = nullptr;
     QPushButton *m_settingsButton = nullptr;
