@@ -92,6 +92,12 @@ set(FB2LIB_APP_SOURCES
     src/settings_dialog.cpp
 )
 qt_add_executable(fb2lib ${FB2LIB_APP_SOURCES})
+# Window icon built into the program (title bar / taskbar even when run from the build folder).
+qt_add_resources(fb2lib "icons"
+    PREFIX "/icons"
+    BASE packaging/icons
+    FILES packaging/icons/fb2lib-16.png packaging/icons/fb2lib-32.png packaging/icons/fb2lib-48.png
+          packaging/icons/fb2lib-64.png packaging/icons/fb2lib-128.png packaging/icons/fb2lib-256.png)
 
 target_include_directories(fb2lib PRIVATE src)
 
