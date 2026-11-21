@@ -242,3 +242,13 @@ if(TARGET Qt6::Pdf)
 endif()
 add_test(NAME fb2lib_fulltext_tests COMMAND $<TARGET_FILE:fb2lib_fulltext_tests>)
 set_tests_properties(fb2lib_fulltext_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+qt_add_executable(fb2lib_devices_tests
+    tests/tst_devices.cpp
+)
+target_link_libraries(fb2lib_devices_tests PRIVATE
+    fb2lib_core
+    Qt6::Test
+)
+target_include_directories(fb2lib_devices_tests PRIVATE src)
+add_test(NAME fb2lib_devices_tests COMMAND $<TARGET_FILE:fb2lib_devices_tests>)
