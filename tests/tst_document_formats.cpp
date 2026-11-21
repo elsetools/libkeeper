@@ -720,7 +720,7 @@ void TestDocumentFormats::pdfXmpAndJunk()
 
 void TestDocumentFormats::pdfQtWriterAndCover()
 {
-    const QByteArray pdf = qtPdf(QStringLiteral("Written by Qt"), QStringLiteral("fb2lib tests"));
+    const QByteArray pdf = qtPdf(QStringLiteral("Written by Qt"), QStringLiteral("libkeeper tests"));
     const Metadata meta = metadataOf(QStringLiteral("pdf"), pdf);
     QCOMPARE(meta.title, QStringLiteral("Written by Qt"));
     QCOMPARE(meta.pageCount, 2);
@@ -1033,7 +1033,7 @@ void TestDocumentFormats::garbage()
 
 void TestDocumentFormats::threads()
 {
-    const QByteArray pdf = qtPdf(QStringLiteral("Threaded"), QStringLiteral("fb2lib"));
+    const QByteArray pdf = qtPdf(QStringLiteral("Threaded"), QStringLiteral("libkeeper"));
     QString error;
     const QByteArray azw3 = EbookConverter::convert(fb2WithCover(), QStringLiteral("fb2"), QStringLiteral("azw3"), nullptr, &error);
     std::atomic<int> failures{0};

@@ -506,7 +506,7 @@ void TestZipInpx::batch_cancelRestoresDatabase()
 
 void TestZipInpx::searchKey_matchesSharedVectors()
 {
-    QFile file(QStringLiteral(FB2LIB_SOURCE_DIR "/docs/search_key_vectors.json"));
+    QFile file(QStringLiteral(LIBKEEPER_SOURCE_DIR "/docs/search_key_vectors.json"));
     QVERIFY(file.open(QIODevice::ReadOnly));
     const QJsonArray vectors = QJsonDocument::fromJson(file.readAll()).array();
     QVERIFY(!vectors.isEmpty());

@@ -1,6 +1,6 @@
 //! W9: searchKey must match the shared vectors in docs/search_key_vectors.json.
 
-use fb2lib_web::search_key::search_key;
+use libkeeper_web::search_key::search_key;
 
 #[test]
 fn search_key_matches_shared_vectors() {
@@ -38,7 +38,7 @@ fn shared_ui_strings_match_desktop_catalog() {
     };
     let langs = [block("englishText"), block("russianText"), block("belarusianText")];
     let mut checked = 0;
-    for (key, values) in fb2lib_web::i18n::entries() {
+    for (key, values) in libkeeper_web::i18n::entries() {
         if key.starts_with("web.") {
             continue;
         }

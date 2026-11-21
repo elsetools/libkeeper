@@ -1,4 +1,4 @@
-//! W10: run `fb2lib --update <db>` as a child process and track its progress.
+//! W10: run `libkeeper --update <db>` as a child process and track its progress.
 //! Only one run at a time.
 
 use std::path::PathBuf;

@@ -48,7 +48,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: fb2lib-linux-x86_64
+          name: libkeeper-linux-x86_64
           path: dist/*.AppImage
           if-no-files-found: error
 
@@ -77,7 +77,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: fb2lib-windows-x64
+          name: libkeeper-windows-x64
           path: |
             dist/*.zip
             dist/*.exe
@@ -111,7 +111,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: fb2lib-macos-universal
+          name: libkeeper-macos-universal
           path: dist/*.dmg
           if-no-files-found: error
 

@@ -300,7 +300,7 @@ QByteArray coverBytes(const BookRecord &record, int maxSide)
 
 QString readingFolder()
 {
-    return QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation)).filePath(QStringLiteral("fb2lib-read"));
+    return QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation)).filePath(QStringLiteral("libkeeper-read"));
 }
 
 QString extractForReading(const BookRecord &record, QString *errorMessage)
@@ -346,7 +346,7 @@ bool exportBookList(const std::function<QHash<int, BookRecord>(const QVector<int
                              QStringLiteral("Language"), QStringLiteral("Added"), QStringLiteral("Lib ID"),
                              QStringLiteral("Format")};
     if (html) {
-        file.write("<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>fb2lib</title>\n"
+        file.write("<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>LibKeeper</title>\n"
                    "<style>body{font:14px sans-serif;margin:1em}table{border-collapse:collapse}"
                    "td,th{border:1px solid #ccc;padding:3px 6px;text-align:left}"
                    "tr:nth-child(even){background:#f4f4f4}</style></head><body>\n");

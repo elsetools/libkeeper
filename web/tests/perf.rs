@@ -5,7 +5,7 @@ mod common;
 use std::time::Instant;
 
 use common::*;
-use fb2lib_web::search_key::search_key;
+use libkeeper_web::search_key::search_key;
 use rusqlite::params;
 
 #[tokio::test]
@@ -171,7 +171,7 @@ async fn large_library_pages_are_fast() {
     }
     // A/B on the same data: no hiding (schema v4 queries) vs. the two ways to hide format_of rows.
     let conn = writable(&f.db);
-    let cols = fb2lib_web::query::BOOK_COLUMNS;
+    let cols = libkeeper_web::query::BOOK_COLUMNS;
     let variants = [
         ("none", ""),
         ("NOT IN (partial index)", "WHERE b.id NOT IN (SELECT id FROM books WHERE format_of IS NOT NULL)"),

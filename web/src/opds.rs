@@ -110,7 +110,7 @@ fn feed_start(x: &mut Xml, h: &FeedHead<'_>) -> XmlResult {
     x.text("title", &[], h.title)?;
     x.text("updated", &[], h.updated)?;
     x.start("author", &[])?;
-    x.text("name", &[], "fb2lib")?;
+    x.text("name", &[], "LibKeeper")?;
     x.end("author")?;
     x.link("self", h.kind, h.self_href)?;
     x.link("start", NAV_TYPE, "/opds")?;
@@ -150,7 +150,7 @@ async fn ctx(state: &AppState, headers: &HeaderMap) -> AppResult<Ctx> {
     let s = state.pool.run(crate::db::library_settings).await?;
     Ok(Ctx {
         updated: atom_time(s.last_scan.as_deref()),
-        title: s.collection_name.unwrap_or_else(|| "fb2lib".into()),
+        title: s.collection_name.unwrap_or_else(|| "LibKeeper".into()),
         lang: Lang::from_headers(headers),
     })
 }
@@ -160,12 +160,12 @@ pub async fn root(State(state): State<AppState>, headers: HeaderMap) -> AppResul
     let l = c.lang;
     let mut x = Xml::new();
     (|| -> XmlResult {
-        feed_start(&mut x, &FeedHead { id: "urn:fb2lib:root", title: &c.title, updated: &c.updated, self_href: "/opds", kind: NAV_TYPE })?;
-        nav_entry(&mut x, "urn:fb2lib:new", l.t("web.new_arrivals"), "/opds/new", ACQ_TYPE, l.t("web.new_arrivals"), &c.updated)?;
-        nav_entry(&mut x, "urn:fb2lib:authors", l.t("web.by_author"), "/opds/authors", NAV_TYPE, l.t("web.by_author"), &c.updated)?;
-        nav_entry(&mut x, "urn:fb2lib:genres", l.t("web.by_genre"), "/opds/genres", NAV_TYPE, l.t("web.by_genre"), &c.updated)?;
-        nav_entry(&mut x, "urn:fb2lib:series", l.t("web.by_series"), "/opds/series", NAV_TYPE, l.t("web.by_series"), &c.updated)?;
-        nav_entry(&mut x, "urn:fb2lib:groups", l.t("web.groups"), "/opds/groups", NAV_TYPE, l.t("web.groups"), &c.updated)?;
+        feed_start(&mut x, &FeedHead { id: "urn:libkeeper:root", title: &c.title, updated: &c.updated, self_href: "/opds", kind: NAV_TYPE })?;
+        nav_entry(&mut x, "urn:libkeeper:new", l.t("web.new_arrivals"), "/opds/new", ACQ_TYPE, l.t("web.new_arrivals"), &c.updated)?;
+        nav_entry(&mut x, "urn:libkeeper:authors", l.t("web.by_author"), "/opds/authors", NAV_TYPE, l.t("web.by_author"), &c.updated)?;
+        nav_entry(&mut x, "urn:libkeeper:genres", l.t("web.by_genre"), "/opds/genres", NAV_TYPE, l.t("web.by_genre"), &c.updated)?;
+        nav_entry(&mut x, "urn:libkeeper:series", l.t("web.by_series"), "/opds/series", NAV_TYPE, l.t("web.by_series"), &c.updated)?;
+        nav_entry(&mut x, "urn:libkeeper:groups", l.t("web.groups"), "/opds/groups", NAV_TYPE, l.t("web.groups"), &c.updated)?;
         x.end("feed")
     })()
     .map_err(io_err)?;
@@ -250,7 +250,7 @@ fn book_entry(x: &mut Xml, b: &BookRow, extra: &Extra, feed_updated: &str, lang:
         }
     }
     x.text("title", &[], &title)?;
-    x.text("id", &[], &format!("urn:fb2lib:book:{}", b.id))?;
+    x.text("id", &[], &format!("urn:libkeeper:book:{}", b.id))?;
     let updated = b
         .added_date
         .as_deref()
@@ -377,7 +377,7 @@ pub async fn search(State(state): State<AppState>, headers: HeaderMap, Query(p):
     params.q = Some(q.clone());
     let base = format!("/opds/search?q={}", enc(&q));
     let title = format!("{}: {q}", Lang::from_headers(&headers).t("web.search"));
-    acquisition(&state, &headers, &format!("urn:fb2lib:search:{}", enc(&q)), &title, &base, params).await
+    acquisition(&state, &headers, &format!("urn:libkeeper:search:{}", enc(&q)), &title, &base, params).await
 }
 
 pub async fn new_arrivals(State(state): State<AppState>, headers: HeaderMap, Query(p): Query<OpdsParams>) -> AppResult<Response> {
@@ -385,7 +385,7 @@ pub async fn new_arrivals(State(state): State<AppState>, headers: HeaderMap, Que
     let mut params = base_params("new", p.after);
     params.order = Some("desc".into());
     let title = Lang::from_headers(&headers).t("web.new_arrivals");
-    acquisition(&state, &headers, "urn:fb2lib:new", title, "/opds/new", params).await
+    acquisition(&state, &headers, "urn:libkeeper:new", title, "/opds/new", params).await
 }
 
 pub async fn author_books(
@@ -404,7 +404,7 @@ pub async fn author_books(
     let name = name.ok_or_else(AppError::not_found)?;
     let mut params = base_params("title", p.after);
     params.author_id = Some(id.to_string());
-    acquisition(&state, &headers, &format!("urn:fb2lib:author:{id}"), &name, &format!("/opds/author/{id}"), params).await
+    acquisition(&state, &headers, &format!("urn:libkeeper:author:{id}"), &name, &format!("/opds/author/{id}"), params).await
 }
 
 pub async fn genre_books(
@@ -417,7 +417,7 @@ pub async fn genre_books(
     params.genre_code = Some(code.clone());
     let base = format!("/opds/genre/{}", enc(&code));
     let title = genres::display(&code, Lang::from_headers(&headers));
-    acquisition(&state, &headers, &format!("urn:fb2lib:genre:{}", enc(&code)), &title, &base, params).await
+    acquisition(&state, &headers, &format!("urn:libkeeper:genre:{}", enc(&code)), &title, &base, params).await
 }
 
 pub async fn series_books(State(state): State<AppState>, headers: HeaderMap, Query(p): Query<OpdsParams>) -> AppResult<Response> {
@@ -428,7 +428,7 @@ pub async fn series_books(State(state): State<AppState>, headers: HeaderMap, Que
     let mut params = base_params("series", p.after);
     params.series_exact = Some(name.clone());
     let base = format!("/opds/series/books?name={}", enc(&name));
-    acquisition(&state, &headers, &format!("urn:fb2lib:series:{}", enc(&name)), &name, &base, params).await
+    acquisition(&state, &headers, &format!("urn:libkeeper:series:{}", enc(&name)), &name, &base, params).await
 }
 
 pub async fn genres(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Response> {
@@ -438,14 +438,14 @@ pub async fn genres(State(state): State<AppState>, headers: HeaderMap) -> AppRes
     let title = c.lang.t("web.by_genre");
     let mut x = Xml::new();
     (|| -> XmlResult {
-        feed_start(&mut x, &FeedHead { id: "urn:fb2lib:genres", title, updated: &c.updated, self_href: "/opds/genres", kind: NAV_TYPE })?;
+        feed_start(&mut x, &FeedHead { id: "urn:libkeeper:genres", title, updated: &c.updated, self_href: "/opds/genres", kind: NAV_TYPE })?;
         let items: Vec<(String, i64)> = f.genres.iter().map(|g| (g.value.clone(), g.count)).collect();
         for (cat, group) in genres::grouped(&items, c.lang, c.lang.t("web.genre_other")) {
             if let Some(key) = group.first().and_then(|(code, _)| genres::category_key(code)) {
                 let label = c.lang.tf("web.genre_all_in", &[&cat]);
                 nav_entry(
                     &mut x,
-                    &format!("urn:fb2lib:genre:{}", enc(&key)),
+                    &format!("urn:libkeeper:genre:{}", enc(&key)),
                     &label,
                     &format!("/opds/genre/{}", enc(&key)),
                     ACQ_TYPE,
@@ -456,7 +456,7 @@ pub async fn genres(State(state): State<AppState>, headers: HeaderMap) -> AppRes
             for (code, count) in group {
                 nav_entry(
                     &mut x,
-                    &format!("urn:fb2lib:genre:{}", enc(code)),
+                    &format!("urn:libkeeper:genre:{}", enc(code)),
                     &genres::display(code, c.lang),
                     &format!("/opds/genre/{}", enc(code)),
                     ACQ_TYPE,
@@ -478,11 +478,11 @@ pub async fn groups(State(state): State<AppState>, headers: HeaderMap) -> AppRes
     let title = c.lang.t("web.groups");
     let mut x = Xml::new();
     (|| -> XmlResult {
-        feed_start(&mut x, &FeedHead { id: "urn:fb2lib:groups", title, updated: &c.updated, self_href: "/opds/groups", kind: NAV_TYPE })?;
+        feed_start(&mut x, &FeedHead { id: "urn:libkeeper:groups", title, updated: &c.updated, self_href: "/opds/groups", kind: NAV_TYPE })?;
         for g in &list {
             nav_entry(
                 &mut x,
-                &format!("urn:fb2lib:group:{}", g.id),
+                &format!("urn:libkeeper:group:{}", g.id),
                 &crate::api::group_display_name(g.id, &g.name, c.lang),
                 &format!("/opds/group/{}", g.id),
                 ACQ_TYPE,
@@ -516,7 +516,7 @@ pub async fn group_books(
     let mut params = base_params("title", p.after);
     params.hide_dups = None;
     params.group = Some(id.to_string());
-    acquisition(&state, &headers, &format!("urn:fb2lib:group:{id}"), &title, &format!("/opds/group/{id}"), params).await
+    acquisition(&state, &headers, &format!("urn:libkeeper:group:{id}"), &title, &format!("/opds/group/{id}"), params).await
 }
 
 enum DrillKind {
@@ -545,7 +545,7 @@ async fn drill_feed(state: &AppState, headers: &HeaderMap, kind: DrillKind, pref
                     let push_items = |out: &mut Vec<Entry>, items: Vec<facets::AuthorItem>| {
                         for a in items {
                             out.push((
-                                format!("urn:fb2lib:author:{}", a.id),
+                                format!("urn:libkeeper:author:{}", a.id),
                                 a.name,
                                 format!("/opds/author/{}", a.id),
                                 ACQ_TYPE,
@@ -561,7 +561,7 @@ async fn drill_feed(state: &AppState, headers: &HeaderMap, kind: DrillKind, pref
                                     push_items(&mut out, facets::authors_exact(conn, &p)?);
                                 } else {
                                     out.push((
-                                        format!("urn:fb2lib:authors:{}", enc(&p)),
+                                        format!("urn:libkeeper:authors:{}", enc(&p)),
                                         format!("{p}…"),
                                         format!("/opds/authors?prefix={}", enc(&p)),
                                         NAV_TYPE,
@@ -576,7 +576,7 @@ async fn drill_feed(state: &AppState, headers: &HeaderMap, kind: DrillKind, pref
                     let push_items = |out: &mut Vec<Entry>, items: Vec<facets::SeriesItem>| {
                         for s in items {
                             out.push((
-                                format!("urn:fb2lib:series:{}", enc(&s.name)),
+                                format!("urn:libkeeper:series:{}", enc(&s.name)),
                                 s.name.clone(),
                                 format!("/opds/series/books?name={}", enc(&s.name)),
                                 ACQ_TYPE,
@@ -592,7 +592,7 @@ async fn drill_feed(state: &AppState, headers: &HeaderMap, kind: DrillKind, pref
                                     push_items(&mut out, facets::series_exact(conn, &p)?);
                                 } else {
                                     out.push((
-                                        format!("urn:fb2lib:series-prefix:{}", enc(&p)),
+                                        format!("urn:libkeeper:series-prefix:{}", enc(&p)),
                                         format!("{p}…"),
                                         format!("/opds/series?prefix={}", enc(&p)),
                                         NAV_TYPE,
@@ -609,7 +609,7 @@ async fn drill_feed(state: &AppState, headers: &HeaderMap, kind: DrillKind, pref
         .await?;
     let self_href = if key.is_empty() { path.to_owned() } else { format!("{path}?prefix={}", enc(&key)) };
     let title = if key.is_empty() { l.t(title_key).to_owned() } else { format!("{}: {key}…", l.t(title_key)) };
-    let feed_id = format!("urn:fb2lib:{}:{}", &path[6..], enc(&key));
+    let feed_id = format!("urn:libkeeper:{}:{}", &path[6..], enc(&key));
     let mut x = Xml::new();
     (|| -> XmlResult {
         feed_start(&mut x, &FeedHead { id: &feed_id, title: &title, updated: &c.updated, self_href: &self_href, kind: NAV_TYPE })?;

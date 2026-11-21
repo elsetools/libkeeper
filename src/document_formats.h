@@ -16,7 +16,7 @@ class QIODevice;
 //
 // PDF: metadata comes from a native seek-based parser (trailer /Info, XMP, /Lang, page count;
 // classic xref tables, xref streams, object streams); when that fails (damaged xref, encrypted
-// file) and the build has QtPdf (FB2LIB_HAS_QTPDF), QPdfDocument is used. Covers need QtPdf.
+// file) and the build has QtPdf (LIBKEEPER_HAS_QTPDF), QPdfDocument is used. Covers need QtPdf.
 // The PDF/DOC/DOCX/RTF creation date is used as `year` only when the document also carries a
 // meaningful title AND author (i.e. it was prepared by a publisher/author, not a scanner or
 // a word processor default).

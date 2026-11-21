@@ -124,7 +124,7 @@ public:
     bool deleteGroup(int groupId, QString *errorMessage);          // builtin groups: cleared only
     bool addToGroup(int groupId, const QStringList &bookKeys, QString *errorMessage);
     bool removeFromGroup(int groupId, const QStringList &bookKeys, QString *errorMessage);
-    // JSON backup of user data, edits and aliases (format "fb2lib-userdata", version 1).
+    // JSON backup of user data, edits and aliases (format "libkeeper-userdata", version 1).
     QJsonObject exportUserData() const;
     bool importUserData(const QJsonObject &data, QString *errorMessage);
 

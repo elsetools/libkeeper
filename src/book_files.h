@@ -48,7 +48,7 @@ bool runConverter(const QString &command, const QString &input, const QString &o
 // Reads only what it needs from big files (PDF/DjVu).
 QByteArray coverBytes(const BookRecord &record, int maxSide = 600);
 
-// Copies the book to <temp>/fb2lib-read/ (same file for the same book) and returns the path.
+// Copies the book to <temp>/libkeeper-read/ (same file for the same book) and returns the path.
 QString extractForReading(const BookRecord &record, QString *errorMessage);
 void clearReadingFolder();
 QString readingFolder();

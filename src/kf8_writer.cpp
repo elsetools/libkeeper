@@ -1,7 +1,7 @@
 // KF8 (AZW3) writer — C++ port of calibre's writer8 (calibre/ebooks/mobi/writer8/), plus the
 // parts of writer2/resources.py, utils.py and the AZW3 output plugin it relies on.
 // calibre: Copyright (C) 2012 Kovid Goyal <kovid@kovidgoyal.net>, GNU GPL v3.
-// This port is distributed under the GPL as part of fb2lib (GPL-3.0-or-later).
+// This port is distributed under the GPL as part of libkeeper (GPL-3.0-or-later).
 
 #include "kf8_writer.h"
 

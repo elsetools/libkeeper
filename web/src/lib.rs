@@ -1,4 +1,4 @@
-//! fb2lib-web: read-only web interface + OPDS catalog over an fb2lib SQLite database.
+//! libkeeper-web: read-only web interface + OPDS catalog over an libkeeper SQLite database.
 
 pub mod api;
 pub mod auth;
@@ -41,7 +41,7 @@ impl AppState {
         Ok(AppState {
             pool,
             auth: Arc::new(auth::Auth::new(config.password.clone())),
-            update: Arc::new(update::UpdateManager::new(config.fb2lib_bin.clone(), config.db.clone())),
+            update: Arc::new(update::UpdateManager::new(config.libkeeper_bin.clone(), config.db.clone())),
             facets: Arc::new(facets::FacetCache::default()),
             config: Arc::new(config),
         })

@@ -2,41 +2,52 @@
 
 Release packages are built by scripts in `packaging/`, locally or by the GitHub workflow
 `.github/workflows/release.yml`. All output goes to `dist/` (git-ignored; never commit binaries).
-The version is `project(fb2lib VERSION x.y.z)` in `CMakeLists.txt`.
+The version is `project(libkeeper VERSION x.y.z)` in `CMakeLists.txt`.
+
+**Renamed from fb2lib.** The app was called fb2lib until it handled more than FB2. What carries over:
+- **Settings:** on first start the old settings file is copied from `<config>/fb2lib/fb2lib/settings.ini` (or the Windows
+  installer's `%LOCALAPPDATA%\fb2lib\sttings.ini`) to the new place, `<config>/libkeeper/libkeeper/settings.ini`.
+- **Environment variables:** `FB2LIB_*` are still read when the matching `LIBKEEPER_*` one is not set (desktop:
+  `FB2LIB_SETTINGS`, `FB2LIB_SMTP_PASSWORD`; web server: all of them). The web config key `fb2lib_bin` and the
+  flag `--fb2lib-bin` are accepted as aliases of `libkeeper_bin` / `--libkeeper-bin`.
+- **User data backups:** `fb2lib-userdata` files still import.
+- **Windows installer:** it keeps the same AppId, so it upgrades an installed fb2lib.
+- **Not carried over:** web sessions (cookie renamed, users sign in again) and OPDS feed ids (`urn:libkeeper:…`).
+- **Databases** are unchanged.
 
 | Platform | Script | Output |
 |---|---|---|
-| Linux x86_64 | `packaging/linux/build-appimage.sh` | `dist/fb2lib-<ver>-x86_64.AppImage` |
-| Windows x64 | `packaging/windows/build-windows.ps1` | `dist/fb2lib-<ver>-windows-<msvc\|mingw>-x64.zip`, optional `fb2lib-<ver>-setup-<toolchain>-x64.exe` |
-| macOS | `packaging/macos/build-macos.sh` | `dist/fb2lib-<ver>-macos-<arm64\|x86_64\|universal>.dmg` |
+| Linux x86_64 | `packaging/linux/build-appimage.sh` | `dist/libkeeper-<ver>-x86_64.AppImage` |
+| Windows x64 | `packaging/windows/build-windows.ps1` | `dist/libkeeper-<ver>-windows-<msvc\|mingw>-x64.zip`, optional `libkeeper-<ver>-setup-<toolchain>-x64.exe` |
+| macOS | `packaging/macos/build-macos.sh` | `dist/libkeeper-<ver>-macos-<arm64\|x86_64\|universal>.dmg` |
 
 Shared assets:
 
-- `packaging/icons/fb2lib.svg` — app icon; `fb2lib-{16..1024}.png` and `fb2lib.ico` are rendered
+- `packaging/icons/libkeeper.svg` — app icon; `libkeeper-{16..1024}.png` and `libkeeper.ico` are rendered
   from it by `packaging/icons/render-icons.py` (PyQt6; re-run after editing the SVG, commit the
   results).
-- `packaging/linux/fb2lib.desktop` — desktop entry.
-- `packaging/windows/fb2lib.rc.in` — exe icon + version resource (configured by CMake).
-- `packaging/macos/Info.plist.in` — bundle Info.plist template (bundle id `io.github.fb2lib`).
+- `packaging/linux/libkeeper.desktop` — desktop entry.
+- `packaging/windows/libkeeper.rc.in` — exe icon + version resource (configured by CMake).
+- `packaging/macos/Info.plist.in` — bundle Info.plist template (bundle id `io.github.libkeeper`).
 
 ## CMake bits
 
-The packaging-related part of `CMakeLists.txt` is isolated after the `fb2lib` target:
+The packaging-related part of `CMakeLists.txt` is isolated after the `libkeeper` target:
 
-- `install()` rules: `fb2lib` → `bin/` (Linux), `fb2lib.desktop` → `share/applications`,
+- `install()` rules: `libkeeper` → `bin/` (Linux), `libkeeper.desktop` → `share/applications`,
   icons → `share/icons/hicolor/*/apps`. The dev workflow (`cmake --build build`) is unaffected.
-- **Windows:** `fb2lib.exe` is a GUI-subsystem executable (`WIN32_EXECUTABLE`), so no console
+- **Windows:** `libkeeper.exe` is a GUI-subsystem executable (`WIN32_EXECUTABLE`), so no console
   window flashes up when it is started from Explorer. A GUI-subsystem exe cannot write to the
   console it was started from, which would break the CLI mode (`--update`, `--rebuild`, ...
   print `PROGRESS`/`DONE` lines that the web server and scripts parse). Instead of patching
   `main.cpp` with `AttachConsole()` (which still misbehaves: the prompt returns immediately and
   output interleaves with it, and redirection is unreliable), the build also produces
-  **`fb2lib-cli.exe`**, the same sources linked as a console program. Use `fb2lib-cli.exe` in
-  scripts / Task Scheduler / the web server's config, `fb2lib.exe` for the GUI. Cost: the app
+  **`libkeeper-cli.exe`**, the same sources linked as a console program. Use `libkeeper-cli.exe` in
+  scripts / Task Scheduler / the web server's config, `libkeeper.exe` for the GUI. Cost: the app
   sources are compiled twice on Windows only.
 - **macOS:** `MACOSX_BUNDLE` with `packaging/macos/Info.plist.in`; the icon comes from the
-  `FB2LIB_ICNS` cache variable (set by `build-macos.sh`). The CLI works from the bundle:
-  `fb2lib.app/Contents/MacOS/fb2lib --update db.sqlite`.
+  `LIBKEEPER_ICNS` cache variable (set by `build-macos.sh`). The CLI works from the bundle:
+  `libkeeper.app/Contents/MacOS/libkeeper --update db.sqlite`.
 
 ## Linux: AppImage
 
@@ -47,7 +58,7 @@ QT_PREFIX=~/Qt/6.8.3/gcc_64 packaging/linux/build-appimage.sh
 
 What it does:
 
-1. Configures + builds the `fb2lib` target in **Release** in `build-appimage/` (Ninja if
+1. Configures + builds the `libkeeper` target in **Release** in `build-appimage/` (Ninja if
    available). The development `build/` directory is never touched.
 2. `cmake --install` into `build-appimage/AppDir` (`DESTDIR`), stripped.
 3. Downloads `linuxdeploy` and `linuxdeploy-plugin-qt` (continuous builds from GitHub) into
@@ -72,9 +83,9 @@ What it does:
    `QStandardPaths::findExecutable("ddjvu")`, i.e. only `PATH`. If `ddjvu` is installed on the
    build machine (`djvulibre-bin`), it is copied to `usr/bin/ddjvu` and its libraries
    (libdjvulibre, libtiff, libjpeg, ...) are bundled by linuxdeploy; an AppRun hook
-   (`apprun-hooks/fb2lib-path.sh`) prepends `$APPDIR/usr/bin` to `PATH`. Disable with
+   (`apprun-hooks/libkeeper-path.sh`) prepends `$APPDIR/usr/bin` to `PATH`. Disable with
    `BUNDLE_DDJVU=0`.
-6. Writes `dist/fb2lib-<version>-x86_64.AppImage`.
+6. Writes `dist/libkeeper-<version>-x86_64.AppImage`.
 
 Other environment variables: `BUILD_DIR`, `JOBS`, `CMAKE_GENERATOR`.
 
@@ -82,7 +93,7 @@ Other environment variables: `BUILD_DIR`, `JOBS`, `CMAKE_GENERATOR`.
 
 - **System Qt (`/usr`, default)** — on the development machine (Ubuntu 26.04, Qt 6.10.2) it
   includes QtPdf, QtWayland and the OpenSSL TLS backend, and its QSQLITE plugin uses the system
-  `libsqlite3`, so `FB2LIB_SQLITE_FUNCTIONS` stays ON (the script checks this with `readelf` and
+  `libsqlite3`, so `LIBKEEPER_SQLITE_FUNCTIONS` stays ON (the script checks this with `readelf` and
   turns the option OFF for Qt builds with a private SQLite).
 - **`~/Qt/6.10.2/gcc_64`** (online installer) currently has **no Qt PDF module**, so PDF covers
   would be compiled out. Install the "Qt PDF" add-on with the Qt Maintenance Tool to use it.
@@ -98,10 +109,10 @@ only on distributions with glibc ≥ 2.43 — fine for personal use, not for dis
 ### Verifying an AppImage
 
 ```sh
-dist/fb2lib-*.AppImage --help                       # CLI usage (exit code 2)
-dist/fb2lib-*.AppImage --rebuild /tmp/t.sqlite /some/books   # exercises QSQLITE, PDF/DjVu
-QT_QPA_PLATFORM=offscreen QT_DEBUG_PLUGINS=1 timeout 5 dist/fb2lib-*.AppImage
-dist/fb2lib-*.AppImage --appimage-extract           # inspect squashfs-root/
+dist/libkeeper-*.AppImage --help                       # CLI usage (exit code 2)
+dist/libkeeper-*.AppImage --rebuild /tmp/t.sqlite /some/books   # exercises QSQLITE, PDF/DjVu
+QT_QPA_PLATFORM=offscreen QT_DEBUG_PLUGINS=1 timeout 5 dist/libkeeper-*.AppImage
+dist/libkeeper-*.AppImage --appimage-extract           # inspect squashfs-root/
 ```
 
 Note that the app keeps its settings in `sttings.ini` in the **current working directory**;
@@ -123,7 +134,7 @@ Requirements (native build on Windows):
   dir and copies `zlib1.dll` next to the exe. Alternatively pass `-ZlibRoot <prefix>` of a
   prebuilt zlib.
 - **SQLite**: nothing to do. The official Qt's QSQLITE plugin contains SQLite, and
-  `FB2LIB_SQLITE_FUNCTIONS` defaults to OFF on Windows (the Unicode-folded filter runs in C++).
+  `LIBKEEPER_SQLITE_FUNCTIONS` defaults to OFF on Windows (the Unicode-folded filter runs in C++).
 - Optional: [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`ISCC.exe`) for the installer.
 
 ```powershell
@@ -132,13 +143,13 @@ Requirements (native build on Windows):
 ./packaging/windows/build-windows.ps1 -NoInstaller
 ```
 
-Steps: Release build of `fb2lib` + `fb2lib-cli` in `build-windows-<toolchain>/`,
-`cmake --install` into `stage\fb2lib`, `windeployqt --release --compiler-runtime` (excluding
+Steps: Release build of `libkeeper` + `libkeeper-cli` in `build-windows-<toolchain>/`,
+`cmake --install` into `stage\libkeeper`, `windeployqt --release --compiler-runtime` (excluding
 non-SQLite SQL drivers, `opengl32sw`, the D3D compiler), zlib DLL, `LICENSE`, a
-`fb2lib-cli.exe --help` smoke test, `Compress-Archive` to the zip, and `ISCC.exe
-packaging/windows/fb2lib.iss` if found. TLS uses Qt's **schannel** backend (no OpenSSL DLLs
+`libkeeper-cli.exe --help` smoke test, `Compress-Archive` to the zip, and `ISCC.exe
+packaging/windows/libkeeper.iss` if found. TLS uses Qt's **schannel** backend (no OpenSSL DLLs
 needed). The installer installs per-machine or per-user (asks), creates a Start-menu shortcut and
-starts fb2lib in `%LOCALAPPDATA%\fb2lib` (the settings file is written to the working
+starts libkeeper in `%LOCALAPPDATA%\libkeeper` (the settings file is written to the working
 directory, and Program Files is read-only).
 
 DjVu covers on Windows: `ddjvu.exe` is not bundled; install
@@ -149,11 +160,11 @@ DjVu covers on Windows: `ddjvu.exe` is not bundled; install
 ```sh
 QT_PREFIX=~/Qt/6.8.3/macos packaging/macos/build-macos.sh                          # host arch
 QT_PREFIX=~/Qt/6.8.3/macos CMAKE_OSX_ARCHITECTURES="arm64;x86_64" packaging/macos/build-macos.sh  # universal
-CODESIGN_IDENTITY="Developer ID Application: Name (TEAMID)" NOTARY_PROFILE=fb2lib packaging/macos/build-macos.sh
+CODESIGN_IDENTITY="Developer ID Application: Name (TEAMID)" NOTARY_PROFILE=libkeeper packaging/macos/build-macos.sh
 ```
 
-Steps: `fb2lib.icns` from the PNGs (`iconutil`), Release build in `build-macos/`
-(`CMAKE_OSX_DEPLOYMENT_TARGET` default 12.0), `cmake --install` → `fb2lib.app`, `macdeployqt`
+Steps: `libkeeper.icns` from the PNGs (`iconutil`), Release build in `build-macos/`
+(`CMAKE_OSX_DEPLOYMENT_TARGET` default 12.0), `cmake --install` → `libkeeper.app`, `macdeployqt`
 (frameworks incl. QtPdf, cocoa/sqlite/imageformats/tls plugins; non-SQLite SQL drivers are
 removed), code signing — Developer ID with hardened runtime if `CODESIGN_IDENTITY` is set,
 otherwise ad-hoc (needed on Apple Silicon after macdeployqt rewrote the binaries; users must
@@ -162,7 +173,7 @@ right-click → Open the first time) — then a compressed dmg with an `/Applica
 Qt (the online-installer kit is; Homebrew's is not). zlib comes from the SDK; SQLite from Qt.
 
 Caveats: apps started from Finder get a minimal `PATH`, so a Homebrew `ddjvu` is not found
-(DjVu covers missing unless fb2lib is started from a terminal); and the working directory is
+(DjVu covers missing unless libkeeper is started from a terminal); and the working directory is
 `/`, so `sttings.ini` cannot be written — settings do not persist until the app stores them in
 a standard location (e.g. `QStandardPaths::AppConfigLocation`). The same applies, less severely,
 on Linux (AppImage started from a launcher writes `~/sttings.ini`) and Windows (handled by the

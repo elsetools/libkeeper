@@ -537,7 +537,7 @@ void Builder::writeDescription(QXmlStreamWriter &w)
     w.writeStartElement(QStringLiteral("title-info"));
     w.writeTextElement(QStringLiteral("genre"), QStringLiteral("reference"));
     w.writeStartElement(QStringLiteral("author"));
-    w.writeTextElement(QStringLiteral("nickname"), QStringLiteral("fb2lib"));
+    w.writeTextElement(QStringLiteral("nickname"), QStringLiteral("libkeeper"));
     w.writeEndElement();
     w.writeTextElement(QStringLiteral("book-title"), xmlSafe(title));
     w.writeStartElement(QStringLiteral("annotation"));
@@ -554,9 +554,9 @@ void Builder::writeDescription(QXmlStreamWriter &w)
 
     w.writeStartElement(QStringLiteral("document-info"));
     w.writeStartElement(QStringLiteral("author"));
-    w.writeTextElement(QStringLiteral("nickname"), QStringLiteral("fb2lib"));
+    w.writeTextElement(QStringLiteral("nickname"), QStringLiteral("libkeeper"));
     w.writeEndElement();
-    w.writeTextElement(QStringLiteral("program-used"), QStringLiteral("fb2lib"));
+    w.writeTextElement(QStringLiteral("program-used"), QStringLiteral("libkeeper"));
     w.writeStartElement(QStringLiteral("date"));
     w.writeAttribute(QStringLiteral("value"), iso);
     w.writeCharacters(iso);

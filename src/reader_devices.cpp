@@ -553,7 +553,7 @@ QString gvfsFolder()
 QList<UsbReader> usbReaders()
 {
 #if defined(Q_OS_LINUX)
-    const QString sysfs = qEnvironmentVariable("FB2LIB_SYSFS_ROOT", QStringLiteral("/sys"));
+    const QString sysfs = qEnvironmentVariable("LIBKEEPER_SYSFS_ROOT", QStringLiteral("/sys"));
     return usbReadersAt(sysfs, QStringLiteral("/proc/self/mounts"), gvfsFolder());
 #else
     return {};

@@ -4,7 +4,7 @@ mod common;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use common::*;
-use fb2lib_web::query::{query_books_with_plan, BookParams, Cursor, Plan};
+use libkeeper_web::query::{query_books_with_plan, BookParams, Cursor, Plan};
 
 fn setup(fts_valid: bool) -> (Fixture, std::collections::HashMap<&'static str, i64>, axum::Router) {
     let mut f = fixture_with(Opts { fts_valid, ..Default::default() });
@@ -22,7 +22,7 @@ async fn sorted_ids(app: &axum::Router, query: &str) -> Vec<i64> {
 /// Reference: every word of searchKey(q) is a substring of title_lc, author_lc or series_lc.
 fn reference_q(f: &Fixture, q: &str) -> Vec<i64> {
     let conn = writable(&f.db);
-    let words: Vec<String> = fb2lib_web::search_key::search_key(q).split_whitespace().map(str::to_owned).collect();
+    let words: Vec<String> = libkeeper_web::search_key::search_key(q).split_whitespace().map(str::to_owned).collect();
     let mut stmt = conn.prepare("SELECT id, coalesce(title_lc,''), coalesce(author_lc,''), coalesce(series_lc,'') FROM books ORDER BY id").unwrap();
     stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))
         .unwrap()
@@ -61,7 +61,7 @@ async fn search_everything_words_and() {
             loop {
                 let a = query_books_with_plan(&conn, &page, fts, Plan::Scan).unwrap();
                 let b = query_books_with_plan(&conn, &page, fts, Plan::Set).unwrap();
-                let ids = |p: &fb2lib_web::query::BookPage| p.books.iter().map(|b| b.id).collect::<Vec<_>>();
+                let ids = |p: &libkeeper_web::query::BookPage| p.books.iter().map(|b| b.id).collect::<Vec<_>>();
                 assert_eq!(ids(&a), ids(&b), "plans differ: {q}");
                 match a.next {
                     Some(n) => page.after = Some(Cursor::decode(&n, page.sort).unwrap()),
@@ -177,7 +177,7 @@ async fn covers_from_fb2_and_epub() {
     // Auth applies to covers too.
     let mut c = config(&f);
     c.password = Some("pw".into());
-    let locked = fb2lib_web::router(fb2lib_web::AppState::new(c).unwrap());
+    let locked = libkeeper_web::router(libkeeper_web::AppState::new(c).unwrap());
     assert_eq!(get(&locked, &format!("/books/{}/cover", ids["onegin"])).await.status, StatusCode::UNAUTHORIZED);
 }
 

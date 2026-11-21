@@ -29,7 +29,7 @@
 #include <memory>
 #include <vector>
 
-#ifdef FB2LIB_HAS_QTPDF
+#ifdef LIBKEEPER_HAS_QTPDF
 #include <QMutex>
 #include <QPdfDocument>
 #include <QPdfSelection>
@@ -1498,7 +1498,7 @@ Metadata readPdfNative(QIODevice *device, bool *ok)
     return meta;
 }
 
-#ifdef FB2LIB_HAS_QTPDF
+#ifdef LIBKEEPER_HAS_QTPDF
 QMutex &pdfMutex()
 {
     static QMutex mutex;
@@ -1564,7 +1564,7 @@ Metadata readPdf(QIODevice *device)
 {
     bool ok = false;
     Metadata meta = readPdfNative(device, &ok);
-#ifdef FB2LIB_HAS_QTPDF
+#ifdef LIBKEEPER_HAS_QTPDF
     if (!ok) {
         const Metadata qt = readPdfQt(device);
         if (qt.pageCount > 0 || !qt.title.isEmpty()) {
@@ -3341,7 +3341,7 @@ QByteArray readCover(const QString &format, QIODevice *device, int maxSide)
     }
     const QString f = format.toLower();
     if (f == QLatin1String("pdf")) {
-#ifdef FB2LIB_HAS_QTPDF
+#ifdef LIBKEEPER_HAS_QTPDF
         return readPdfCover(device, maxSide);
 #else
         return {};
@@ -3536,7 +3536,7 @@ QString ddjvuExecutable()
 
 bool hasPdfRenderer()
 {
-#ifdef FB2LIB_HAS_QTPDF
+#ifdef LIBKEEPER_HAS_QTPDF
     return true;
 #else
     return false;
@@ -3927,7 +3927,7 @@ QStringList readPdfPageTexts(QIODevice *device, int *pageCount, bool *ok, const 
     if (pageCount) {
         *pageCount = 0;
     }
-#ifdef FB2LIB_HAS_QTPDF
+#ifdef LIBKEEPER_HAS_QTPDF
     // pdfium is not thread-safe: every call (the destructor too) runs under the QtPdf mutex,
     // but the lock is released between pages so covers / metadata of other books get through.
     struct Guarded {

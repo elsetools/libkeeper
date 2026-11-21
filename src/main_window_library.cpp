@@ -1189,7 +1189,7 @@ void MainWindow::exportUserData()
     }
     const QString path = QFileDialog::getSaveFileName(
         this, tr2("tools.export_userdata"),
-        QDir::home().filePath(QStringLiteral("fb2lib-userdata-%1.json").arg(QDate::currentDate().toString(Qt::ISODate))),
+        QDir::home().filePath(QStringLiteral("libkeeper-userdata-%1.json").arg(QDate::currentDate().toString(Qt::ISODate))),
         QStringLiteral("JSON (*.json)"));
     if (path.isEmpty()) {
         return;

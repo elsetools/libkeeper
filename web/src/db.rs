@@ -113,19 +113,19 @@ pub fn check_schema(conn: &Connection) -> Result<()> {
         |r| r.get::<_, i64>(0).map(|n| n > 0),
     )?;
     if !has_settings {
-        bail!("not an fb2lib database: no settings table");
+        bail!("not an libkeeper database: no settings table");
     }
     match setting(conn, "schemaVersion")? {
         Some(v) if v.trim() == SUPPORTED_SCHEMA_VERSION => Ok(()),
         Some(v) if matches!(v.trim(), "3" | "4") => bail!(
-            "this database uses fb2lib schemaVersion {}; this server needs {SUPPORTED_SCHEMA_VERSION}. \
-             Open the database once in the fb2lib desktop app (it upgrades the schema in place), \
-             then start fb2lib-web again.",
+            "this database uses libkeeper schemaVersion {}; this server needs {SUPPORTED_SCHEMA_VERSION}. \
+             Open the database once in the libkeeper desktop app (it upgrades the schema in place), \
+             then start libkeeper-web again.",
             v.trim()
         ),
         Some(v) => bail!(
-            "unsupported fb2lib schemaVersion {v:?}; this server understands only {SUPPORTED_SCHEMA_VERSION}. \
-             Open the database with a matching desktop app version or upgrade fb2lib-web."
+            "unsupported libkeeper schemaVersion {v:?}; this server understands only {SUPPORTED_SCHEMA_VERSION}. \
+             Open the database with a matching desktop app version or upgrade libkeeper-web."
         ),
         None => bail!("settings.schemaVersion is missing; expected {SUPPORTED_SCHEMA_VERSION}"),
     }

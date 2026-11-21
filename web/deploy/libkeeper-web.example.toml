@@ -1,7 +1,7 @@
-# fb2lib-web configuration. CLI flags and FB2LIB_* environment variables override these.
+# libkeeper-web configuration. CLI flags and LIBKEEPER_* environment variables override these.
 
 # The SQLite database written by the desktop app (opened read-only).
-db = "/var/lib/fb2lib/fb2lib.sqlite"
+db = "/var/lib/libkeeper/libkeeper.sqlite"
 
 # Listen address. Anything other than a loopback address requires `password`.
 bind = "127.0.0.1:8080"
@@ -9,14 +9,14 @@ bind = "127.0.0.1:8080"
 # Single password for the whole site (HTTP Basic for OPDS readers, login form for browsers).
 # password = "change-me"
 # or read it from a file (first line):
-# password_file = "/etc/fb2lib-web.password"
+# password_file = "/etc/libkeeper-web.password"
 
 # Where the library folder is mounted on this machine, if different from the
 # absoluteLibraryPath stored in the database (e.g. inside a container).
 # library_root = "/library"
 
 # Desktop binary used by the "Update DB" action (needs a password to be set).
-# fb2lib_bin = "/usr/local/bin/fb2lib"
+# libkeeper_bin = "/usr/local/bin/libkeeper"
 
 # Open the DB with immutable=1: for read-only media where no -wal/-shm can exist and the
 # DB never changes while the server runs.

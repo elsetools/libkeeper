@@ -1,6 +1,7 @@
 #include "appsettings.h"
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QStyle>
@@ -8,11 +9,34 @@
 namespace {
 
 // "sttings.ini" in the working directory (portable / development setups) when it exists,
-// FB2LIB_SETTINGS when set; otherwise the per-user config folder, so an AppImage, a macOS
+// LIBKEEPER_SETTINGS when set; otherwise the per-user config folder, so an AppImage, a macOS
 // bundle started from Finder or an installed Windows app keep their settings.
+// Before the rename to LibKeeper the app was "fb2lib": its settings are copied over once.
+void copyOldSettings(const QString &newPath)
+{
+    if (QFileInfo::exists(newPath)) {
+        return;
+    }
+    const QString config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    const QStringList oldPaths{
+        QDir(config).filePath(QStringLiteral("fb2lib/fb2lib/settings.ini")),  // Linux, macOS
+        QDir(config).filePath(QStringLiteral("fb2lib/sttings.ini")),          // Windows installer's working folder
+        QDir(config).filePath(QStringLiteral("fb2lib/settings.ini")),         // command line
+    };
+    for (const QString &oldPath : oldPaths) {
+        if (QFileInfo::exists(oldPath)) {
+            QFile::copy(oldPath, newPath);
+            return;
+        }
+    }
+}
+
 QString settingsFilePath()
 {
-    const QString explicitPath = qEnvironmentVariable("FB2LIB_SETTINGS");
+    QString explicitPath = qEnvironmentVariable("LIBKEEPER_SETTINGS");
+    if (explicitPath.isEmpty()) {
+        explicitPath = qEnvironmentVariable("FB2LIB_SETTINGS");
+    }
     if (!explicitPath.isEmpty()) {
         return explicitPath;
     }
@@ -24,7 +48,9 @@ QString settingsFilePath()
         return QStringLiteral("sttings.ini");
     }
     QDir().mkpath(folder);
-    return QDir(folder).filePath(QStringLiteral("settings.ini"));
+    const QString path = QDir(folder).filePath(QStringLiteral("settings.ini"));
+    copyOldSettings(path);
+    return path;
 }
 
 } // namespace
@@ -70,7 +96,7 @@ void AppSettings::ensureCollections()
         }
         m_settings.setValue(QStringLiteral("collections/ids"), profiles);
         m_settings.setValue(QStringLiteral("collections/current"), m_settings.value(QStringLiteral("profiles/current")));
-        // The old keys stay: an older fb2lib started on the same settings still finds its profiles.
+        // The old keys stay: an older libkeeper started on the same settings still finds its profiles.
         return;
     }
     const QString id = QStringLiteral("p1");

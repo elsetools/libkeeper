@@ -195,9 +195,9 @@ void DevicesTest::sysfsRootFromEnvironment()
     QVERIFY(tmp.isValid());
     FakeSysfs sysfs(tmp.path());
     sysfs.usbDevice("3-1", "2080", "0003", "B&N", "NOOK", "3001234567", "08");
-    qputenv("FB2LIB_SYSFS_ROOT", tmp.path().toLocal8Bit());
+    qputenv("LIBKEEPER_SYSFS_ROOT", tmp.path().toLocal8Bit());
     const QList<UsbReader> readers = ReaderDevices::usbReaders();
-    qunsetenv("FB2LIB_SYSFS_ROOT");
+    qunsetenv("LIBKEEPER_SYSFS_ROOT");
     QCOMPARE(readers.size(), 1);
     QCOMPARE(readers.first().kind, QStringLiteral("nook"));
     QVERIFY(readers.first().mtpOnly);  // no block device in the fake tree

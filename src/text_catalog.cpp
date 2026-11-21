@@ -8,7 +8,7 @@ namespace {
 const QHash<QString, QString> &englishText()
 {
     static const QHash<QString, QString> values{
-        {"app.title", "fb2lib"},
+        {"app.title", "LibKeeper"},
         {"button.create_db", "Create DB"},
         {"button.open_db", "Open DB"},
         {"button.export", "Export Books"},
@@ -477,7 +477,7 @@ const QHash<QString, QString> &englishText()
 const QHash<QString, QString> &russianText()
 {
     static const QHash<QString, QString> values{
-        {"app.title", "fb2lib"},
+        {"app.title", "LibKeeper"},
         {"button.create_db", "Создать БД"},
         {"button.open_db", "Открыть БД"},
         {"button.export", "Экспортировать книги"},
@@ -945,7 +945,7 @@ const QHash<QString, QString> &russianText()
 const QHash<QString, QString> &belarusianText()
 {
     static const QHash<QString, QString> values{
-        {"app.title", "fb2lib"},
+        {"app.title", "LibKeeper"},
         {"button.create_db", "Стварыць БД"},
         {"button.open_db", "Адкрыць БД"},
         {"button.export", "Экспартаваць кнігі"},

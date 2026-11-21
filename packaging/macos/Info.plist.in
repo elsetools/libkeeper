@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Template for CMake's MACOSX_BUNDLE_INFO_PLIST; the ${MACOSX_BUNDLE_*} values come from
-     the fb2lib target properties in CMakeLists.txt. -->
+     the libkeeper target properties in CMakeLists.txt. -->
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>

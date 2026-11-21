@@ -55,7 +55,7 @@ ReaderDevice identify(const QString &rootPath, const QString &volumeName = {});
 QString kindName(const QString &kind);
 
 // E-readers and phones connected over USB, mounted or not (Linux only; {} elsewhere for now).
-// The sysfs root is /sys unless FB2LIB_SYSFS_ROOT is set.
+// The sysfs root is /sys unless LIBKEEPER_SYSFS_ROOT is set.
 QList<UsbReader> usbReaders();
 
 // Mounts a connected but unmounted reader: mass storage through udisksctl (or gio), MTP through

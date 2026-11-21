@@ -1,4 +1,4 @@
-//! Configuration: CLI arguments, environment variables (FB2LIB_*) and an optional TOML file.
+//! Configuration: CLI arguments, environment variables (LIBKEEPER_*) and an optional TOML file.
 //! Precedence: CLI/env > TOML > defaults.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -9,35 +9,35 @@ use clap::Parser;
 use serde::Deserialize;
 
 #[derive(Parser, Debug, Default)]
-#[command(name = "fb2lib-web", version, about = "Read-only web interface and OPDS catalog for fb2lib")]
+#[command(name = "libkeeper-web", version, about = "Read-only web interface and OPDS catalog for libkeeper")]
 pub struct Cli {
     /// Path to a TOML config file.
-    #[arg(long, short = 'c', env = "FB2LIB_CONFIG")]
+    #[arg(long, short = 'c', env = "LIBKEEPER_CONFIG")]
     pub config: Option<PathBuf>,
-    /// Path to the fb2lib SQLite database (opened read-only).
-    #[arg(long, env = "FB2LIB_DB")]
+    /// Path to the libkeeper SQLite database (opened read-only).
+    #[arg(long, env = "LIBKEEPER_DB")]
     pub db: Option<PathBuf>,
     /// Address to listen on (default 127.0.0.1:8080).
-    #[arg(long, env = "FB2LIB_BIND")]
+    #[arg(long, env = "LIBKEEPER_BIND")]
     pub bind: Option<String>,
     /// Password protecting the whole site. Required when binding to a non-loopback address.
-    #[arg(long, env = "FB2LIB_PASSWORD", hide_env_values = true)]
+    #[arg(long, env = "LIBKEEPER_PASSWORD", hide_env_values = true)]
     pub password: Option<String>,
     /// Read the password from this file (first line) instead.
-    #[arg(long, env = "FB2LIB_PASSWORD_FILE")]
+    #[arg(long, env = "LIBKEEPER_PASSWORD_FILE")]
     pub password_file: Option<PathBuf>,
     /// Where the library is mounted on this machine, if it differs from
     /// settings.absoluteLibraryPath (e.g. inside a container).
-    #[arg(long, env = "FB2LIB_LIBRARY_ROOT")]
+    #[arg(long, env = "LIBKEEPER_LIBRARY_ROOT")]
     pub library_root: Option<PathBuf>,
-    /// Path to the desktop `fb2lib` binary; enables the "Update library" action.
-    #[arg(long, env = "FB2LIB_BIN")]
-    pub fb2lib_bin: Option<PathBuf>,
+    /// Path to the desktop `libkeeper` binary; enables the "Update library" action.
+    #[arg(long, env = "LIBKEEPER_BIN", alias = "fb2lib-bin")]
+    pub libkeeper_bin: Option<PathBuf>,
     /// Open the database with immutable=1 (read-only media without -wal/-shm files).
-    #[arg(long, env = "FB2LIB_IMMUTABLE")]
+    #[arg(long, env = "LIBKEEPER_IMMUTABLE")]
     pub immutable: bool,
     /// Number of pooled SQLite connections.
-    #[arg(long, env = "FB2LIB_POOL_SIZE")]
+    #[arg(long, env = "LIBKEEPER_POOL_SIZE")]
     pub pool_size: Option<usize>,
 }
 
@@ -49,7 +49,8 @@ struct FileConfig {
     password: Option<String>,
     password_file: Option<PathBuf>,
     library_root: Option<PathBuf>,
-    fb2lib_bin: Option<PathBuf>,
+    #[serde(alias = "fb2lib_bin")] // name before the rename to LibKeeper
+    libkeeper_bin: Option<PathBuf>,
     immutable: Option<bool>,
     pool_size: Option<usize>,
 }
@@ -60,7 +61,7 @@ pub struct Config {
     pub bind: SocketAddr,
     pub password: Option<String>,
     pub library_root: Option<PathBuf>,
-    pub fb2lib_bin: Option<PathBuf>,
+    pub libkeeper_bin: Option<PathBuf>,
     pub immutable: bool,
     pub pool_size: usize,
 }
@@ -78,7 +79,7 @@ impl Config {
         let db = cli
             .db
             .or(file.db)
-            .context("no database given (use --db, FB2LIB_DB or `db = ...` in the config file)")?;
+            .context("no database given (use --db, LIBKEEPER_DB or `db = ...` in the config file)")?;
         let bind = parse_bind(cli.bind.or(file.bind).as_deref().unwrap_or("127.0.0.1:8080"))?;
         let mut password = cli.password.or(file.password);
         if password.is_none() {
@@ -94,7 +95,7 @@ impl Config {
             bind,
             password,
             library_root: cli.library_root.or(file.library_root),
-            fb2lib_bin: cli.fb2lib_bin.or(file.fb2lib_bin),
+            libkeeper_bin: cli.libkeeper_bin.or(file.libkeeper_bin),
             immutable: cli.immutable || file.immutable.unwrap_or(false),
             pool_size: cli.pool_size.or(file.pool_size).unwrap_or(8).clamp(1, 64),
         };
@@ -106,7 +107,7 @@ impl Config {
         if !self.bind.ip().is_loopback() && self.password.is_none() {
             bail!(
                 "refusing to listen on non-loopback address {} without a password; \
-                 set --password / FB2LIB_PASSWORD / password_file",
+                 set --password / LIBKEEPER_PASSWORD / password_file",
                 self.bind
             );
         }

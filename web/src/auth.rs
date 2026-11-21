@@ -14,7 +14,7 @@ use base64::Engine;
 
 use crate::AppState;
 
-pub const SESSION_COOKIE: &str = "fb2lib_session";
+pub const SESSION_COOKIE: &str = "libkeeper_session";
 const MAX_FAILURES: u32 = 10;
 const FAILURE_WINDOW: Duration = Duration::from_secs(60);
 const MAX_SESSIONS: usize = 10_000;
@@ -166,7 +166,7 @@ fn wants_html(path: &str, headers: &HeaderMap) -> bool {
 pub fn unauthorized() -> Response {
     (
         StatusCode::UNAUTHORIZED,
-        [(header::WWW_AUTHENTICATE, HeaderValue::from_static("Basic realm=\"fb2lib\", charset=\"UTF-8\""))],
+        [(header::WWW_AUTHENTICATE, HeaderValue::from_static("Basic realm=\"LibKeeper\", charset=\"UTF-8\""))],
         "authentication required\n",
     )
         .into_response()

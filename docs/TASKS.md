@@ -1,4 +1,4 @@
-# fb2lib — task status
+# LibKeeper — task status
 
 Measurements: real Librusec/Libruks library (3,797 archives, 471,258 books, torrent of
 17 Oct 2026), desktop machine with the library on an external drive.
@@ -62,7 +62,7 @@ genre/language sort indexes: 871 → 658 MB (705 MB after the INPX data is fille
 whole table by genre/language 145 → 785 ms in the desktop, a 50-row web page sorted by genre ≈ 120 ms.
 Layout 5 (Libruks-style, no sort indexes): 705 → 472 MB with INPX data; whole-library sorts
 0.56–0.69 s, searches/filters unchanged (FTS), web pages ≈ 120 ms. Portable: the `fold()` SQL function
-is only used where Qt uses the system SQLite (`FB2LIB_SQLITE_FUNCTIONS`, default on for Linux);
+is only used where Qt uses the system SQLite (`LIBKEEPER_SQLITE_FUNCTIONS`, default on for Linux);
 elsewhere annotation/keyword filters run in C++.
 On btrfs, per-file zstd compression stores it in ≈ 236 MB (`btrfs property set <db> compression zstd`
 + `btrfs filesystem defragment -czstd <db>`).
@@ -71,7 +71,7 @@ On btrfs, per-file zstd compression stores it in ≈ 236 MB (`btrfs property set
 
 | Feature | Status | Notes |
 |---|---|---|
-| Double click opens a book; reading history | done | `user_books.opened_at/open_count`; Read filter "Opened in the app", Opened column, in user-data backup |
+| Double click opens a book; reading history | done | `user_books.opened_at/open_count`; Read filter "Opened in the app" (always shown), date in the book details, in user-data backup |
 | "Also in another collection" | done | `CollectionInsights` (background, ≈ 3.6 s for Librusec + Books); column, details row, filter; title + author keys (`BookMatching`) |
 | Genre suggestions | done | same folder, same author (all collections), folder names, title words; details link + bulk dialog; 708 of 1,719 genre-less books get one |
 | Folder watching | done | QFileSystemWatcher, incremental update on a separate connection, also on start; safe removal limit |
@@ -86,6 +86,10 @@ On btrfs, per-file zstd compression stores it in ≈ 236 MB (`btrfs property set
 | Device status like calibre | done | USB vendor/product ids from calibre's drivers (Linux sysfs) + mounted volumes; button always shows: none / connected (green) / plugged in but not mounted (amber, Mount via udisksctl / gio); Export → to the device; send marked books |
 | KEPUB for Kobo | done | built-in converter `kepub` (koboSpan sentences, book-columns/book-inner); Kobo devices get `.kepub.epub` from EPUB/FB2; export format too |
 | Library catalog e-book | done | `LibraryCatalog`: by author / series / genre, annotations, ≤ 2,000 covers; FB2 → EPUB/KEPUB/AZW3/MOBI; Tools, Devices menu, `--catalog` CLI; 50k books ≈ 1 s without covers |
+| Collection picker in the Collections menu | done | the toolbar combo is gone; with several collections the button reads "Collections: <active>" |
+| Location and Opened in details only | done | no longer table columns (still sortable internally for the reading history) |
+| Window icon | done | PNGs built into the program (`qt_add_resources`), so `./build/libkeeper` shows it too |
+| Renamed fb2lib → LibKeeper | done | settings copied from the old folder, `FB2LIB_*` variables and `fb2lib-userdata` backups still accepted — [packaging.md](packaging.md) |
 
 ## Web interface (Rust, `web/`) — see [web.md](web.md)
 
@@ -108,7 +112,7 @@ costs ≈ 0.25 s per whole-library sort (sort keys for the merge).
 
 ## Ideas from calibre (not done)
 
-calibre (GPLv3, sources in `other/calibre`) has these features that fb2lib does not. Ordered by
+calibre (GPLv3, sources in `other/calibre`) has these features that libkeeper does not. Ordered by
 how useful they look for this library; effort is a rough guess.
 
 | Idea | What it gives | calibre reference | Effort |

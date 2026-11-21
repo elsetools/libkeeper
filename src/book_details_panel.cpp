@@ -65,14 +65,14 @@ BookDetailsPanel::BookDetailsPanel(const AppSettings &settings, QWidget *parent)
     m_info->setTextFormat(Qt::RichText);
     m_info->setOpenExternalLinks(false);
     connect(m_info, &QLabel::linkActivated, this, [this](const QString &link) {
-        if (link.startsWith(QStringLiteral("fb2lib-format:"))) {
+        if (link.startsWith(QStringLiteral("libkeeper-format:"))) {
             const int index = link.mid(14).toInt();
             if (index >= 0 && index < m_formats.size()) {
                 BookRecord file = m_formats.at(index);
                 file.collection = m_record.collection;
                 emit openFormatRequested(file);
             }
-        } else if (link.startsWith(QStringLiteral("fb2lib-genre:"))) {
+        } else if (link.startsWith(QStringLiteral("libkeeper-genre:"))) {
             emit applyGenreRequested(link.mid(13));
         } else {
             QDesktopServices::openUrl(QUrl(link));
@@ -226,7 +226,7 @@ void BookDetailsPanel::showBook(const BookRecord &record)
     if (record.genre.isEmpty() && !m_suggestions.isEmpty()) {
         QStringList links;
         for (const Suggestion &suggestion : std::as_const(m_suggestions)) {
-            links << QStringLiteral("<a href=\"fb2lib-genre:%1\" title=\"%3\">%2</a>")
+            links << QStringLiteral("<a href=\"libkeeper-genre:%1\" title=\"%3\">%2</a>")
                          .arg(suggestion.code.toHtmlEscaped(), suggestion.name.toHtmlEscaped(),
                               suggestion.reason.toHtmlEscaped());
         }
@@ -245,7 +245,7 @@ void BookDetailsPanel::showBook(const BookRecord &record)
         QStringList links;
         for (int i = 0; i < m_formats.size(); ++i) {
             const BookRecord &file = m_formats.at(i);
-            links << QStringLiteral("<a href=\"fb2lib-format:%1\">%2</a>%3")
+            links << QStringLiteral("<a href=\"libkeeper-format:%1\">%2</a>%3")
                          .arg(i)
                          .arg(file.format.toUpper(),
                               file.bookSize > 0 ? QStringLiteral(" (%1)").arg(QLocale().formattedDataSize(file.bookSize))

@@ -526,7 +526,7 @@ QString bookUuid(const QString &identifier)
     }
     // Stable per book, so that re-exports keep the Kindle reading position.
     static const QUuid ns(QStringLiteral("{6ba7b811-9dad-11d1-80b4-00c04fd430c8}"));
-    return QUuid::createUuidV5(ns, id.isEmpty() ? QStringLiteral("fb2lib") : id).toString(QUuid::WithoutBraces);
+    return QUuid::createUuidV5(ns, id.isEmpty() ? QStringLiteral("libkeeper") : id).toString(QUuid::WithoutBraces);
 }
 
 QByteArray exthRecord(quint32 code, const QByteArray &data)

@@ -492,7 +492,7 @@ void MainWindow::importFromInpx()
     }
     const QString dbPath = QFileDialog::getSaveFileName(
         this, Strings::text(QStringLiteral("dialog.select_db"), language),
-        m_database.databasePath().isEmpty() ? QDir::home().filePath(QStringLiteral("fb2lib.sqlite")) : m_database.databasePath(),
+        m_database.databasePath().isEmpty() ? QDir::home().filePath(QStringLiteral("libkeeper.sqlite")) : m_database.databasePath(),
         QStringLiteral("SQLite Database (*.sqlite *.db)"), nullptr, QFileDialog::DontConfirmOverwrite);
     if (dbPath.isEmpty()) {
         return;
@@ -659,7 +659,7 @@ void MainWindow::verifyAgainstInpx()
     connect(rescanButton, &QPushButton::clicked, &dialog, &QDialog::accept);
     connect(saveButton, &QPushButton::clicked, &dialog, [&]() {
         const QString path = QFileDialog::getSaveFileName(&dialog, QString(),
-                                                          QDir::home().filePath(QStringLiteral("fb2lib-inpx-report.txt")));
+                                                          QDir::home().filePath(QStringLiteral("libkeeper-inpx-report.txt")));
         QSaveFile file(path);
         if (!path.isEmpty() && file.open(QIODevice::WriteOnly)) {
             file.write(report.toText(1000000).toUtf8());
@@ -831,13 +831,13 @@ void MainWindow::onDatabaseLoadFinished(const QString &workerError)
     attachModel();
     checkLibraryLocation();
 
-    // Debug aid: FB2LIB_SCREENSHOT=/path/shot.png saves the window once loaded and quits.
-    const QString screenshot = qEnvironmentVariable("FB2LIB_SCREENSHOT");
+    // Debug aid: LIBKEEPER_SCREENSHOT=/path/shot.png saves the window once loaded and quits.
+    const QString screenshot = qEnvironmentVariable("LIBKEEPER_SCREENSHOT");
     if (!screenshot.isEmpty()) {
-        const int delay = qEnvironmentVariableIntValue("FB2LIB_SCREENSHOT_DELAY");
+        const int delay = qEnvironmentVariableIntValue("LIBKEEPER_SCREENSHOT_DELAY");
         QTimer::singleShot(delay > 0 ? delay : 2500, this, [this, screenshot]() {
             m_tableView->setCurrentIndex(
-                m_model->index(qEnvironmentVariableIntValue("FB2LIB_SCREENSHOT_ROW"), BookDatabase::TitleColumn));
+                m_model->index(qEnvironmentVariableIntValue("LIBKEEPER_SCREENSHOT_ROW"), BookDatabase::TitleColumn));
             QTimer::singleShot(1500, this, [this, screenshot]() {
                 grab().save(screenshot);
                 QApplication::quit();
@@ -1274,6 +1274,15 @@ void MainWindow::buildUi()
     connect(m_tableView->horizontalHeader(), &QHeaderView::customContextMenuRequested, this, &MainWindow::showHeaderMenu);
     m_insightsWatcher = new QFutureWatcher<std::shared_ptr<const CollectionInsights>>(this);
     connect(m_insightsWatcher, &QFutureWatcherBase::finished, this, &MainWindow::onInsightsReady);
+    // The background job opens databases of its own: stop it before Qt's SQL drivers go away on quit.
+    connect(qApp, &QCoreApplication::aboutToQuit, this, [this]() {
+        if (m_insightsWatcher->isRunning()) {
+            if (m_insightsCancel) {
+                m_insightsCancel->store(true);
+            }
+            m_insightsWatcher->waitForFinished();
+        }
+    });
     m_insightsTimer = new QTimer(this);
     m_insightsTimer->setSingleShot(true);
     m_insightsTimer->setInterval(1500);

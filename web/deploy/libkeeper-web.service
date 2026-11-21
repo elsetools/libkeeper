@@ -1,17 +1,17 @@
-# systemd unit for fb2lib-web.
+# systemd unit for libkeeper-web.
 # Install: copy the binary to /usr/local/bin, this file to /etc/systemd/system/,
-# create /etc/fb2lib-web.toml (see fb2lib-web.example.toml), then
-#   systemctl daemon-reload && systemctl enable --now fb2lib-web
+# create /etc/libkeeper-web.toml (see libkeeper-web.example.toml), then
+#   systemctl daemon-reload && systemctl enable --now libkeeper-web
 [Unit]
-Description=fb2lib web interface and OPDS catalog
+Description=libkeeper web interface and OPDS catalog
 After=network-online.target local-fs.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=fb2lib
-Group=fb2lib
-ExecStart=/usr/local/bin/fb2lib-web --config /etc/fb2lib-web.toml
+User=libkeeper
+Group=libkeeper
+ExecStart=/usr/local/bin/libkeeper-web --config /etc/libkeeper-web.toml
 Restart=on-failure
 RestartSec=5
 Environment=RUST_LOG=info
@@ -32,8 +32,8 @@ MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 # SQLite WAL readers need write access to the -shm file next to the database.
 # Point this at the folder that holds the DB. If you enable the "Update DB" action
-# (fb2lib_bin), the desktop binary writes the DB too, so it needs the same access.
-ReadWritePaths=/var/lib/fb2lib
+# (libkeeper_bin), the desktop binary writes the DB too, so it needs the same access.
+ReadWritePaths=/var/lib/libkeeper
 
 [Install]
 WantedBy=multi-user.target

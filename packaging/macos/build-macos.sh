@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build dist/fb2lib-<version>-macos-<arch>.dmg (see docs/packaging.md). Run on macOS.
+# Build dist/libkeeper-<version>-macos-<arch>.dmg (see docs/packaging.md). Run on macOS.
 #
 # Environment:
 #   QT_PREFIX                Qt kit, e.g. ~/Qt/6.8.3/macos (default: $QT_ROOT_DIR from
@@ -33,19 +33,19 @@ esac
 DEPLOYMENT_TARGET="${CMAKE_OSX_DEPLOYMENT_TARGET:-12.0}"
 BUILD_DIR="${BUILD_DIR:-$ROOT/build-macos}"
 DIST_DIR="$ROOT/dist"
-VERSION="$(sed -nE 's/^project\(fb2lib VERSION ([0-9][0-9.]*).*/\1/p' CMakeLists.txt | head -1)"
-echo "== fb2lib $VERSION, Qt from $QT_PREFIX, archs: $ARCHS"
+VERSION="$(sed -nE 's/^project\(libkeeper VERSION ([0-9][0-9.]*).*/\1/p' CMakeLists.txt | head -1)"
+echo "== libkeeper $VERSION, Qt from $QT_PREFIX, archs: $ARCHS"
 mkdir -p "$BUILD_DIR" "$DIST_DIR"
 
-# --- icon: packaging/icons/*.png → fb2lib.icns ----------------------------------------------
-ICONSET="$BUILD_DIR/fb2lib.iconset"
+# --- icon: packaging/icons/*.png → libkeeper.icns ----------------------------------------------
+ICONSET="$BUILD_DIR/libkeeper.iconset"
 rm -rf "$ICONSET"; mkdir -p "$ICONSET"
 for s in 16 32 128 256 512; do
-    cp "packaging/icons/fb2lib-$s.png" "$ICONSET/icon_${s}x${s}.png"
-    cp "packaging/icons/fb2lib-$((s * 2)).png" "$ICONSET/icon_${s}x${s}@2x.png" 2>/dev/null ||
-        sips -z $((s * 2)) $((s * 2)) "packaging/icons/fb2lib-$s.png" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
+    cp "packaging/icons/libkeeper-$s.png" "$ICONSET/icon_${s}x${s}.png"
+    cp "packaging/icons/libkeeper-$((s * 2)).png" "$ICONSET/icon_${s}x${s}@2x.png" 2>/dev/null ||
+        sips -z $((s * 2)) $((s * 2)) "packaging/icons/libkeeper-$s.png" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
 done
-iconutil -c icns "$ICONSET" -o "$BUILD_DIR/fb2lib.icns"
+iconutil -c icns "$ICONSET" -o "$BUILD_DIR/libkeeper.icns"
 
 # --- build -------------------------------------------------------------------------------------
 GEN_ARGS=()
@@ -55,15 +55,15 @@ cmake -S "$ROOT" -B "$BUILD_DIR" "${GEN_ARGS[@]}" \
     -DCMAKE_PREFIX_PATH="$QT_PREFIX" \
     -DCMAKE_OSX_ARCHITECTURES="$ARCHS" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET" \
-    -DFB2LIB_ICNS="$BUILD_DIR/fb2lib.icns" \
+    -DLIBKEEPER_ICNS="$BUILD_DIR/libkeeper.icns" \
     -DBUILD_TESTING=OFF
-cmake --build "$BUILD_DIR" --target fb2lib --parallel "$(sysctl -n hw.ncpu)"
+cmake --build "$BUILD_DIR" --target libkeeper --parallel "$(sysctl -n hw.ncpu)"
 
 STAGE="$BUILD_DIR/stage"
 rm -rf "$STAGE"; mkdir -p "$STAGE"
 cmake --install "$BUILD_DIR" --prefix "$STAGE"
-APP="$STAGE/fb2lib.app"
-[[ -d "$APP" ]] || { echo "fb2lib.app was not installed" >&2; exit 1; }
+APP="$STAGE/libkeeper.app"
+[[ -d "$APP" ]] || { echo "libkeeper.app was not installed" >&2; exit 1; }
 
 # --- Qt frameworks + plugins (cocoa, sqlite, imageformats, tls, ...) ----------------------------
 "$QT_PREFIX/bin/macdeployqt" "$APP" -always-overwrite -verbose=1
@@ -71,7 +71,7 @@ APP="$STAGE/fb2lib.app"
 find "$APP/Contents/PlugIns/sqldrivers" -type f ! -name 'libqsqlite*' -delete 2>/dev/null || true
 [[ -e "$APP/Contents/PlugIns/sqldrivers/libqsqlite.dylib" ]] || echo "WARNING: QSQLITE plugin missing"
 [[ -d "$APP/Contents/Frameworks/QtPdf.framework" ]] || echo "WARNING: QtPdf.framework missing (no PDF covers)"
-lipo -info "$APP/Contents/MacOS/fb2lib"
+lipo -info "$APP/Contents/MacOS/libkeeper"
 
 # --- signing ------------------------------------------------------------------------------------
 if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
@@ -82,12 +82,12 @@ fi
 codesign --verify --deep --strict "$APP"
 
 # --- dmg ----------------------------------------------------------------------------------------
-DMG="$DIST_DIR/fb2lib-$VERSION-macos-$ARCH_LABEL.dmg"
+DMG="$DIST_DIR/libkeeper-$VERSION-macos-$ARCH_LABEL.dmg"
 DMG_ROOT="$BUILD_DIR/dmg"
 rm -rf "$DMG_ROOT" "$DMG"; mkdir -p "$DMG_ROOT"
 cp -R "$APP" "$DMG_ROOT/"
 ln -s /Applications "$DMG_ROOT/Applications"
-hdiutil create -volname "fb2lib $VERSION" -srcfolder "$DMG_ROOT" -ov -format UDZO "$DMG"
+hdiutil create -volname "libkeeper $VERSION" -srcfolder "$DMG_ROOT" -ov -format UDZO "$DMG"
 if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
     codesign --force --sign "$CODESIGN_IDENTITY" "$DMG"
     if [[ -n "${NOTARY_PROFILE:-}" ]]; then

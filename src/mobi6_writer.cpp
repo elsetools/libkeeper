@@ -1,6 +1,6 @@
 // MOBI 6 writer — C++ port of calibre's writer2 (calibre/ebooks/mobi/writer2/main.py, serializer.py,
 // indexer.py (flat books), resources.py). calibre: Copyright (C) 2011-2012 Kovid Goyal
-// <kovid@kovidgoyal.net>, GNU GPL v3. This port is distributed under the GPL as part of fb2lib.
+// <kovid@kovidgoyal.net>, GNU GPL v3. This port is distributed under the GPL as part of libkeeper.
 
 #include "mobi6_writer.h"
 

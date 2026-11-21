@@ -328,7 +328,7 @@ Extracted extractBook(const Candidate &book, const ExtractOptions &options, cons
         device = &buffer;
     }
     // External tools need a file: the book itself, or a temporary copy of a zip entry.
-    QTemporaryFile temporary(QDir::tempPath() + QStringLiteral("/fb2lib-fulltext-XXXXXX.") + book.format);
+    QTemporaryFile temporary(QDir::tempPath() + QStringLiteral("/libkeeper-fulltext-XXXXXX.") + book.format);
     auto filePath = [&]() -> QString {
         if (book.entryPath.isEmpty()) {
             return book.absolutePath;
@@ -483,7 +483,7 @@ QString FullTextIndex::indexPathFor(const QString &libraryDbPath)
 bool FullTextIndex::isAvailable(QString *why)
 {
     static const QString problem = [] {
-        const QString connection = QStringLiteral("fb2lib-fts5-probe-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const QString connection = QStringLiteral("libkeeper-fts5-probe-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
         QString result;
         {
             QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
@@ -630,7 +630,7 @@ bool FullTextIndex::open(const QString &libraryDbPath, QString *errorMessage)
     }
     m_libraryDbPath = QFileInfo(libraryDbPath).absoluteFilePath();
     m_indexPath = indexPathFor(m_libraryDbPath);
-    m_connectionName = QStringLiteral("fb2lib-fulltext-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+    m_connectionName = QStringLiteral("libkeeper-fulltext-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
     m_db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_connectionName);
     m_db.setDatabaseName(m_indexPath);
     m_db.setConnectOptions(QStringLiteral("QSQLITE_OPEN_URI;QSQLITE_BUSY_TIMEOUT=10000"));
@@ -741,7 +741,7 @@ FullTextStats FullTextIndex::indexBooks(const Options &options, const Progress &
     // 1. Books of the library DB (one short read-only query).
     QList<Candidate> candidates;
     {
-        const QString connection = QStringLiteral("fb2lib-fulltext-lib-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const QString connection = QStringLiteral("libkeeper-fulltext-lib-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
         {
             QSqlDatabase lib = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
             lib.setDatabaseName(m_libraryDbPath);

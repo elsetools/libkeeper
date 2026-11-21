@@ -732,7 +732,7 @@ pub fn start_update(state: &AppState, opts: UpdateOptions) -> Result<(), AppErro
     if !state.update_enabled() {
         return Err(AppError::new(
             StatusCode::FORBIDDEN,
-            "updating is disabled: configure fb2lib_bin and a password",
+            "updating is disabled: configure libkeeper_bin and a password",
         ));
     }
     match state.update.start(opts) {

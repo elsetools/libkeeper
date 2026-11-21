@@ -30,7 +30,7 @@ async fn page_ctx(state: &AppState, headers: &HeaderMap) -> AppResult<PageCtx> {
     let s = state.pool.run(crate::db::library_settings).await?;
     Ok(PageCtx {
         lang: Lang::from_headers(headers),
-        title: s.collection_name.unwrap_or_else(|| "fb2lib".into()),
+        title: s.collection_name.unwrap_or_else(|| "LibKeeper".into()),
         auth: state.auth.enabled(),
         update: state.update_enabled(),
     })

@@ -43,20 +43,20 @@ QTextStream &err()
 int usage()
 {
     err() << "Usage:\n"
-             "  fb2lib --update <db.sqlite> [--threads N] [--retry-failed] [--remove-missing]\n"
-             "  fb2lib --rebuild <db.sqlite> <library-folder> [--threads N]\n"
-             "  fb2lib --import-inpx <db.sqlite> <file.inpx> <library-folder>\n"
-             "  fb2lib --verify-inpx <db.sqlite> <file.inpx> [--mark-rescan]\n"
-             "  fb2lib --vacuum <db.sqlite>\n"
-             "  fb2lib --sync-inpx <db.sqlite> [--force]  (enrich from the newest .inpx next to the library)\n"
-             "  fb2lib --genres-json            (genre names en/ru/be as JSON, for the web UI)\n"
-             "  fb2lib --send-mail --host <smtp> [--port N] [--security starttls|ssl|none] [--user U]\n"
+             "  libkeeper --update <db.sqlite> [--threads N] [--retry-failed] [--remove-missing]\n"
+             "  libkeeper --rebuild <db.sqlite> <library-folder> [--threads N]\n"
+             "  libkeeper --import-inpx <db.sqlite> <file.inpx> <library-folder>\n"
+             "  libkeeper --verify-inpx <db.sqlite> <file.inpx> [--mark-rescan]\n"
+             "  libkeeper --vacuum <db.sqlite>\n"
+             "  libkeeper --sync-inpx <db.sqlite> [--force]  (enrich from the newest .inpx next to the library)\n"
+             "  libkeeper --genres-json            (genre names en/ru/be as JSON, for the web UI)\n"
+             "  libkeeper --send-mail --host <smtp> [--port N] [--security starttls|ssl|none] [--user U]\n"
              "         --from <addr> --to <addr> [--subject S] [--convert] [--timeout SEC] <file>...\n"
-             "         (password from env FB2LIB_SMTP_PASSWORD; --convert = subject \"convert\" for PDF)\n"
-             "  fb2lib --fulltext-index <db.sqlite> [--formats pdf,djvu,...] [--threads N] [--retry-failed]\n"
+             "         (password from env LIBKEEPER_SMTP_PASSWORD; --convert = subject \"convert\" for PDF)\n"
+             "  libkeeper --fulltext-index <db.sqlite> [--formats pdf,djvu,...] [--threads N] [--retry-failed]\n"
              "         [--pdf auto|qtpdf|pdftotext]   (index file: <db>.fulltext.sqlite)\n"
-             "  fb2lib --fulltext-search <db.sqlite> <query...> [--limit N] [--per-book N] [--ids]\n"
-             "  fb2lib --catalog <db.sqlite> <out.epub|.kepub.epub|.azw3|.mobi|.fb2> [--group author|series|genre]\n"
+             "  libkeeper --fulltext-search <db.sqlite> <query...> [--limit N] [--per-book N] [--ids]\n"
+             "  libkeeper --catalog <db.sqlite> <out.epub|.kepub.epub|.azw3|.mobi|.fb2> [--group author|series|genre]\n"
              "         [--author A] [--genre G] [--title T] [--lang en|ru|be] [--limit N] [--covers] [--no-annotations]\n"
              "Output: PROGRESS <done> <total>, STAGE <name> <done> <total>, WARNING <text>,\n"
              "        DONE books=<n> files=<n> removed=<n> warnings=<n>\n";
@@ -108,7 +108,7 @@ QString stringOption(const QStringList &args, const QString &name)
     return index >= 0 && index + 1 < args.size() ? args.at(index + 1) : QString();
 }
 
-// fb2lib --send-mail ... <file>...: e-mails files (e.g. to a Kindle address) via SmtpMailer.
+// libkeeper --send-mail ... <file>...: e-mails files (e.g. to a Kindle address) via SmtpMailer.
 int sendMail(const QStringList &args)
 {
     static const QStringList valued{QStringLiteral("--host"),    QStringLiteral("--port"),    QStringLiteral("--security"),
@@ -134,7 +134,7 @@ int sendMail(const QStringList &args)
         return usage();
     }
     settings.user = stringOption(args, QStringLiteral("--user"));
-    settings.password = qEnvironmentVariable("FB2LIB_SMTP_PASSWORD");
+    settings.password = qEnvironmentVariable("LIBKEEPER_SMTP_PASSWORD", qEnvironmentVariable("FB2LIB_SMTP_PASSWORD"));
     settings.from = stringOption(args, QStringLiteral("--from"));
     settings.timeoutMs = optionValue(args, QStringLiteral("--timeout"), 60) * 1000;
     const QString to = stringOption(args, QStringLiteral("--to"));
@@ -142,7 +142,7 @@ int sendMail(const QStringList &args)
         return usage();
     }
     if (!settings.user.isEmpty() && settings.password.isEmpty()) {
-        err() << "WARNING FB2LIB_SMTP_PASSWORD is not set\n";
+        err() << "WARNING LIBKEEPER_SMTP_PASSWORD is not set\n";
     }
 
     Mail mail;
@@ -164,7 +164,7 @@ int sendMail(const QStringList &args)
     mail.subject = args.contains(QStringLiteral("--subject")) ? stringOption(args, QStringLiteral("--subject"))
                    : convert ? QStringLiteral("convert")
                              : QFileInfo(files.first()).completeBaseName();
-    mail.body = QStringLiteral("Sent by fb2lib.");
+    mail.body = QStringLiteral("Sent by libkeeper.");
     if (isKindleAddress(to) && (bytes > Kindle::kMaxMailBytes || files.size() > Kindle::kMaxAttachments)) {
         err() << "WARNING Send to Kindle accepts at most " << Kindle::kMaxAttachments << " files and 50 MB per e-mail\n";
     }
@@ -362,7 +362,7 @@ int runFullText(const QString &command, const QStringList &args)
     return 0;
 }
 
-// fb2lib --catalog <db> <out> ...: a catalog of (filtered) books as an e-book (LibraryCatalog).
+// libkeeper --catalog <db> <out> ...: a catalog of (filtered) books as an e-book (LibraryCatalog).
 int runCatalog(const QStringList &args)
 {
     QStringList params;

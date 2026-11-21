@@ -185,9 +185,9 @@ async fn format_of_rows_are_hidden_everywhere() {
         "/opds/group/1".to_owned(),
     ] {
         let x = get(&app, &uri).await.text();
-        assert!(x.contains(&format!("urn:fb2lib:book:{}<", ids["multi"])), "{uri}: {x}");
+        assert!(x.contains(&format!("urn:libkeeper:book:{}<", ids["multi"])), "{uri}: {x}");
         for h in hidden {
-            assert!(!x.contains(&format!("urn:fb2lib:book:{h}<")), "{uri} shows format_of row {h}");
+            assert!(!x.contains(&format!("urn:libkeeper:book:{h}<")), "{uri} shows format_of row {h}");
         }
     }
     let x = get(&app, "/opds/series?prefix=multi").await.text();
@@ -237,7 +237,7 @@ async fn format_filter_uses_formats() {
 
     // HTML filter offers every format and keeps the selection.
     let html = get(&app, "/?format=pdf").await.text();
-    for f in fb2lib_web::formats::ALL {
+    for f in libkeeper_web::formats::ALL {
         assert!(html.contains(&format!("<option value=\"{f}\"")), "{f}");
     }
     assert!(html.contains("<option value=\"pdf\" selected>PDF</option>"), "{html}");
@@ -423,8 +423,8 @@ async fn skip_and_filter_strategies_agree() {
         ["sort=author", "sort=new&order=desc", "sort=title&order=desc", "q=multi", "format=pdf", "lang=eo", "genre_code=comp_db", "group=1", "q=two"];
     let mut results = Vec::new();
     // SKIP_MAX: the 2 format_of rows are skipped in Rust; 1: "too many" => `format_of IS NULL` in SQL.
-    for limit in [fb2lib_web::query::SKIP_MAX, 1] {
-        fb2lib_web::query::set_skip_limit(limit);
+    for limit in [libkeeper_web::query::SKIP_MAX, 1] {
+        libkeeper_web::query::set_skip_limit(limit);
         let mut r = Vec::new();
         for query in queries {
             // Small pages so that hidden rows fall on page boundaries.
@@ -436,7 +436,7 @@ async fn skip_and_filter_strategies_agree() {
         r.push(vec![get(&app, "/api/books?total=1").await.json()["total"].as_i64().unwrap()]);
         results.push(r);
     }
-    fb2lib_web::query::set_skip_limit(fb2lib_web::query::SKIP_MAX);
+    libkeeper_web::query::set_skip_limit(libkeeper_web::query::SKIP_MAX);
     assert_eq!(results[0], results[1]);
     for r in &results[0] {
         assert!(!r.contains(&ids["multi_pdf"]) && !r.contains(&ids["two_djvu"]));

@@ -86,7 +86,7 @@ type Row = (&'static str, [&'static str; 3]);
 
 const STRINGS: &[Row] = &[
     // --- copied from src/text_catalog.cpp ---
-    ("app.title", ["fb2lib", "fb2lib", "fb2lib"]),
+    ("app.title", ["LibKeeper", "LibKeeper", "LibKeeper"]),
     ("filter.title", ["Title filter", "Фильтр по названию", "Фільтр па назве"]),
     ("filter.author", ["Author filter", "Фильтр по автору", "Фільтр па аўтары"]),
     ("filter.genre", ["Genre (type or pick)", "Жанр (введите или выберите)", "Жанр (увядзіце або абярыце)"]),
@@ -196,9 +196,9 @@ const STRINGS: &[Row] = &[
     ("web.update_failed", ["Update failed (exit code %1).", "Обновление не удалось (код %1).", "Абнаўленне не ўдалося (код %1)."]),
     ("web.update_idle", ["No update has run yet.", "Обновление ещё не запускалось.", "Абнаўленне яшчэ не запускалася."]),
     ("web.update_disabled", [
-        "Updating is disabled: configure the fb2lib binary and a password.",
-        "Обновление отключено: укажите программу fb2lib и пароль.",
-        "Абнаўленне адключана: укажыце праграму fb2lib і пароль.",
+        "Updating is disabled: configure the libkeeper binary and a password.",
+        "Обновление отключено: укажите программу libkeeper и пароль.",
+        "Абнаўленне адключана: укажыце праграму libkeeper і пароль.",
     ]),
     ("web.update_start", ["Start update", "Начать обновление", "Пачаць абнаўленне"]),
     ("web.warnings", ["Warnings", "Предупреждения", "Папярэджанні"]),

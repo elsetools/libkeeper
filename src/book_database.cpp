@@ -14,7 +14,7 @@
 #include <QSqlRecord>
 #include <QUuid>
 
-#ifdef FB2LIB_SQLITE_FUNCTIONS
+#ifdef LIBKEEPER_SQLITE_FUNCTIONS
 #include <sqlite3.h>
 #endif
 
@@ -1910,7 +1910,7 @@ QString BookDatabase::databasePath() const
 
 namespace {
 
-#ifdef FB2LIB_SQLITE_FUNCTIONS
+#ifdef LIBKEEPER_SQLITE_FUNCTIONS
 void sqliteFold(sqlite3_context *context, int argc, sqlite3_value **argv)
 {
     if (argc != 1 || sqlite3_value_type(argv[0]) == SQLITE_NULL) {
@@ -2016,7 +2016,7 @@ QJsonValue jsonOptional(const QVariant &value)
 
 bool BookDatabase::registerFunctions()
 {
-#ifndef FB2LIB_SQLITE_FUNCTIONS
+#ifndef LIBKEEPER_SQLITE_FUNCTIONS
     return false;  // Qt's SQLite may be a private copy (Windows/macOS): never touch its handle
 #else
     // The handle belongs to the SQLite inside Qt's QSQLITE plugin. Calling into it from our
@@ -2795,7 +2795,7 @@ BookDatabase::Statistics BookDatabase::statistics() const
 QJsonObject BookDatabase::exportUserData() const
 {
     QJsonObject root;
-    root.insert(QStringLiteral("format"), QStringLiteral("fb2lib-userdata"));
+    root.insert(QStringLiteral("format"), QStringLiteral("libkeeper-userdata"));
     root.insert(QStringLiteral("version"), 1);
     root.insert(QStringLiteral("exported_at"), nowIso());
     if (!isOpen()) {
@@ -2896,9 +2896,11 @@ bool BookDatabase::importUserData(const QJsonObject &data, QString *errorMessage
         setError(errorMessage, QStringLiteral("Database is not open or busy"));
         return false;
     }
-    if (data.value(QStringLiteral("format")).toString() != QStringLiteral("fb2lib-userdata")
+    // "fb2lib-userdata": backups made before the rename to LibKeeper.
+    const QString format = data.value(QStringLiteral("format")).toString();
+    if ((format != QStringLiteral("libkeeper-userdata") && format != QStringLiteral("fb2lib-userdata"))
         || data.value(QStringLiteral("version")).toInt() != 1) {
-        setError(errorMessage, QStringLiteral("Not an fb2lib user data file (format/version)"));
+        setError(errorMessage, QStringLiteral("Not a LibKeeper user data file (format/version)"));
         return false;
     }
     if (!m_database.transaction()) {

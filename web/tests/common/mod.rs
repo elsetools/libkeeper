@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::Router;
-use fb2lib_web::search_key::search_key;
-use fb2lib_web::{router, AppState, Config};
+use libkeeper_web::search_key::search_key;
+use libkeeper_web::{router, AppState, Config};
 use http_body_util::BodyExt;
 use rusqlite::{params, Connection};
 use tower::ServiceExt;
@@ -469,7 +469,7 @@ pub fn config(f: &Fixture) -> Config {
         bind: "127.0.0.1:0".parse().unwrap(),
         password: None,
         library_root: None,
-        fb2lib_bin: None,
+        libkeeper_bin: None,
         immutable: false,
         pool_size: 2,
     }

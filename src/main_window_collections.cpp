@@ -342,7 +342,7 @@ CollectionDialog::DatabaseInfo probeDatabase(const QString &path)
     if (!QFileInfo(path).isFile()) {
         return info;
     }
-    const QString connection = QStringLiteral("fb2lib_probe_%1").arg(quintptr(&info));
+    const QString connection = QStringLiteral("libkeeper_probe_%1").arg(quintptr(&info));
     {
         QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
         db.setDatabaseName(path);

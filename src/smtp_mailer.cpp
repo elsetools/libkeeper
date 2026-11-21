@@ -203,9 +203,9 @@ bool makePlan(const SmtpSettings &settings, const Mail &mail, QList<Part> *parts
     head += "Subject: " + SmtpMailer::encodeHeaderText(singleLine(mail.subject)) + "\r\n";
     const QString domain = from.section(QLatin1Char('@'), 1);
     head += "Message-ID: <" + QUuid::createUuid().toString(QUuid::WithoutBraces).toLatin1() + '@'
-            + (domain.isEmpty() ? QByteArray("fb2lib.local") : domain.toUtf8()) + ">\r\n";
+            + (domain.isEmpty() ? QByteArray("libkeeper.local") : domain.toUtf8()) + ">\r\n";
     head += "MIME-Version: 1.0\r\n";
-    head += "X-Mailer: fb2lib\r\n";
+    head += "X-Mailer: libkeeper\r\n";
 
     const QByteArray bodyUtf8 = toCrlf(mail.body.toUtf8());
     bool sevenBit = isAscii(bodyUtf8);
@@ -236,7 +236,7 @@ bool makePlan(const SmtpSettings &settings, const Mail &mail, QList<Part> *parts
         return true;
     }
 
-    const QByteArray boundary = "=_fb2lib_" + QByteArray::number(QRandomGenerator::global()->generate64(), 16)
+    const QByteArray boundary = "=_libkeeper_" + QByteArray::number(QRandomGenerator::global()->generate64(), 16)
                                 + QByteArray::number(QRandomGenerator::global()->generate64(), 16);
     head += "Content-Type: multipart/mixed;\r\n boundary=\"" + boundary + "\"\r\n\r\n";
     head += "This is a multi-part message in MIME format.\r\n";
@@ -954,7 +954,7 @@ Mail makeMail(const QString &kindleAddress, const QString &filePath, bool conver
     const QString name = attachmentName.isEmpty() ? info.fileName() : attachmentName;
     const bool pdf = info.suffix().compare(QLatin1String("pdf"), Qt::CaseInsensitive) == 0;
     mail.subject = convertPdf && pdf ? QStringLiteral("convert") : QFileInfo(name).completeBaseName();
-    mail.body = QStringLiteral("Sent by fb2lib.");
+    mail.body = QStringLiteral("Sent by libkeeper.");
     MailAttachment attachment;
     attachment.fileName = name;
     attachment.filePath = filePath;

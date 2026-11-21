@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build dist/fb2lib-<version>-x86_64.AppImage (see docs/packaging.md).
+# Build dist/libkeeper-<version>-x86_64.AppImage (see docs/packaging.md).
 #
 # Environment:
 #   QT_PREFIX      Qt installation to build against and bundle. Default: /usr (the distribution
@@ -24,7 +24,7 @@ BUNDLE_DDJVU="${BUNDLE_DDJVU:-1}"
 JOBS="${JOBS:-$(nproc)}"
 ARCH="$(uname -m)"
 
-VERSION="$(sed -nE 's/^project\(fb2lib VERSION ([0-9][0-9.]*).*/\1/p' CMakeLists.txt | head -1)"
+VERSION="$(sed -nE 's/^project\(libkeeper VERSION ([0-9][0-9.]*).*/\1/p' CMakeLists.txt | head -1)"
 [[ -n "$VERSION" ]] || { echo "cannot read project(VERSION) from CMakeLists.txt" >&2; exit 1; }
 
 # --- qmake of the chosen Qt (linuxdeploy-plugin-qt asks it for the plugin/lib dirs) ---------
@@ -38,7 +38,7 @@ done
 [[ -n "$QMAKE_BIN" ]] || { echo "no Qt 6 qmake found under QT_PREFIX=$QT_PREFIX" >&2; exit 1; }
 QT_LIBS="$("$QMAKE_BIN" -query QT_INSTALL_LIBS)"
 QT_PLUGINS="$("$QMAKE_BIN" -query QT_INSTALL_PLUGINS)"
-echo "== fb2lib $VERSION, Qt $("$QMAKE_BIN" -query QT_VERSION) from $QT_PREFIX ($QMAKE_BIN)"
+echo "== libkeeper $VERSION, Qt $("$QMAKE_BIN" -query QT_VERSION) from $QT_PREFIX ($QMAKE_BIN)"
 
 # --- tools --------------------------------------------------------------------------------
 mkdir -p "$CACHE_DIR" "$DIST_DIR"
@@ -60,13 +60,13 @@ if ! { [[ -e /dev/fuse ]] && ldconfig -p 2>/dev/null | grep -q 'libfuse\.so\.2';
     export APPIMAGE_EXTRACT_AND_RUN=1
 fi
 
-# FB2LIB_SQLITE_FUNCTIONS needs Qt's QSQLITE plugin to use the system libsqlite3 (distro Qt);
+# LIBKEEPER_SQLITE_FUNCTIONS needs Qt's QSQLITE plugin to use the system libsqlite3 (distro Qt);
 # the official Qt builds have a private SQLite copy, so switch it off for them.
 SQLITE_FUNCTIONS=OFF
 if readelf -d "$QT_PLUGINS/sqldrivers/libqsqlite.so" 2>/dev/null | grep -q 'NEEDED.*libsqlite3'; then
     SQLITE_FUNCTIONS=ON
 fi
-echo "== FB2LIB_SQLITE_FUNCTIONS=$SQLITE_FUNCTIONS"
+echo "== LIBKEEPER_SQLITE_FUNCTIONS=$SQLITE_FUNCTIONS"
 
 # --- configure + build + install -----------------------------------------------------------
 GEN_ARGS=()
@@ -76,15 +76,15 @@ cmake -S "$ROOT" -B "$BUILD_DIR" "${GEN_ARGS[@]}" \
     -DCMAKE_PREFIX_PATH="$QT_PREFIX" \
     -DCMAKE_INSTALL_PREFIX=/usr \
     -DBUILD_TESTING=OFF \
-    -DFB2LIB_SQLITE_FUNCTIONS="$SQLITE_FUNCTIONS"
-cmake --build "$BUILD_DIR" --target fb2lib --parallel "$JOBS"
+    -DLIBKEEPER_SQLITE_FUNCTIONS="$SQLITE_FUNCTIONS"
+cmake --build "$BUILD_DIR" --target libkeeper --parallel "$JOBS"
 rm -rf "$APPDIR"
 DESTDIR="$APPDIR" cmake --install "$BUILD_DIR" --strip
 # appimagetool wants a PNG as .DirIcon; with the scalable SVG present linuxdeploy would pick it.
 rm -rf "$APPDIR/usr/share/icons/hicolor/scalable"
 
-BIN="$APPDIR/usr/bin/fb2lib"
-ldd "$BIN" | grep -q 'libQt6Pdf' || echo "WARNING: fb2lib is not linked against QtPdf (PDF covers disabled)"
+BIN="$APPDIR/usr/bin/libkeeper"
+ldd "$BIN" | grep -q 'libQt6Pdf' || echo "WARNING: libkeeper is not linked against QtPdf (PDF covers disabled)"
 LINKS_NETWORK=0
 ldd "$BIN" | grep -q 'libQt6Network' && LINKS_NETWORK=1
 
@@ -97,8 +97,8 @@ if [[ "$BUNDLE_DDJVU" == 1 ]] && DDJVU="$(command -v ddjvu)"; then
 fi
 # AppRun hook: put the bundled usr/bin on PATH so QStandardPaths::findExecutable("ddjvu") sees it.
 mkdir -p "$APPDIR/apprun-hooks"
-cat > "$APPDIR/apprun-hooks/fb2lib-path.sh" <<'EOF'
-# fb2lib: bundled helper tools (ddjvu) come first on PATH.
+cat > "$APPDIR/apprun-hooks/libkeeper-path.sh" <<'EOF'
+# libkeeper: bundled helper tools (ddjvu) come first on PATH.
 export PATH="$APPDIR/usr/bin${PATH:+:$PATH}"
 EOF
 
@@ -169,14 +169,14 @@ export EXTRA_QT_PLUGINS="iconengines;platforminputcontexts"
 [[ -e "$CURATED/platformthemes/libqxdgdesktopportal.so" ]] && EXTRA_QT_PLUGINS+=";platformthemes"
 
 # --- AppDir + AppImage -------------------------------------------------------------------------
-OUT="$DIST_DIR/fb2lib-$VERSION-$ARCH.AppImage"
+OUT="$DIST_DIR/libkeeper-$VERSION-$ARCH.AppImage"
 rm -f "$OUT"
 export LINUXDEPLOY_OUTPUT_VERSION="$VERSION"
 export LDAI_OUTPUT="$OUT"          # linuxdeploy-plugin-appimage output name
 export OUTPUT="$OUT"               # older plugin-appimage releases
 "$CACHE_DIR/linuxdeploy-$ARCH.AppImage" \
     --appdir "$APPDIR" \
-    --desktop-file "$APPDIR/usr/share/applications/fb2lib.desktop" \
+    --desktop-file "$APPDIR/usr/share/applications/libkeeper.desktop" \
     "${EXTRA_EXECUTABLES[@]}" \
     --plugin qt \
     --output appimage

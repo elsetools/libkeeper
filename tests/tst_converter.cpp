@@ -1157,17 +1157,17 @@ void TestConverter::calibre_readsOutputs()
     QVERIFY2(!output.contains(QStringLiteral("Traceback")), qPrintable(output.right(2000)));
 }
 
-// Manual check on real books: FB2LIB_CONVERTER_SAMPLES="a.fb2|b.zip|..." (zip: every .fb2 inside,
-// up to FB2LIB_CONVERTER_LIMIT books), FB2LIB_CONVERTER_OUT=<folder> keeps the outputs.
+// Manual check on real books: LIBKEEPER_CONVERTER_SAMPLES="a.fb2|b.zip|..." (zip: every .fb2 inside,
+// up to LIBKEEPER_CONVERTER_LIMIT books), LIBKEEPER_CONVERTER_OUT=<folder> keeps the outputs.
 void TestConverter::realBooks()
 {
-    const QString samples = qEnvironmentVariable("FB2LIB_CONVERTER_SAMPLES");
+    const QString samples = qEnvironmentVariable("LIBKEEPER_CONVERTER_SAMPLES");
     if (samples.isEmpty()) {
-        QSKIP("FB2LIB_CONVERTER_SAMPLES is not set");
+        QSKIP("LIBKEEPER_CONVERTER_SAMPLES is not set");
     }
-    const int limit = qEnvironmentVariableIsSet("FB2LIB_CONVERTER_LIMIT") ? qEnvironmentVariableIntValue("FB2LIB_CONVERTER_LIMIT") : 5;
+    const int limit = qEnvironmentVariableIsSet("LIBKEEPER_CONVERTER_LIMIT") ? qEnvironmentVariableIntValue("LIBKEEPER_CONVERTER_LIMIT") : 5;
     QTemporaryDir tmp;
-    const QString outDir = qEnvironmentVariableIsSet("FB2LIB_CONVERTER_OUT") ? qEnvironmentVariable("FB2LIB_CONVERTER_OUT") : tmp.path();
+    const QString outDir = qEnvironmentVariableIsSet("LIBKEEPER_CONVERTER_OUT") ? qEnvironmentVariable("LIBKEEPER_CONVERTER_OUT") : tmp.path();
     QDir().mkpath(outDir);
     QList<QPair<QString, QByteArray>> books;
     for (const QString &path : samples.split(QLatin1Char('|'), Qt::SkipEmptyParts)) {
@@ -1206,7 +1206,7 @@ void TestConverter::realBooks()
         }
     }
     for (const auto &book : books) {
-        if (qEnvironmentVariableIsSet("FB2LIB_CONVERTER_OUT")) {
+        if (qEnvironmentVariableIsSet("LIBKEEPER_CONVERTER_OUT")) {
             if (!book.first.contains(QLatin1Char('.'))) {
                 writeBytes(QDir(outDir).filePath(book.first + QStringLiteral(".fb2")), book.second);
             }

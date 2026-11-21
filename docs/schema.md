@@ -1,4 +1,4 @@
-# fb2lib SQLite schema — contract (schemaVersion 5)
+# LibKeeper SQLite schema — contract (schemaVersion 5)
 
 The desktop app (C++/Qt) is the only **writer**. Other programs (the Rust web server in
 `web/`) must open the database **read-only** and must refuse to run if
@@ -159,7 +159,7 @@ are deleted or updated (`books_ai`, `books_ad`, `books_au`). Readers never need 
 
 | key | meaning |
 |---|---|
-| `schemaVersion` | `5` (the desktop app migrates 3 → 4 → 5 in place when it opens a database; `fb2lib-web` accepts only `5`) |
+| `schemaVersion` | `5` (the desktop app migrates 3 → 4 → 5 in place when it opens a database; `libkeeper-web` accepts only `5`) |
 | `absoluteLibraryPath` | library root folder; `archive_path` is relative to it. Moving the library = changing this value |
 | `inpxPath` | INPX catalog used for enrichment (relative to the library root or absolute), optional |
 | `inpxSignature` | `<size>:<mtime>` of the INPX last applied |
@@ -204,7 +204,7 @@ groups, OPDS feeds, "new arrivals" and statistics. The set is small (empty for a
 and readable from the partial index (`SELECT id FROM books WHERE format_of IS NOT NULL`), so
 readers should not slow down the big sorted scans for it. Measured on 471k books (author-sorted
 page, full sort ≈ 60 ms): `b.format_of IS NULL` costs ≈ +10 ms, `b.id NOT IN (SELECT id ...)`
-≈ +35 ms. What the desktop app and `fb2lib-web` do instead:
+≈ +35 ms. What the desktop app and `libkeeper-web` do instead:
 
 - set empty → no condition at all;
 - small set → load the ids, fetch `LIMIT n + <set size>` rows and skip those ids while reading;
@@ -294,12 +294,12 @@ Every sort ends with `id` in the same direction, so pagination is stable.
 ## Headless CLI (desktop binary)
 
 ```
-fb2lib --update <db.sqlite> [--threads N] [--retry-failed] [--remove-missing]
-fb2lib --rebuild <db.sqlite> <library-folder> [--threads N]
-fb2lib --import-inpx <db.sqlite> <file.inpx> <library-folder>
-fb2lib --verify-inpx <db.sqlite> <file.inpx>
-fb2lib --vacuum <db.sqlite>
-fb2lib --sync-inpx <db.sqlite> [--force]
+libkeeper --update <db.sqlite> [--threads N] [--retry-failed] [--remove-missing]
+libkeeper --rebuild <db.sqlite> <library-folder> [--threads N]
+libkeeper --import-inpx <db.sqlite> <file.inpx> <library-folder>
+libkeeper --verify-inpx <db.sqlite> <file.inpx>
+libkeeper --vacuum <db.sqlite>
+libkeeper --sync-inpx <db.sqlite> [--force]
 ```
 
 Output is line-based on stdout: `PROGRESS <processed> <total>` during the scan, then

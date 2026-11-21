@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-  Build fb2lib for Windows: Release build, windeployqt, dist\fb2lib-<ver>-windows-<toolchain>-x64.zip
-  and (if Inno Setup's ISCC.exe is found) dist\fb2lib-<ver>-setup-<toolchain>-x64.exe.
+  Build libkeeper for Windows: Release build, windeployqt, dist\libkeeper-<ver>-windows-<toolchain>-x64.zip
+  and (if Inno Setup's ISCC.exe is found) dist\libkeeper-<ver>-setup-<toolchain>-x64.exe.
   See docs/packaging.md.
 
 .PARAMETER Toolchain
@@ -42,7 +42,7 @@ $Dist = Join-Path $Root 'dist'
 New-Item -ItemType Directory -Force -Path $BuildDir, $Dist | Out-Null
 
 $cmakeLists = Get-Content (Join-Path $Root 'CMakeLists.txt') -Raw
-if ($cmakeLists -notmatch 'project\(fb2lib VERSION ([0-9.]+)') { throw 'cannot read project(VERSION)' }
+if ($cmakeLists -notmatch 'project\(libkeeper VERSION ([0-9.]+)') { throw 'cannot read project(VERSION)' }
 $Version = $Matches[1]
 
 function Invoke-Checked([string] $exe, [string[]] $arguments) {
@@ -63,7 +63,7 @@ if (-not $QtDir -or -not (Test-Path "$QtDir\bin\windeployqt.exe")) {
     throw "Qt kit not found; pass -QtDir C:\Qt\6.x.y\$(if ($Toolchain -eq 'msvc') {'msvc2022_64'} else {'mingw_64'})"
 }
 $QtToolsDir = Resolve-Path "$QtDir\..\..\Tools" -ErrorAction SilentlyContinue
-Write-Host "== fb2lib $Version, Qt kit $QtDir, toolchain $Toolchain"
+Write-Host "== libkeeper $Version, Qt kit $QtDir, toolchain $Toolchain"
 
 # --- compiler environment --------------------------------------------------------------------
 if ($Toolchain -eq 'msvc') {
@@ -98,7 +98,7 @@ if (-not (Get-Command cmake.exe -ErrorAction SilentlyContinue)) {
 # --- zlib ------------------------------------------------------------------------------------
 # Qt's own zlib copy is internal (not exported to CMake), so zlib comes from vcpkg or ZlibRoot.
 # SQLite needs nothing: the official Qt QSQLITE plugin contains SQLite, and
-# FB2LIB_SQLITE_FUNCTIONS is OFF on Windows (see CMakeLists.txt).
+# LIBKEEPER_SQLITE_FUNCTIONS is OFF on Windows (see CMakeLists.txt).
 $cmakeArgs = @('-S', $Root, '-B', $BuildDir, '-G', 'Ninja',
     '-DCMAKE_BUILD_TYPE=Release', "-DCMAKE_PREFIX_PATH=$QtDir", '-DBUILD_TESTING=OFF')
 $ZlibDllDirs = @()
@@ -118,8 +118,8 @@ if ($ZlibRoot) {
 
 # --- build + install ------------------------------------------------------------------------------
 Invoke-Checked cmake $cmakeArgs
-Invoke-Checked cmake @('--build', $BuildDir, '--target', 'fb2lib', 'fb2lib-cli', '--parallel')
-$Stage = Join-Path $BuildDir 'stage\fb2lib'
+Invoke-Checked cmake @('--build', $BuildDir, '--target', 'libkeeper', 'libkeeper-cli', '--parallel')
+$Stage = Join-Path $BuildDir 'stage\libkeeper'
 if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
 Invoke-Checked cmake @('--install', $BuildDir, '--prefix', $Stage)
 
@@ -129,7 +129,7 @@ Invoke-Checked cmake @('--install', $BuildDir, '--prefix', $Stage)
 # networkinformation, iconengines. Unused SQL drivers are excluded.
 $deployArgs = @('--release', '--compiler-runtime', '--no-system-d3d-compiler', '--no-opengl-sw',
     '--exclude-plugins', 'qsqlodbc,qsqlpsql,qsqlmimer,qsqlibase,qsqloci,qsqldb2,qsqlmysql',
-    '--dir', $Stage, "$Stage\fb2lib.exe")
+    '--dir', $Stage, "$Stage\libkeeper.exe")
 Invoke-Checked "$QtDir\bin\windeployqt.exe" $deployArgs
 foreach ($dir in $ZlibDllDirs) {
     Get-ChildItem $dir -Filter '*.dll' -ErrorAction SilentlyContinue |
@@ -149,10 +149,10 @@ if (-not (Test-Path "$Stage\Qt6Pdf.dll")) { Write-Warning 'Qt6Pdf.dll missing (n
 Copy-Item (Join-Path $Root 'LICENSE') $Stage -ErrorAction SilentlyContinue
 
 # Smoke test: the console twin must start and print its usage.
-& "$Stage\fb2lib-cli.exe" --help | Select-Object -First 1
+& "$Stage\libkeeper-cli.exe" --help | Select-Object -First 1
 
 # --- zip ----------------------------------------------------------------------------------------
-$Zip = Join-Path $Dist "fb2lib-$Version-windows-$Toolchain-x64.zip"
+$Zip = Join-Path $Dist "libkeeper-$Version-windows-$Toolchain-x64.zip"
 if (Test-Path $Zip) { Remove-Item $Zip }
 Compress-Archive -Path $Stage -DestinationPath $Zip
 Write-Host "== built $Zip"
@@ -167,7 +167,7 @@ if (-not $NoInstaller) {
     }
     if ($iscc) {
         Invoke-Checked $iscc @("/DAppVersion=$Version", "/DSourceDir=$Stage", "/DOutputDir=$Dist",
-            "/DToolchain=$Toolchain", "/DRepoRoot=$Root", (Join-Path $PSScriptRoot 'fb2lib.iss'))
+            "/DToolchain=$Toolchain", "/DRepoRoot=$Root", (Join-Path $PSScriptRoot 'libkeeper.iss'))
     } else {
         Write-Host '== Inno Setup (ISCC.exe) not found: installer skipped'
     }

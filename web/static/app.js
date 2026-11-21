@@ -1,4 +1,4 @@
-// fb2lib-web: selection counter and "select all". No inline scripts (CSP: script-src 'self').
+// libkeeper-web: selection counter and "select all". No inline scripts (CSP: script-src 'self').
 (function () {
   "use strict";
   function boxes() { return document.querySelectorAll('#rows input[name="ids"]'); }

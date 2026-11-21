@@ -8,8 +8,8 @@ use axum::extract::ConnectInfo;
 use axum::http::{header, Request, StatusCode};
 use base64::Engine;
 use common::*;
-use fb2lib_web::query::{query_books_with_plan, BookParams, Cursor, Plan};
-use fb2lib_web::{router, AppState};
+use libkeeper_web::query::{query_books_with_plan, BookParams, Cursor, Plan};
+use libkeeper_web::{router, AppState};
 
 // ---------- startup / schema ----------
 
@@ -31,7 +31,7 @@ async fn older_schemas_ask_to_open_in_desktop_app() {
     for v in ["6", "x"] {
         let f = fixture_with(Opts { schema_version: v, ..Default::default() });
         let err = AppState::new(config(&f)).err().expect("must refuse an unknown schemaVersion").to_string();
-        assert!(err.contains("unsupported fb2lib schemaVersion"), "{err}");
+        assert!(err.contains("unsupported libkeeper schemaVersion"), "{err}");
     }
     let f = fixture_with(Opts { schema_version: " 5 ", ..Default::default() });
     assert!(AppState::new(config(&f)).is_ok());
@@ -191,7 +191,7 @@ async fn filters_fts_and_like_agree() {
             loop {
                 let a = query_books_with_plan(&conn, &page, true, Plan::Scan).unwrap();
                 let b = query_books_with_plan(&conn, &page, true, Plan::Set).unwrap();
-                let ids = |p: &fb2lib_web::query::BookPage| p.books.iter().map(|b| b.id).collect::<Vec<_>>();
+                let ids = |p: &libkeeper_web::query::BookPage| p.books.iter().map(|b| b.id).collect::<Vec<_>>();
                 assert_eq!(ids(&a), ids(&b), "plans differ: {query} sort={sort}");
                 assert_eq!(a.next, b.next);
                 match a.next {
@@ -688,7 +688,7 @@ async fn html_ui() {
 
 fn fake_cli(f: &Fixture, body: &str) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
-    let p = f.dir.path().join("fake-fb2lib");
+    let p = f.dir.path().join("fake-libkeeper");
     std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     p
@@ -720,7 +720,7 @@ async fn update_runs_cli_and_reports_progress() {
     );
     let mut c = config(&f);
     c.password = Some("pw".into());
-    c.fb2lib_bin = Some(bin);
+    c.libkeeper_bin = Some(bin);
     let app = router(AppState::new(c).unwrap());
     let auth = basic("pw");
 
@@ -762,7 +762,7 @@ async fn update_failure_and_disabled() {
     let bin = fake_cli(&f, "echo 'error: cannot open db' >&2\nexit 3");
     let mut c = config(&f);
     c.password = Some("pw".into());
-    c.fb2lib_bin = Some(bin.clone());
+    c.libkeeper_bin = Some(bin.clone());
     let app = router(AppState::new(c).unwrap());
     let auth = basic("pw");
     let r = send(&app, Request::post("/api/update").header(header::AUTHORIZATION, &auth).body(Body::empty()).unwrap()).await;
@@ -774,7 +774,7 @@ async fn update_failure_and_disabled() {
 
     // Without a password the update action is disabled even if the binary is configured.
     let mut c = config(&f);
-    c.fb2lib_bin = Some(bin);
+    c.libkeeper_bin = Some(bin);
     let app = router(AppState::new(c).unwrap());
     let r = send(&app, Request::post("/api/update").body(Body::empty()).unwrap()).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);

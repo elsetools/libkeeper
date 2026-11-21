@@ -448,9 +448,9 @@ void TestCatalog::convertToEpubAndAzw3()
     QVERIFY2(!azw3.isEmpty(), qPrintable(error));
     QCOMPARE(azw3.mid(60, 8), QByteArray("BOOKMOBI"));
 
-    // FB2LIB_CATALOG_DUMP=<dir>: keep the outputs for a look in a reader / Calibre.
-    if (!qEnvironmentVariableIsEmpty("FB2LIB_CATALOG_DUMP")) {
-        const QString dir = qEnvironmentVariable("FB2LIB_CATALOG_DUMP");
+    // LIBKEEPER_CATALOG_DUMP=<dir>: keep the outputs for a look in a reader / Calibre.
+    if (!qEnvironmentVariableIsEmpty("LIBKEEPER_CATALOG_DUMP")) {
+        const QString dir = qEnvironmentVariable("LIBKEEPER_CATALOG_DUMP");
         for (const auto &[name, bytes] : {std::pair{"catalog.fb2", fb2}, std::pair{"catalog.epub", epub},
                                           std::pair{"catalog.azw3", azw3}}) {
             QFile file(dir + QLatin1Char('/') + QLatin1String(name));

@@ -1,6 +1,6 @@
-# fb2lib-web — read-only web interface and OPDS catalog
+# libkeeper-web — read-only web interface and OPDS catalog
 
-`web/` is a Rust (axum + tokio + rusqlite) server that browses an fb2lib database and serves
+`web/` is a Rust (axum + tokio + rusqlite) server that browses an libkeeper database and serves
 books from the library folder. The desktop app stays the only writer; the server opens the
 database read-only (`file:...?mode=ro`, `SQLITE_OPEN_READ_ONLY`, `PRAGMA query_only=1`) and
 follows the contract in [`schema.md`](schema.md). It refuses to start unless
@@ -12,21 +12,21 @@ once in the desktop app, which upgrades them in place.
 ```sh
 cd web
 cargo build --release
-./target/release/fb2lib-web --db ~/fb2lib.sqlite                # http://127.0.0.1:8080
-./target/release/fb2lib-web --config deploy/fb2lib-web.example.toml
+./target/release/libkeeper-web --db ~/libkeeper.sqlite                # http://127.0.0.1:8080
+./target/release/libkeeper-web --config deploy/libkeeper-web.example.toml
 ```
 
 | option | env | TOML | default |
 | --- | --- | --- | --- |
-| `--db PATH` | `FB2LIB_DB` | `db` | required |
-| `--bind IP:PORT` | `FB2LIB_BIND` | `bind` | `127.0.0.1:8080` |
-| `--password PW` | `FB2LIB_PASSWORD` | `password` | none |
-| `--password-file F` | `FB2LIB_PASSWORD_FILE` | `password_file` | none |
-| `--library-root DIR` | `FB2LIB_LIBRARY_ROOT` | `library_root` | `settings.absoluteLibraryPath` |
-| `--fb2lib-bin PATH` | `FB2LIB_BIN` | `fb2lib_bin` | none (update disabled) |
-| `--immutable` | `FB2LIB_IMMUTABLE` | `immutable` | false |
-| `--pool-size N` | `FB2LIB_POOL_SIZE` | `pool_size` | 8 |
-| `--config FILE` | `FB2LIB_CONFIG` | | none |
+| `--db PATH` | `LIBKEEPER_DB` | `db` | required |
+| `--bind IP:PORT` | `LIBKEEPER_BIND` | `bind` | `127.0.0.1:8080` |
+| `--password PW` | `LIBKEEPER_PASSWORD` | `password` | none |
+| `--password-file F` | `LIBKEEPER_PASSWORD_FILE` | `password_file` | none |
+| `--library-root DIR` | `LIBKEEPER_LIBRARY_ROOT` | `library_root` | `settings.absoluteLibraryPath` |
+| `--libkeeper-bin PATH` | `LIBKEEPER_BIN` | `libkeeper_bin` | none (update disabled) |
+| `--immutable` | `LIBKEEPER_IMMUTABLE` | `immutable` | false |
+| `--pool-size N` | `LIBKEEPER_POOL_SIZE` | `pool_size` | 8 |
+| `--config FILE` | `LIBKEEPER_CONFIG` | | none |
 
 CLI/env values override the TOML file. Logging: `RUST_LOG=debug`.
 
@@ -55,7 +55,7 @@ CLI/env values override the TOML file. Logging: `RUST_LOG=debug`.
 | `GET /api/genres`, `/api/languages` | facet counts (`book_genres`, `language_lc`); cached until `lastScan` changes (max 10 min) |
 | `GET /api/authors?prefix=&limit=` | authors by `name_lc` prefix, with book counts |
 | `GET /api/series?prefix=&limit=` | series by prefix, with book counts |
-| `GET /api/update`, `POST /api/update` | update status / start `fb2lib --update` (see W10) |
+| `GET /api/update`, `POST /api/update` | update status / start `libkeeper --update` (see W10) |
 | `GET /opds` … | OPDS 1.2 catalog (below) |
 | `GET /`, `/rows`, `/book/{id}`, `/groups`, `/login`, `/update`, `/lang/{en,ru,be}` | HTML UI |
 
@@ -153,8 +153,8 @@ With a password set, OPDS readers use HTTP Basic auth (any user name).
 
 ## Update from the browser (W10)
 
-Configure `fb2lib_bin` **and** a password. `/update` (or `POST /api/update` with form fields
-`retry_failed=1`, `remove_missing=1`) runs `fb2lib --update <db> [--retry-failed]
+Configure `libkeeper_bin` **and** a password. `/update` (or `POST /api/update` with form fields
+`retry_failed=1`, `remove_missing=1`) runs `libkeeper --update <db> [--retry-failed]
 [--remove-missing]`. Only one run at a time (`409` otherwise). `GET /api/update` returns
 `phase` (`idle|running|done|failed`), `processed`/`total` from `PROGRESS`, the `DONE`
 summary, `WARNING` lines (first 200, plus a count), other output lines and the exit code; the
@@ -172,27 +172,27 @@ in the desktop app). en/ru/be
 (cookie `ui_lang`, else `Accept-Language`). Strings shared with the desktop app are copied
 from `src/text_catalog.cpp` into `web/src/i18n.rs`. `tests/contract.rs` fails if any shared key's wording
 drifts from the catalog. Genre names and categories come from `docs/genres.json` (output of
-`fb2lib --genres-json`), embedded at compile time. They appear in the genre column, the book
+`libkeeper --genres-json`), embedded at compile time. They appear in the genre column, the book
 page, the grouped genre drop-down, OPDS genre feeds and entry categories, and `/api/genres`,
 which returns `code`, `name`, `category` and `count`, localized via `?lang=` or cookie/Accept-Language.
 Unknown codes and free-text genres are shown unchanged. Layout adapts to phone width.
 
 ## Packaging
 
-* systemd: [`web/deploy/fb2lib-web.service`](../web/deploy/fb2lib-web.service) with
-  [`fb2lib-web.example.toml`](../web/deploy/fb2lib-web.example.toml).
+* systemd: [`web/deploy/libkeeper-web.service`](../web/deploy/libkeeper-web.service) with
+  [`libkeeper-web.example.toml`](../web/deploy/libkeeper-web.example.toml).
 * Docker (DB and library mounted read-only):
 
   ```sh
-  docker build -f web/Dockerfile -t fb2lib-web .   # repo root: needs docs/genres.json
+  docker build -f web/Dockerfile -t libkeeper-web .   # repo root: needs docs/genres.json
   docker run -d -p 8080:8080 \
-    -v /var/lib/fb2lib:/data:ro -v /media/library:/library:ro \
-    -e FB2LIB_DB=/data/fb2lib.sqlite -e FB2LIB_PASSWORD=change-me -e FB2LIB_IMMUTABLE=1 \
-    fb2lib-web
+    -v /var/lib/libkeeper:/data:ro -v /media/library:/library:ro \
+    -e LIBKEEPER_DB=/data/libkeeper.sqlite -e LIBKEEPER_PASSWORD=change-me -e LIBKEEPER_IMMUTABLE=1 \
+    libkeeper-web
   ```
 
-  The image listens on `0.0.0.0:8080`, so a password is mandatory. `FB2LIB_LIBRARY_ROOT`
-  defaults to `/library`. With `:ro` on `/data`, use `FB2LIB_IMMUTABLE=1` (restart the
+  The image listens on `0.0.0.0:8080`, so a password is mandatory. `LIBKEEPER_LIBRARY_ROOT`
+  defaults to `/library`. With `:ro` on `/data`, use `LIBKEEPER_IMMUTABLE=1` (restart the
   container after desktop updates) or mount `/data` read-write.
 
 ### ARM64 (Raspberry Pi, NAS)
@@ -210,7 +210,7 @@ cargo build --release --target aarch64-unknown-linux-gnu
 Alternatives: `cargo install cross && cross build --release --target aarch64-unknown-linux-gnu`
 (Docker-based, no local toolchain), a static binary with `--target aarch64-unknown-linux-musl`
 via `cross`, or a multi-arch image with
-`docker buildx build --platform linux/amd64,linux/arm64 -f web/Dockerfile -t fb2lib-web .`. For CI, a
+`docker buildx build --platform linux/amd64,linux/arm64 -f web/Dockerfile -t libkeeper-web .`. For CI, a
 matrix job running `cross build` for `aarch64-unknown-linux-gnu` covers W8.
 
 ## Tests
@@ -233,4 +233,4 @@ cargo test --release --test perf -- --ignored --nocapture   # 471k-row timing ru
   `1006.zip` → `1006.fb2`, then drives the router with `tower::ServiceExt::oneshot`: every sort ×
   order × page size against a plain `ORDER BY`, filters with FTS on and off, byte-identical
   downloads, path traversal/symlink rejection, OPDS well-formedness, auth, rate limit, CSRF,
-  i18n, and the update runner with a fake `fb2lib` script.
+  i18n, and the update runner with a fake `libkeeper` script.
