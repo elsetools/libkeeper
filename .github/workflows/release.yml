@@ -1,6 +1,7 @@
 # Builds the Linux AppImage, Windows zip/installer and macOS dmg with the scripts in packaging/
 # (see docs/packaging.md). Runs on version tags (v*) and manually; a tag run also creates a
 # draft GitHub release with the three packages attached.
+# Manual run: Actions → release → Run workflow, or `gh workflow run release.yml -R elsetools/libkeeper`.
 name: release
 
 on:
