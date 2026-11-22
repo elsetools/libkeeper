@@ -3,7 +3,6 @@
 /build-*/
 
 # local data / sample libraries (large, machine-specific)
-/belarus/
 /export/
 *.fb2
 *.zip
