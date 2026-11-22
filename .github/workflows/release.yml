@@ -17,7 +17,7 @@ jobs:
     # Oldest supported runner → oldest glibc baseline → the AppImage runs on most distros.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: System packages
         run: |
@@ -47,7 +47,7 @@ jobs:
           dist/*.AppImage --help || test $? -eq 2
           QT_QPA_PLATFORM=offscreen timeout 5 dist/*.AppImage || test $? -eq 124
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: libkeeper-linux-x86_64
           path: dist/*.AppImage
@@ -56,7 +56,7 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: jurplel/install-qt-action@v4
         with:
@@ -76,7 +76,7 @@ jobs:
         # VCPKG_INSTALLATION_ROOT (C:\vcpkg) is preinstalled on the runner and provides zlib.
         run: ./packaging/windows/build-windows.ps1 -Toolchain msvc -QtDir "$env:QT_ROOT_DIR"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: libkeeper-windows-x64
           path: |
@@ -87,7 +87,7 @@ jobs:
   macos:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: jurplel/install-qt-action@v4
         with:
@@ -110,7 +110,7 @@ jobs:
           CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
         run: packaging/macos/build-macos.sh
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: libkeeper-macos-universal
           path: dist/*.dmg
@@ -123,11 +123,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           draft: true
           files: artifacts/*
