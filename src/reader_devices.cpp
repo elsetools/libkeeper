@@ -456,8 +456,8 @@ QList<UsbReader> usbReadersAt(const QString &sysfsRoot, const QString &mountsFil
         bool massStorage = false;
         bool mtp = false;
         const QDir device(folder);
-        for (const QString &interface : device.entryList({entry + QStringLiteral(":*")}, QDir::Dirs | QDir::NoDotAndDotDot)) {
-            const QString interfaceFolder = device.filePath(interface);
+        for (const QString &interfaceName : device.entryList({entry + QStringLiteral(":*")}, QDir::Dirs | QDir::NoDotAndDotDot)) {
+            const QString interfaceFolder = device.filePath(interfaceName);
             const QString interfaceClass = readSysfs(interfaceFolder, "bInterfaceClass").toLower();
             if (interfaceClass == QStringLiteral("08")) {
                 massStorage = true;
