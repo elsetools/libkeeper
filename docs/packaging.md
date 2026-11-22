@@ -115,8 +115,8 @@ QT_QPA_PLATFORM=offscreen QT_DEBUG_PLUGINS=1 timeout 5 dist/libkeeper-*.AppImage
 dist/libkeeper-*.AppImage --appimage-extract           # inspect squashfs-root/
 ```
 
-Note that the app keeps its settings in `sttings.ini` in the **current working directory**;
-run tests from a scratch directory.
+Note that a `settings.ini` (or the old misspelled `sttings.ini`) in the **current working directory** is used
+instead of the per-user settings; run tests from a scratch directory or set `LIBKEEPER_SETTINGS`.
 
 ## Windows
 
@@ -173,11 +173,9 @@ right-click → Open the first time) — then a compressed dmg with an `/Applica
 Qt (the online-installer kit is; Homebrew's is not). zlib comes from the SDK; SQLite from Qt.
 
 Caveats: apps started from Finder get a minimal `PATH`, so a Homebrew `ddjvu` is not found
-(DjVu covers missing unless libkeeper is started from a terminal); and the working directory is
-`/`, so `sttings.ini` cannot be written — settings do not persist until the app stores them in
-a standard location (e.g. `QStandardPaths::AppConfigLocation`). The same applies, less severely,
-on Linux (AppImage started from a launcher writes `~/sttings.ini`) and Windows (handled by the
-installer's working directory).
+(DjVu covers missing unless libkeeper is started from a terminal); settings are stored in the
+per-user config folder (`QStandardPaths::AppConfigLocation`), so the working directory (`/` from
+Finder) does not matter.
 
 ## CI: `.github/workflows/release.yml`
 

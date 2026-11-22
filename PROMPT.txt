@@ -95,7 +95,7 @@ Functional Requirements
   - applies template and avoids name collisions
 
 2. Settings
-Store in `QSettings` (file `sttings.ini`):
+Store in `QSettings` (file `settings.ini`):
 - export folder
 - export filename template (`%author/%title_%year.fb2` etc, supporting `%author`, `%title`, `%year`, `%genre`, `%series`)
 - collection name

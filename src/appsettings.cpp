@@ -8,7 +8,7 @@
 
 namespace {
 
-// "sttings.ini" in the working directory (portable / development setups) when it exists,
+// "settings.ini" in the working directory (portable / development setups) when it exists,
 // LIBKEEPER_SETTINGS when set; otherwise the per-user config folder, so an AppImage, a macOS
 // bundle started from Finder or an installed Windows app keep their settings.
 // Before the rename to LibKeeper the app was "fb2lib": its settings are copied over once.
@@ -40,12 +40,21 @@ QString settingsFilePath()
     if (!explicitPath.isEmpty()) {
         return explicitPath;
     }
-    if (QFileInfo::exists(QStringLiteral("sttings.ini"))) {
-        return QStringLiteral("sttings.ini");
+    // Portable settings file in the working directory. Older versions spelled it "sttings.ini"
+    // (a typo); such a file is renamed once.
+    const QString portable = QStringLiteral("settings.ini");
+    const QString misspelled = QStringLiteral("sttings.ini");
+    if (!QFileInfo::exists(portable) && QFileInfo::exists(misspelled)) {
+        if (!QFile::rename(misspelled, portable)) {
+            return misspelled;
+        }
+    }
+    if (QFileInfo::exists(portable)) {
+        return portable;
     }
     const QString folder = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
     if (folder.isEmpty()) {
-        return QStringLiteral("sttings.ini");
+        return portable;
     }
     QDir().mkpath(folder);
     const QString path = QDir(folder).filePath(QStringLiteral("settings.ini"));

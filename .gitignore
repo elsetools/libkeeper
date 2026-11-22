@@ -12,6 +12,7 @@
 *.sqlite-shm
 
 # runtime settings written by the app (contain local paths)
+/settings.ini
 /sttings.ini
 
 # editors

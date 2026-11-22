@@ -45,8 +45,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
-; libkeeper keeps its settings (sttings.ini) in the working directory, which must be writable:
-; Program Files is not, so the shortcuts start it in %LOCALAPPDATA%\libkeeper.
+; Settings live in the per-user config folder; the shortcuts start the app in %LOCALAPPDATA%\libkeeper
+; (writable, unlike Program Files) so relative paths and a portable settings.ini there still work.
 [Dirs]
 Name: "{localappdata}\libkeeper"
 
