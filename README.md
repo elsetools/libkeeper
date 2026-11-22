@@ -10,7 +10,8 @@ Interface in English, Russian and Belarusian.
 
 ## Features
 
-**Library**
+### Library
+
 - Indexes FB2, EPUB, PDF, DjVu, MOBI, AZW3, RTF, DOC, DOCX and CHM — loose or inside zip archives
   (nested zips too). Reads embedded metadata and covers; falls back to "Author - Title - Year" file
   names.
@@ -22,19 +23,22 @@ Interface in English, Russian and Belarusian.
 - Several **collections** (each with its own database and folder), shown one at a time or together.
 - One book in several formats is one row; duplicates and identical files are detected.
 
-**Finding books**
+### Finding books
+
 - Search everything at once (`пуш евг` → «Евгений Онегин»), or filter by author, title, series,
   genre (translated genre names), language, year published / added, format, rating, read state,
   folder, annotation and keywords.
 - Saved searches, "new arrivals", groups (Favorites and your own).
 - Full-text search inside PDF and DjVu text layers (separate index).
 
-**Your data**
+### Your data
+
 - Ratings, read marks, notes and groups survive rescans and full rebuilds; JSON backup / restore.
 - Edit book details, rename or merge authors and series; corrections are re-applied after rescans and
   can be written into exported FB2 files.
 
-**Reading and devices**
+### Reading and devices
+
 - Open in the system reader or a command per format.
 - Export with a file-name template, as `.fb2`, `.fb2.zip`, or converted with the **built-in
   converter** to EPUB 3, KEPUB (Kobo), AZW3 or MOBI (Kindle) — no Calibre needed (Calibre's
@@ -44,7 +48,10 @@ Interface in English, Russian and Belarusian.
   calibre): status, send marked books in the format each device wants.
 - Library catalog as an e-book (by author, series or genre, with covers and annotations).
 
-**Web and OPDS** (`web/`, see [docs/web.md](docs/web.md))
+### Web and OPDS
+
+See [docs/web.md](docs/web.md); the server is in `web/`.
+
 - Browse and download from a browser or an OPDS reader app (KOReader, PocketBook, FBReader…).
 - Read-only: the desktop app stays the only writer. Password required when not on localhost.
 - Can start a library update through the desktop app's command line.
@@ -54,12 +61,13 @@ Interface in English, Russian and Belarusian.
 Packages are on the [Releases](https://github.com/elsetools/libkeeper/releases) page:
 
 | System | File |
-|---|---|
+| --- | --- |
 | Windows 10/11 (x64) | `libkeeper-<version>-setup-msvc-x64.exe` (installer) or `…-windows-msvc-x64.zip` (unzip and run) |
 | macOS 12+ (Apple Silicon and Intel) | `libkeeper-<version>-macos-universal.dmg` |
 | Linux (x86_64) | `libkeeper-<version>-x86_64.AppImage` — `chmod +x` and run |
 
 The packages are not code-signed yet:
+
 - **Windows:** SmartScreen says "Windows protected your PC" → *More info* → *Run anyway*.
 - **macOS:** the first time, right-click the app → *Open* → *Open*.
 
@@ -118,8 +126,8 @@ and by the [release workflow](.github/workflows/release.yml), which runs on vers
 
 ## Documentation
 
-| | |
-|---|---|
+| Document | Contents |
+| --- | --- |
 | [docs/TASKS.md](docs/TASKS.md) | what is done, measurements, ideas and open items |
 | [docs/schema.md](docs/schema.md) | database schema (the contract between the app and the web server) |
 | [docs/web.md](docs/web.md) | web interface and OPDS: options, deployment, Docker |
