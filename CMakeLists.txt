@@ -13,6 +13,15 @@ find_package(Qt6 REQUIRED COMPONENTS Gui Widgets Sql Network Concurrent Test)
 find_package(ZLIB REQUIRED)
 # QtPdf (optional): PDF covers and a metadata fallback for damaged / encrypted PDFs.
 find_package(Qt6 OPTIONAL_COMPONENTS Pdf)
+# Qt 6.8's OpenGL lookup still links Apple's AGL framework, which the Xcode 26 SDK no longer has
+# ("ld: framework 'AGL' not found"). Nothing here uses AGL, so drop it.
+if(APPLE AND TARGET WrapOpenGL::WrapOpenGL)
+    get_target_property(_libkeeper_gl_libs WrapOpenGL::WrapOpenGL INTERFACE_LINK_LIBRARIES)
+    if(_libkeeper_gl_libs)
+        list(FILTER _libkeeper_gl_libs EXCLUDE REGEX "AGL")
+        set_target_properties(WrapOpenGL::WrapOpenGL PROPERTIES INTERFACE_LINK_LIBRARIES "${_libkeeper_gl_libs}")
+    endif()
+endif()
 # Custom SQL functions (Unicode-folded annotation/keyword filter) need the SAME libsqlite3 as Qt's
 # QSQLITE plugin: true for Linux distribution Qt (-system-sqlite), not for the official Qt
 # builds on Windows/macOS (private SQLite copy). Off → the filter runs in C++ (same results).
