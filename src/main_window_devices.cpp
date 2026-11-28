@@ -345,7 +345,15 @@ void MainWindow::sendBooksToDevice(const ReaderDevice &device, const QList<BookR
                     job.target = device.convertTo;
                 }
             }
+            // A page-image format (PDF, DjVu) only when the book has no EPUB or FB2 to convert:
+            // reflowable text reads better on a small screen.
+            const QString sourceFormat = BookFiles::exportSource(files, device.convertTo).format;
+            const bool convertible = !device.convertTo.isEmpty()
+                && (sourceFormat == QStringLiteral("fb2") || sourceFormat == QStringLiteral("epub"));
             for (const QString &wanted : device.formats) {
+                if (convertible && (wanted == QStringLiteral("pdf") || wanted == QStringLiteral("djvu"))) {
+                    continue;
+                }
                 for (const BookRecord &file : std::as_const(files)) {
                     if (job.target.isEmpty() && file.format == wanted) {
                         job.source = file;

@@ -290,6 +290,39 @@ const STRINGS: &[Row] = &[
         "Адпраўлена на %1. Кніга з’явіцца на Kindle праз некалькі хвілін.",
     ]),
     ("web.kindle_failed", ["Not sent: %1", "Не отправлено: %1", "Не адпраўлена: %1"]),
+    ("web.device_copy", ["Copy to reader", "Скопировать на ридер", "Скапіяваць на чытанку"]),
+    ("web.device_change", ["choose another", "выбрать другой", "выбраць іншую"]),
+    ("web.device_pick_hint", [
+        "Copies to an e-reader connected to this computer: choose its drive (or its books folder, on a Kindle \"documents\"), or drop the drive here.",
+        "Копирует на ридер, подключённый к этому компьютеру: выберите его диск (или папку с книгами, на Kindle «documents») или перетащите диск сюда.",
+        "Капіюе на чытанку, падключаную да гэтага камп’ютара: выберыце яе дыск (або папку з кнігамі, на Kindle «documents») або перацягніце дыск сюды.",
+    ]),
+    ("web.device_kind", ["Reader type", "Тип ридера", "Тып чытанкі"]),
+    ("web.device_other", ["Other (files as they are)", "Другой (файлы как есть)", "Іншая (файлы як ёсць)"]),
+    ("web.device_copying", ["Copying %1 of %2…", "Копирование %1 из %2…", "Капіяванне %1 з %2…"]),
+    ("web.device_done", ["Copied to %1: %2.", "Скопировано на %1: %2.", "Скапіявана на %1: %2."]),
+    ("web.device_skipped", [
+        "No format %1 reads: %2.",
+        "Нет формата, который читает %1: %2.",
+        "Няма фармату, які чытае %1: %2.",
+    ]),
+    ("web.device_failed", ["Not copied: %1", "Не скопировано: %1", "Не скапіявана: %1"]),
+    ("web.device_gone", [
+        "The reader is not connected. Connect it, or choose it again.",
+        "Ридер не подключён. Подключите его или выберите заново.",
+        "Чытанка не падключаная. Падключыце яе або выберыце нанова.",
+    ]),
+    ("web.device_select", ["Select books first.", "Сначала отметьте книги.", "Спачатку адзначце кнігі."]),
+    ("web.device_need_https", [
+        "Copying to a connected e-reader works in Chrome or Edge on a computer, when the page is opened over HTTPS or at localhost.",
+        "Копирование на подключённый ридер работает в Chrome или Edge на компьютере, если страница открыта по HTTPS или через localhost.",
+        "Капіяванне на падключаную чытанку працуе ў Chrome або Edge на камп’ютары, калі старонка адкрытая праз HTTPS або localhost.",
+    ]),
+    ("web.device_need_browser", [
+        "Copying to a connected e-reader works in Chrome or Edge on a computer.",
+        "Копирование на подключённый ридер работает в Chrome или Edge на компьютере.",
+        "Капіяванне на падключаную чытанку працуе ў Chrome або Edge на камп’ютары.",
+    ]),
 ];
 
 /// All (key, [en, ru, be]) rows. Keys outside `web.*` are copies of src/text_catalog.cpp.

@@ -111,7 +111,7 @@ On btrfs, per-file zstd compression stores it in ≈ 236 MB (`btrfs property set
 | W13 | Zip members with CP866 names (no UTF-8 flag), `LIBKEEPER_IMMUTABLE=1` | done |
 | W14 | Convert to EPUB / KEPUB / AZW3 / MOBI on the web and in OPDS (`libkeeper --convert`); the Docker image includes the desktop binary | done; 72/72 random real books converted, ≈ 0.13 s each |
 | W15 | Send to Kindle from the web (`[kindle]`, configured addresses only, FB2 → EPUB) | done; checked end to end against a local SMTP sink |
-| W16 | Copy books to a reader plugged into the browser's computer (Chrome/Edge File System Access API) | idea |
+| W16 | Copy books to a reader plugged into the browser's computer (Chrome/Edge File System Access API; HTTPS or localhost) | done |
 
 v4 → v5 migration on the real DB (471k books): 1.3 s. Showing a second collection next to Librusec
 costs ≈ 0.25 s per whole-library sort (sort keys for the merge).

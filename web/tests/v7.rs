@@ -236,3 +236,26 @@ async fn real_converter() {
     assert_eq!(azw3.status, StatusCode::OK, "{}", azw3.text());
     assert_eq!(&azw3.body[60..68], b"BOOKMOBI");
 }
+
+/// "Copy to reader" (static/device.js): the book page and the list carry the hidden control with
+/// what the script needs; the script is served and allowed by the CSP (same origin).
+#[tokio::test]
+async fn copy_to_reader_markup() {
+    let f = fixture();
+    let bin = fake_libkeeper(&f, ECHO);
+    let app = with_converter(&f, &bin);
+    let war = f.ids["war"];
+    let page = get(&app, &format!("/book/{war}")).await.text();
+    assert!(page.contains("<script src=\"/static/device.js\" defer>"), "{page}");
+    assert!(page.contains(&format!("class=\"device\" hidden data-base=\"\" data-book=\"{war}\" data-convert=\"1\"")), "{page}");
+    assert!(page.contains("&quot;copying&quot;:&quot;Copying %1 of %2…&quot;"), "{page}");
+    let list = get(&app, "/").await.text();
+    assert!(list.contains("class=\"device\" hidden data-base=\"\" data-convert=\"1\""), "{list}");
+    // Without a converter the script copies files only as they are.
+    let plain = get(&app_without_converter(&f), &format!("/book/{war}")).await.text();
+    assert!(plain.contains(&format!("data-book=\"{war}\" data-msgs=")), "{plain}");
+    let js = get(&app, "/static/device.js").await;
+    assert_eq!(js.status, StatusCode::OK);
+    assert!(js.header("content-type").unwrap().starts_with("text/javascript"));
+    assert!(js.text().contains("showDirectoryPicker"));
+}

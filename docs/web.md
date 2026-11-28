@@ -225,6 +225,31 @@ still writes nothing to the databases or the library.
   the addresses in `to`, chosen from a list when there are several; the page never takes an
   address. One mail at a time.
 
+## Copy to a connected reader (W16)
+
+"Copy to reader" on book pages and for the books selected in the list copies them to an e-reader
+plugged into **the computer the browser runs on** (not the server), with Chrome or Edge's File
+System Access API (`static/device.js`). Choose the reader's drive once (or drop it on the button);
+the browser remembers it (IndexedDB) and asks for permission again in a new session.
+
+* The reader's kind comes from its folders, as in the desktop app (`.kobo` → Kobo, `documents` +
+  `system` → Kindle, `system/config` → PocketBook, …), and can be changed in the list next to it.
+  It decides where books go (Kindle `documents/`, PocketBook `Books/`, Android `Books/`…) and in
+  which format: Kindle AZW3 (or its MOBI/AZW3 file), Kobo KEPUB, PocketBook and Android FB2 as it
+  is, others EPUB. A PDF or DjVu file is used only when the book has no EPUB or FB2 to convert.
+  "Other" copies the book's file as it is.
+* Conversions come from `/api/books/{id}/convert/{target}` (without a converter only files as they
+  are). File names as in the desktop app: `Author - Series N - Title.ext`, safe on FAT/exFAT.
+* Kindle: the cover thumbnail for the home screen is written to `system/thumbnails/` (when the
+  drive itself, not only `documents`, was chosen).
+* Chrome refuses some folders in its picker (on Windows possibly a drive's top folder): choose the
+  books folder (Kindle `documents`) and set the kind, or drag the drive from Explorer onto the button.
+* **HTTPS or localhost only.** Browsers offer the API only on secure pages. On plain
+  `http://192.168.x.x:8090` the button is replaced by a note. Either open the server as
+  `http://localhost:8090` on the machine running it, put it behind an HTTPS reverse proxy, or (one
+  computer, trusted network) add the address in `chrome://flags/#unsafely-treat-insecure-origin-as-secure`.
+* Firefox and Safari have no such API; phones neither.
+
 ## UI
 
 Server-rendered HTML (maud) + vendored htmx 2.0.4 (no build step): one "search everything" box

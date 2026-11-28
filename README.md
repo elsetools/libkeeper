@@ -58,6 +58,8 @@ See [docs/web.md](docs/web.md); the server is in `web/`.
 - Read-only: the desktop app stays the only writer. Password required when not on localhost.
 - Convert to EPUB, KEPUB (Kobo), AZW3 or MOBI (Kindle) on download, also from OPDS readers, and
   Send to Kindle by e-mail — with the desktop app's converter (included in the Docker image).
+- Copy books to a reader plugged into your computer, in the format it reads (Chrome or Edge;
+  the page must be HTTPS or localhost).
 - Can start a library update through the desktop app's command line.
 
 ## Download

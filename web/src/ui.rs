@@ -86,6 +86,7 @@ fn layout(ctx: &PageCtx, page_title: &str, current: &str, body: Markup) -> Marku
                 link rel="search" type="application/opensearchdescription+xml" href={ (ctx.base) "/opds/opensearch.xml" } title=(ctx.title);
                 script src={ "/static/" (HTMX_FILE) } defer {}
                 script src="/static/app.js" defer {}
+                script src="/static/device.js" defer {}
             }
             body {
                 header.top {
@@ -431,7 +432,7 @@ fn sort_link(l: Lang, home: &str, p: &BookParams, key: &str, label: &str) -> Mar
     html! { a href={ (home) "?" (qs(&np)) } { (l.t(label)) (arrow) } }
 }
 
-fn results_markup(l: Lang, prefix: &str, p: &BookParams, page: &BookPage) -> Markup {
+fn results_markup(l: Lang, prefix: &str, p: &BookParams, page: &BookPage, convert: bool) -> Markup {
     let base = qs(p);
     let home = home_of(prefix);
     html! {
@@ -450,6 +451,7 @@ fn results_markup(l: Lang, prefix: &str, p: &BookParams, page: &BookPage) -> Mar
                             (l.tf("status.selected", &["0"]))
                         }
                         button type="submit" #dlsel { (l.t("web.download_selected")) }
+                        (device_markup(l, prefix, None, convert))
                     }
                     div.tablewrap {
                         table.books {
@@ -483,14 +485,14 @@ pub async fn index(State(state): State<AppState>, headers: HeaderMap, Query(para
     // The count is loaded lazily (/count) so the first rows appear without waiting for it.
     let page = api::fetch_page(&state, &params, false).await?;
     if is_htmx(&headers) && headers.get("hx-target").and_then(|v| v.to_str().ok()) == Some("results") {
-        return Ok(html_response(results_markup(ctx.lang, &ctx.base, &params, &page)));
+        return Ok(html_response(results_markup(ctx.lang, &ctx.base, &params, &page, state.converter.is_some())));
     }
     let cache = state.facets.clone();
     let (facets, groups) = state.pool.run(move |c| Ok((cache.get_or_load(c)?, api::group_list(c)?))).await?;
     let current = format!("{}?{}", ctx.home, qs(&params));
     let body = html! {
         (filter_form(&ctx, &params, &facets, &groups))
-        (results_markup(ctx.lang, &ctx.base, &params, &page))
+        (results_markup(ctx.lang, &ctx.base, &params, &page, state.converter.is_some()))
     };
     Ok(html_response(layout(&ctx, &ctx.title, &current, body)))
 }
@@ -586,6 +588,7 @@ fn detail_markup(l: Lang, base: &str, d: &BookDetail, extras: &Extras) -> Markup
                     }
                 }
             }
+            (device_markup(l, base, Some(b.id), extras.convert))
             @if let Some(addresses) = kindle {
                 form.kindle method="post" action={ (base) "/book/" (b.id) "/kindle" }
                     hx-post={ (base) "/book/" (b.id) "/kindle" } hx-target="find output" hx-disabled-elt="find button" {
@@ -879,6 +882,39 @@ pub async fn update_post(State(state): State<AppState>, headers: HeaderMap, body
     Ok(html_response(update_status_markup(l, &state.base, &state.update.status(), note)))
 }
 
+/// "Copy to reader": copies books to an e-reader connected to the viewer's computer, through
+/// Chrome/Edge's File System Access API (static/device.js, which shows it where that works).
+/// `book`: the book page's book; None = the books selected in the list.
+fn device_markup(l: Lang, base: &str, book: Option<i64>, convert: bool) -> Markup {
+    let keys = [
+        ("change", "web.device_change"),
+        ("pick_hint", "web.device_pick_hint"),
+        ("kind", "web.device_kind"),
+        ("other", "web.device_other"),
+        ("copying", "web.device_copying"),
+        ("done", "web.device_done"),
+        ("skipped", "web.device_skipped"),
+        ("failed", "web.device_failed"),
+        ("gone", "web.device_gone"),
+        ("select", "web.device_select"),
+        ("need_https", "web.device_need_https"),
+        ("need_browser", "web.device_need_browser"),
+    ];
+    let msgs: serde_json::Map<String, serde_json::Value> =
+        keys.iter().map(|(k, key)| (k.to_string(), l.t(key).into())).collect();
+    let msgs = serde_json::Value::Object(msgs).to_string();
+    html! {
+        span.device hidden data-base=(base) data-book=[book] data-convert=[convert.then_some("1")] data-msgs=(msgs) {
+            button type="button" .device-copy title=(l.t("web.device_pick_hint")) { (l.t("web.device_copy")) }
+            " "
+            span.device-target {}
+            " "
+            output {}
+            span.device-hint {}
+        }
+    }
+}
+
 fn extras(state: &AppState) -> Extras<'_> {
     Extras { convert: state.converter.is_some(), kindle: state.kindle.as_ref().map(|k| k.addresses()) }
 }
@@ -910,6 +946,7 @@ pub async fn static_file(Path(file): Path<String>) -> Result<Response, AppError>
     let (body, mime, cache): (&'static [u8], &str, &str) = match file.as_str() {
         HTMX_FILE => (include_bytes!("../static/htmx-2.0.4.min.js"), "text/javascript; charset=utf-8", "public, max-age=31536000, immutable"),
         "app.js" => (include_bytes!("../static/app.js"), "text/javascript; charset=utf-8", "public, max-age=3600"),
+        "device.js" => (include_bytes!("../static/device.js"), "text/javascript; charset=utf-8", "public, max-age=3600"),
         "app.css" => (include_bytes!("../static/app.css"), "text/css; charset=utf-8", "public, max-age=3600"),
         _ => return Err(AppError::not_found()),
     };
