@@ -26,6 +26,7 @@ WORKDIR /src
 COPY CMakeLists.txt ./
 COPY src ./src
 COPY packaging/icons ./packaging/icons
+COPY resources/hyphenation ./resources/hyphenation
 RUN cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
     && cmake --build build --target libkeeper \
     && strip build/libkeeper

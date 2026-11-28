@@ -219,8 +219,9 @@ still writes nothing to the databases or the library.
 * **Send to Kindle**: a `[kindle]` section (see
   [`libkeeper-web.example.toml`](../web/deploy/libkeeper-web.example.toml)) adds a button to book
   pages with an EPUB, FB2, PDF, DOCX, DOC or RTF file. FB2 is converted to EPUB; an EPUB is
-  written again by the converter (unscrambled fonts, library metadata, typography; as it is when
-  that fails or the book is fixed-layout); other files are sent as they are (Amazon does not take MOBI, AZW3, DjVu or CHM;
+  written again by the converter (unscrambled fonts, library metadata, typography, soft hyphens
+  for ru/be/uk/pl; as it is when that fails or the book is fixed-layout); other files are sent as
+  they are (Amazon does not take MOBI, AZW3, DjVu or CHM;
   50 MB per mail). The file is written to a private temporary folder, sent with
   `libkeeper --send-mail` (password in `LIBKEEPER_SMTP_PASSWORD`) and deleted. Books go only to
   the addresses in `to`, chosen from a list when there are several; the page never takes an

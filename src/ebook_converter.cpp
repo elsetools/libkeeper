@@ -3,6 +3,7 @@
 #include "epub_reader.h"
 #include "epub_writer.h"
 #include "fb2_to_ebook.h"
+#include "hyphenator.h"
 #include "kf8_writer.h"
 #include "mobi6_writer.h"
 #include "zip_reader.h"
@@ -213,7 +214,9 @@ bool cleanEpubFile(const QString &source, const QString &target, const BookRecor
         return false;
     }
     QString error;
-    const QByteArray out = convert(epub, QStringLiteral("epub"), QStringLiteral("epub"), &metadata, &error);
+    Options options;
+    options.hyphenation = Options::Hyphenation::Yes;  // Kindle hyphenates only at soft hyphens
+    const QByteArray out = convert(epub, QStringLiteral("epub"), QStringLiteral("epub"), &metadata, &error, options);
     if (out.isEmpty()) {
         return false;
     }
@@ -221,8 +224,19 @@ bool cleanEpubFile(const QString &source, const QString &target, const BookRecor
     return file.open(QIODevice::WriteOnly) && file.write(out) == out.size() && file.flush();
 }
 
+bool hyphenates(const QString &outputFormat, const Options &options)
+{
+    switch (options.hyphenation) {
+    case Options::Hyphenation::Yes: return true;
+    case Options::Hyphenation::No: return false;
+    case Options::Hyphenation::Auto: break;
+    }
+    // MOBI 6 drops soft hyphens; Kobo, PocketBook, KOReader hyphenate EPUBs themselves.
+    return outputFormat == QLatin1String("azw3");
+}
+
 QByteArray convert(const QByteArray &input, const QString &inputFormat, const QString &outputFormat,
-                   const BookRecord *metadata, QString *error)
+                   const BookRecord *metadata, QString *error, const Options &options)
 {
     if (inputFormat == QLatin1String("epub") && outputFormat == QLatin1String("epub") && isFixedLayoutEpub(input)) {
         return input;
@@ -235,6 +249,9 @@ QByteArray convert(const QByteArray &input, const QString &inputFormat, const QS
         applyMetadata(&book, *metadata);
     }
     bindShortWords(&book);
+    if (hyphenates(outputFormat, options)) {
+        Hyphenator::hyphenateBook(&book);
+    }
     return write(book, outputFormat, error);
 }
 

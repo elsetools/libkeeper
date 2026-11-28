@@ -134,6 +134,8 @@ void MainWindow::sendSelectedToKindle()
     options.format = QStringLiteral("epub");
     options.writeMetadata = m_settings.writeMetadataOnExport();
     options.converterCommand = m_settings.converterCommand();
+    // Kindle hyphenates Russian, Belarusian, Ukrainian and Polish only at soft hyphens.
+    options.hyphenation = EbookConverter::Options::Hyphenation::Yes;
     auto *watcher = new QFutureWatcher<QStringList>(this);
     connect(watcher, &QFutureWatcher<QStringList>::finished, this, [this, watcher, guard, jobs]() {
         const QStringList errors = watcher->result();

@@ -42,7 +42,8 @@ Interface in English, Russian and Belarusian.
 - Open in the system reader or a command per format.
 - Export with a file-name template, as `.fb2`, `.fb2.zip`, or converted with the **built-in
   converter** to EPUB 3, KEPUB (Kobo), AZW3 or MOBI (Kindle) — no Calibre needed (Calibre's
-  `ebook-convert` still works if you prefer it).
+  `ebook-convert` still works if you prefer it). Pop-up notes, unscrambled shop fonts, and for
+  Kindle hyphenation of Russian, Belarusian, Ukrainian and Polish text (soft hyphens).
 - Send to Kindle by e-mail (SMTP).
 - Connected readers (Kindle, Kobo, PocketBook, Nook and others, recognised by USB ids like
   calibre): status, send marked books in the format each device wants.
@@ -98,6 +99,7 @@ libkeeper --update library.sqlite                     # incremental update
 libkeeper --import-inpx library.sqlite lib.inpx /path/to/books
 libkeeper --catalog library.sqlite catalog.epub --group author
 libkeeper --convert book.fb2 book.kepub.epub              # one book: EPUB, KEPUB, AZW3 or MOBI
+libkeeper --licenses                                  # licenses of built-in hyphenation patterns
 libkeeper --help                                      # all commands
 ```
 

@@ -887,12 +887,12 @@ pub async fn kindle_send(state: &AppState, id: i64, to: usize) -> AppResult<Stri
     let book = load_book(state, src.file).await?;
     let (data, ext) = if from == "fb2" {
         let converter = state.converter.clone().ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "converting is not configured"))?;
-        (converter.convert(book.data, "fb2", "epub", &src.meta).await.map_err(convert_error)?, "epub".to_owned())
+        (converter.convert_for_kindle(book.data, "fb2", &src.meta).await.map_err(convert_error)?, "epub".to_owned())
     } else if from == "epub" && state.converter.is_some() {
         // Written again by the converter (plain fonts, library metadata, typography; a fixed-layout
         // EPUB comes back unchanged). Sent as it is when the converter cannot read it.
         let converter = state.converter.clone().expect("checked");
-        match converter.convert(book.data.clone(), "epub", "epub", &src.meta).await {
+        match converter.convert_for_kindle(book.data.clone(), "epub", &src.meta).await {
             Ok(cleaned) => (cleaned, from),
             Err(e) => {
                 tracing::warn!("sending book {id} as it is: {e}");

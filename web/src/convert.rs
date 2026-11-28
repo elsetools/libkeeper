@@ -119,6 +119,16 @@ impl Converter {
     }
 
     pub async fn convert(&self, data: Vec<u8>, from: &str, to: &str, meta: &Meta) -> Result<Vec<u8>, ConvertError> {
+        self.run(data, from, to, meta, &[]).await
+    }
+
+    /// An EPUB for Send to Kindle: hyphenated with soft hyphens (Kindle breaks Russian,
+    /// Belarusian, Ukrainian and Polish words only there).
+    pub async fn convert_for_kindle(&self, data: Vec<u8>, from: &str, meta: &Meta) -> Result<Vec<u8>, ConvertError> {
+        self.run(data, from, "epub", meta, &["--hyphenate", "yes"]).await
+    }
+
+    async fn run(&self, data: Vec<u8>, from: &str, to: &str, meta: &Meta, extra: &[&str]) -> Result<Vec<u8>, ConvertError> {
         if data.len() > MAX_INPUT {
             return Err(ConvertError::Failed(format!("book too large to convert ({} MB)", data.len() / (1024 * 1024))));
         }
@@ -126,6 +136,7 @@ impl Converter {
         let mut child = Command::new(&self.bin)
             .args(["--convert", "-", "-", "--from", from, "--to", to])
             .args(meta.args())
+            .args(extra)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

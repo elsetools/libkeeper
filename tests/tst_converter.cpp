@@ -8,6 +8,7 @@
 #include "epub_reader.h"
 #include "epub_writer.h"
 #include "fb2_to_ebook.h"
+#include "hyphenator.h"
 #include "kf8_writer.h"
 #include "mobi6_writer.h"
 #include "mobi_utils.h"
@@ -281,6 +282,7 @@ private slots:
     void calibre_readsOutputs();
     void typography_notes_authorSort();
     void epub_obfuscatedFonts();
+    void hyphenation();
     void realBooks();
 };
 
@@ -911,7 +913,10 @@ void TestConverter::azw3_fromEpub()
     QVERIFY2(!azw3.isEmpty(), qPrintable(error));
     const Pdb pdb = readPdb(azw3);
     QCOMPARE(pdb.type, QByteArray("BOOKMOBI"));
-    const QByteArray text = mobiText(pdb);
+    // Kindle output is hyphenated (soft hyphens), the text is the same without them.
+    const QByteArray hyphenated = mobiText(pdb);
+    QVERIFY(hyphenated.contains("\xC2\xAD"));
+    const QByteArray text = QByteArray(hyphenated).replace("\xC2\xAD", "");
     QVERIFY(text.contains(kSentence1Bound.toUtf8()));
     QVERIFY(text.contains(kTableCell.toUtf8()));
 }
@@ -1320,6 +1325,66 @@ void TestConverter::epub_obfuscatedFonts()
         {{QStringLiteral("mimetype"), "application/epub+zip", true}, {QStringLiteral("OEBPS/content.opf"), fixedOpf.toUtf8()}}, &error);
     QVERIFY(EbookConverter::isFixedLayoutEpub(fixed));
     QCOMPARE(EbookConverter::convert(fixed, QStringLiteral("epub"), QStringLiteral("epub"), nullptr, &error), fixed);
+}
+
+void TestConverter::hyphenation()
+{
+    const auto shown = [](const QString &language, const QString &word) {
+        const Hyphenator::Patterns *p = Hyphenator::forLanguage(language);
+        return p ? p->hyphenated(word).replace(QChar(0x00AD), QLatin1Char('-')) : QStringLiteral("(none)");
+    };
+    QCOMPARE(shown(QStringLiteral("ru"), QStringLiteral("молоко")), QStringLiteral("мо-ло-ко"));
+    QCOMPARE(shown(QStringLiteral("ru"), QStringLiteral("Человек")), QStringLiteral("Че-ло-век"));
+    QCOMPARE(shown(QStringLiteral("ru"), QStringLiteral("весёлый")), QStringLiteral("ве-сё-лый"));  // ё looked up as е
+    QCOMPARE(shown(QStringLiteral("ru-RU"), QStringLiteral("непосредственно")), QStringLiteral("не-по-сред-ствен-но"));
+    QCOMPARE(shown(QStringLiteral("be"), QStringLiteral("галава")), QStringLiteral("га-ла-ва"));
+    QCOMPARE(shown(QStringLiteral("be"), QStringLiteral("з'ява")), QStringLiteral("з'я-ва"));
+    QCOMPARE(shown(QStringLiteral("uk_UA"), QStringLiteral("м\u2019ята")), QStringLiteral("м\u2019я-та"));  // typographic apostrophe
+    QCOMPARE(shown(QStringLiteral("pl"), QStringLiteral("książka")), QStringLiteral("książ-ka"));
+    QCOMPARE(shown(QStringLiteral("en"), QStringLiteral("hyphenation")), QStringLiteral("(none)"));
+
+    // In a book: body text only; headings, code, abbreviations, words with digits and Latin words
+    // in a Russian book are left alone; hyphens: manual goes into the stylesheets.
+    Ebook::Book book;
+    book.metadata.language = QStringLiteral("ru");
+    book.stylesheets.append({QStringLiteral("style.css"), QStringLiteral("p { margin: 0; }")});
+    Ebook::Document document;
+    document.html = Ebook::parseXml(QStringLiteral(
+        "<html><head><title>Заголовок</title></head><body><h1>Заголовок книги</h1>"
+        "<p>Молоко и <em>человек</em> СССР 5молоко Microsoft.</p><pre>молоко</pre></body></html>"));
+    book.documents.append(document);
+    QCOMPARE(Hyphenator::hyphenateBook(&book), 2);
+    const QString html = Ebook::serialized(book.documents.first().html).replace(QChar(0x00AD), QLatin1Char('-'));
+    QVERIFY2(html.contains(QStringLiteral("<p>Мо-ло-ко и <em>че-ло-век</em> СССР 5молоко Microsoft.</p><pre>молоко</pre>")), qPrintable(html));
+    QVERIFY(html.contains(QStringLiteral("<h1>Заголовок книги</h1>")));
+    QVERIFY(book.stylesheets.first().text.contains(QStringLiteral("hyphens: manual")));
+    // A book with soft hyphens already is not hyphenated again.
+    QCOMPARE(Hyphenator::hyphenateBook(&book), 0);
+
+    // The converter: AZW3 by default, EPUB on request (Send to Kindle), never for other languages.
+    const auto softHyphens = [](const QByteArray &epub) {
+        ZipReader zip;
+        QString error;
+        int count = 0;
+        if (zip.openData(epub, &error)) {
+            for (const QString &name : zip.entryNames()) {
+                if (name.endsWith(QLatin1String(".xhtml"))) {
+                    count += QString::fromUtf8(zip.read(name, &error)).count(QChar(0x00AD));
+                }
+            }
+        }
+        return count;
+    };
+    QString error;
+    QCOMPARE(softHyphens(EbookConverter::convert(richFb2(), QStringLiteral("fb2"), QStringLiteral("epub"), nullptr, &error)), 0);
+    EbookConverter::Options yes;
+    yes.hyphenation = EbookConverter::Options::Hyphenation::Yes;
+    QVERIFY(softHyphens(EbookConverter::convert(richFb2(), QStringLiteral("fb2"), QStringLiteral("epub"), nullptr, &error, yes)) > 10);
+    BookRecord english;
+    english.language = QStringLiteral("en");
+    QCOMPARE(softHyphens(EbookConverter::convert(richFb2(), QStringLiteral("fb2"), QStringLiteral("epub"), &english, &error, yes)), 0);
+    QVERIFY(EbookConverter::hyphenates(QStringLiteral("azw3"), {}));
+    QVERIFY(!EbookConverter::hyphenates(QStringLiteral("kepub"), {}));
 }
 
 // Manual check on real books: LIBKEEPER_CONVERTER_SAMPLES="a.fb2|b.zip|..." (zip: every .fb2 inside,

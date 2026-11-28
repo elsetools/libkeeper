@@ -129,7 +129,7 @@ source offered to them).
 | No-break space after one-letter words (ru, be, uk, pl), not in `pre`/`code`, not at a block end | done |
 | Unscramble obfuscated fonts (`encryption.xml`, IDPF and Adobe; the other algorithm and every identifier are tried) | done; a real Adobe-obfuscated book from the library came out with valid fonts |
 | Send to Kindle: EPUBs go through the converter (fonts, metadata, typography), as they are if it fails or the book is fixed-layout; FB2 before PDF/DOCX on the desktop as on the web | done |
-| Hyphenation with soft hyphens + `hyphens: manual` (Liang patterns; Kindle takes the language from the text) | idea, large; needs a device test for ru/be |
+| Hyphenation with soft hyphens + `hyphens: manual` (Liang, LibreOffice patterns for ru/be/uk/pl built in; `--hyphenate auto\|yes\|no`): AZW3 by default, Send to Kindle EPUBs always; EPUB/KEPUB downloads not (those readers hyphenate themselves) | done; 22 MB FB2 → AZW3 in ≈ 1 s either way. Not tried on a device. epubQTools' trick of removing `lang` from the text (KFX Kindles hyphenate only languages they have a dictionary for) is not done: it was observed for Polish only |
 | Approximate page list (EPUB `page-list`, APNX for USB Kindles) | idea |
 | Remove shop pages, hidden watermarks, calibre `jacket.xhtml` | idea |
 | "Contents" landmark for Send to Kindle ("Go to → Contents") | idea |

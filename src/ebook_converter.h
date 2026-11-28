@@ -42,9 +42,17 @@ bool isFixedLayoutEpub(const QByteArray &epub);
 // metadata, typography. Writes `target` and returns true; false (nothing written) when the book is
 // better sent as it is (fixed layout, or the converter cannot read it).
 bool cleanEpubFile(const QString &source, const QString &target, const BookRecord &metadata);
-// load() + applyMetadata() (when metadata is not null) + write(). EPUB → EPUB of a fixed-layout
-// book returns the input unchanged.
+struct Options {
+    // Soft hyphens in the words (Hyphenator), for readers without hyphenation for the book's
+    // language. Auto: for AZW3 only (Kindle); Send to Kindle asks for them in its EPUBs.
+    enum class Hyphenation { Auto, Yes, No };
+    Hyphenation hyphenation = Hyphenation::Auto;
+};
+bool hyphenates(const QString &outputFormat, const Options &options);
+
+// load() + applyMetadata() (when metadata is not null) + typography + write(). EPUB → EPUB of a
+// fixed-layout book returns the input unchanged.
 QByteArray convert(const QByteArray &input, const QString &inputFormat, const QString &outputFormat,
-                   const BookRecord *metadata, QString *error);
+                   const BookRecord *metadata, QString *error, const Options &options = {});
 
 } // namespace EbookConverter

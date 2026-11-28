@@ -147,6 +147,8 @@ if ($Toolchain -eq 'mingw') {
 if (-not (Test-Path "$Stage\sqldrivers\qsqlite.dll")) { Write-Warning 'QSQLITE plugin missing' }
 if (-not (Test-Path "$Stage\Qt6Pdf.dll")) { Write-Warning 'Qt6Pdf.dll missing (no PDF covers)' }
 Copy-Item (Join-Path $Root 'LICENSE') $Stage -ErrorAction SilentlyContinue
+# Licenses of the built-in hyphenation patterns (the Russian one asks binaries to carry it).
+Copy-Item (Join-Path $Root 'resources\hyphenation\README.md') (Join-Path $Stage 'LICENSE-hyphenation.md') -ErrorAction SilentlyContinue
 
 # Smoke test: the console twin must start and print its usage.
 & "$Stage\libkeeper-cli.exe" --help | Select-Object -First 1

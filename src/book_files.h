@@ -1,6 +1,7 @@
 #pragma once
 
 #include "book_types.h"
+#include "ebook_converter.h"
 
 #include <QHash>
 #include <QString>
@@ -20,6 +21,8 @@ struct ExportOptions {
     // external command with "%in" / "%out" placeholders (e.g. "ebook-convert %in %out").
     QString converterCommand;
     int converterTimeoutMs = 120000;
+    // Built-in converter: soft hyphens (default: AZW3 only).
+    EbookConverter::Options::Hyphenation hyphenation = EbookConverter::Options::Hyphenation::Auto;
 };
 
 // Exports one book to destinationPath (extension adjusted to the result; unique name if

@@ -56,6 +56,7 @@ add_library(libkeeper_core STATIC
     src/fb2_to_ebook.cpp
     src/fulltext_index.cpp
     src/ebook_converter.cpp
+    src/hyphenator.cpp
     src/kf8_writer.cpp
     src/mobi6_writer.cpp
     src/mobi_utils.cpp
@@ -100,6 +101,14 @@ set(LIBKEEPER_APP_SOURCES
     src/main_window_catalog.cpp
     src/settings_dialog.cpp
 )
+# Hyphenation patterns for the converter (licenses: resources/hyphenation/README.md, also built in).
+qt_add_resources(libkeeper_core "hyphenation"
+    PREFIX "/hyphenation"
+    BASE resources/hyphenation
+    FILES resources/hyphenation/hyph_ru_RU.dic resources/hyphenation/hyph_be_BY.dic
+          resources/hyphenation/hyph_uk_UA.dic resources/hyphenation/hyph_pl_PL.dic
+          resources/hyphenation/README.md)
+
 qt_add_executable(libkeeper ${LIBKEEPER_APP_SOURCES})
 # Window icon built into the program (title bar / taskbar even when run from the build folder).
 qt_add_resources(libkeeper "icons"

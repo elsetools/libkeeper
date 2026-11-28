@@ -34,7 +34,8 @@ namespace {
 const QStringList kCommands{QStringLiteral("--update"), QStringLiteral("--rebuild"), QStringLiteral("--import-inpx"),
                             QStringLiteral("--verify-inpx"), QStringLiteral("--vacuum"), QStringLiteral("--sync-inpx"), QStringLiteral("--genres-json"),
                             QStringLiteral("--send-mail"), QStringLiteral("--convert"), QStringLiteral("--fulltext-index"),
-                            QStringLiteral("--fulltext-search"), QStringLiteral("--catalog"), QStringLiteral("--help")};
+                            QStringLiteral("--fulltext-search"), QStringLiteral("--catalog"), QStringLiteral("--licenses"),
+                            QStringLiteral("--help")};
 
 QTextStream &out()
 {
@@ -64,11 +65,13 @@ int usage()
              "  libkeeper --convert <in.fb2|.fb2.zip|.epub|-> <out.epub|.kepub.epub|.azw3|.mobi|-> [--from fb2|epub]\n"
              "         [--to epub|kepub|azw3|mobi] [--title T] [--author A]... [--series S] [--series-number N]\n"
              "         [--language L] [--year Y] [--genre G]... [--annotation A]   (- = stdin / stdout)\n"
+             "         [--hyphenate auto|yes|no]   soft hyphens for ru/be/uk/pl (auto: AZW3 only)\n"
              "  libkeeper --fulltext-index <db.sqlite> [--formats pdf,djvu,...] [--threads N] [--retry-failed]\n"
              "         [--pdf auto|qtpdf|pdftotext]   (index file: <db>.fulltext.sqlite)\n"
              "  libkeeper --fulltext-search <db.sqlite> <query...> [--limit N] [--per-book N] [--ids]\n"
              "  libkeeper --catalog <db.sqlite> <out.epub|.kepub.epub|.azw3|.mobi|.fb2> [--group author|series|genre]\n"
              "         [--author A] [--genre G] [--title T] [--lang en|ru|be] [--limit N] [--covers] [--no-annotations]\n"
+             "  libkeeper --licenses               (licenses of the built-in hyphenation patterns)\n"
              "Output: PROGRESS <done> <total>, STAGE <name> <done> <total>, WARNING <text>,\n"
              "        DONE books=<n> files=<n> removed=<n> warnings=<n>\n";
     err().flush();
@@ -222,7 +225,9 @@ int convertBook(const QStringList &args)
                                     QStringLiteral("--title"),    QStringLiteral("--author"),
                                     QStringLiteral("--series"),   QStringLiteral("--series-number"),
                                     QStringLiteral("--language"), QStringLiteral("--year"),
-                                    QStringLiteral("--genre"),    QStringLiteral("--annotation")};
+                                    QStringLiteral("--genre"),    QStringLiteral("--annotation"),
+                                    QStringLiteral("--hyphenate")};
+    EbookConverter::Options options;
     QStringList files;
     BookRecord record;
     QString from;
@@ -252,6 +257,14 @@ int convertBook(const QStringList &args)
                 record.yearOfPublication = value.toInt();
             } else if (arg == QStringLiteral("--genre")) {
                 record.genres << value;
+            } else if (arg == QStringLiteral("--hyphenate")) {
+                if (value == QStringLiteral("yes")) {
+                    options.hyphenation = EbookConverter::Options::Hyphenation::Yes;
+                } else if (value == QStringLiteral("no")) {
+                    options.hyphenation = EbookConverter::Options::Hyphenation::No;
+                } else if (value != QStringLiteral("auto")) {
+                    return usage();
+                }
             } else {
                 record.annotation = value;
             }
@@ -320,7 +333,7 @@ int convertBook(const QStringList &args)
         return fail(QStringLiteral("cannot convert from %1 (only fb2 and epub)").arg(from));
     }
 
-    const QByteArray result = EbookConverter::convert(data, from, to, &record, &errorMessage);
+    const QByteArray result = EbookConverter::convert(data, from, to, &record, &errorMessage, options);
     if (result.isEmpty()) {
         return fail(errorMessage.isEmpty() ? QStringLiteral("conversion failed") : errorMessage);
     }
@@ -626,6 +639,16 @@ int Cli::run(const QStringList &args)
     }
     if (command == QStringLiteral("--send-mail")) {
         return sendMail(args);
+    }
+    if (command == QStringLiteral("--licenses")) {
+        // Third-party data built into the program (hyphenation patterns).
+        QFile notice(QStringLiteral(":/hyphenation/README.md"));
+        if (!notice.open(QIODevice::ReadOnly)) {
+            return fail(QStringLiteral("the license notes are not built in"));
+        }
+        out() << "LibKeeper is free software under the GNU GPL version 3 (LICENSE).\n\n" << QString::fromUtf8(notice.readAll());
+        out().flush();
+        return 0;
     }
     if (command == QStringLiteral("--convert")) {
         return convertBook(args);

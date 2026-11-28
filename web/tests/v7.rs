@@ -165,6 +165,8 @@ async fn send_to_kindle() {
     );
     let attached = std::fs::read_to_string(out.join("path")).unwrap();
     assert!(attached.ends_with(".epub"), "{attached}");
+    let convert = args.lines().find(|l| l.starts_with("--convert - - --from fb2 --to epub")).expect("converted");
+    assert!(convert.ends_with("--hyphenate yes"), "Send to Kindle EPUBs are hyphenated: {convert}");
     assert!(!Path::new(&attached).exists(), "temporary file removed");
     let name = Path::new(&attached).file_name().unwrap().to_owned();
     let mut expected = b"CONVERTED:".to_vec();
@@ -280,7 +282,9 @@ async fn kindle_epub_goes_through_converter() {
         let app = router(AppState::new(c).unwrap());
         let r = send(&app, post_form(&format!("/api/books/{id}/kindle"), "", false)).await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.text());
-        assert!(args_log(&f).contains("--convert - - --from epub --to epub"), "{}", args_log(&f));
+        let args = args_log(&f);
+        let line = args.lines().find(|l| l.starts_with("--convert - - --from epub --to epub")).expect("converted");
+        assert!(line.ends_with("--hyphenate yes"), "{line}");
         let mut expected = if cleaned { b"CONVERTED:".to_vec() } else { Vec::new() };
         expected.extend(&original);
         assert_eq!(sent(), expected, "cleaned: {cleaned}");
