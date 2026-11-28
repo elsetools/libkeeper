@@ -2,9 +2,9 @@
 #   docker build -f web/Dockerfile -t libkeeper-web .     (context = repo root: needs docs/genres.json;
 #   web/Dockerfile.dockerignore keeps everything else out of the context)
 #   docker run --rm -p 8080:8080 \
-#     -v /path/to/db-folder:/data:ro -v /media/library:/library:ro \
-#     -e LIBKEEPER_DB=/data/libkeeper.sqlite -e LIBKEEPER_PASSWORD=change-me \
-#     -e LIBKEEPER_IMMUTABLE=1 libkeeper-web
+#     -v /path/to/books.sqlite:/data/libkeeper.sqlite:ro -v /path/to/library/folder:/library:ro \
+#     -e LIBKEEPER_PASSWORD=change-me -e LIBKEEPER_IMMUTABLE=1 libkeeper-web
+# /library = the collection's own library folder. Several collections: web/deploy/compose.example.yaml.
 # See docs/web.md for the read-only/WAL notes.
 
 FROM rust:1.93-bookworm AS build
