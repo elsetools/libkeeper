@@ -24,6 +24,8 @@ cargo build --release
 | `--password-file F` | `LIBKEEPER_PASSWORD_FILE` | `password_file` | none |
 | `--library-root DIR` | `LIBKEEPER_LIBRARY_ROOT` | `library_root` | `settings.absoluteLibraryPath` |
 | `--libkeeper-bin PATH` | `LIBKEEPER_BIN` | `libkeeper_bin` | none (update disabled) |
+| `--converter PATH` | `LIBKEEPER_CONVERTER` | `converter` | `libkeeper_bin` (none: no conversions, no Send to Kindle) |
+| | `LIBKEEPER_SMTP_PASSWORD` | `[kindle]` | none (see "Converting and Send to Kindle") |
 | `--immutable` | `LIBKEEPER_IMMUTABLE` | `immutable` | false |
 | `--pool-size N` | `LIBKEEPER_POOL_SIZE` | `pool_size` | 8 |
 | `--config FILE` | `LIBKEEPER_CONFIG` | | none |
@@ -78,6 +80,8 @@ wins over `--db` / `LIBKEEPER_DB` / `library_root` (so the Docker image's defaul
 | `GET /api/books` | filtered, sorted, keyset-paginated list (see below) |
 | `GET /api/books/{id}` | details: annotation, authors (ids), genre codes, location, `format`, `added_date`, `lib_rate`, `librusec_url`, `book_key`, `user` (rating/read/read_date/review or `null`), `groups`, `cover_url`, `formats`, `page_count`, `files` (`[{id, format, size, page_count?, download_url}]`, main file first; `format_of` on another format's row) |
 | `GET /api/books/{id}/download[?format=…]` | the book file, byte-identical to the archive member, with the MIME type of its format (fb2, epub, pdf, djvu, mobi, azw3, rtf, doc, docx, chm — see `schema.md`); plain files are streamed. `format=<fmt>` serves that file of a multi-format book (`400` if it has none); `format=zip` builds an `.fb2.zip` on the fly from the FB2 file |
+| `GET /api/books/{id}/convert/{epub,kepub,azw3,mobi}` | the book converted from its EPUB (else FB2) file by the desktop converter, with the library metadata; `.kepub.epub` for KEPUB. `400` when the book has neither file, `422` when the converter rejects it, `404` without `converter` |
+| `POST /api/books/{id}/kindle` | form `to=<n>` (index into `[kindle] to`, default 0) → `{"sent_to": "…"}`; `404` without `[kindle]`, `422` for formats Amazon does not take, `502` when sending fails |
 | `GET /books/{id}/cover`, `/api/books/{id}/cover` | cover image (JPEG/PNG/GIF/WebP only), `404` when the book has none. `Cache-Control: private, max-age=86400`, `ETag` (`"cover-<id>-<book_size>-<format>"`), `If-None-Match` → `304` without reading the file |
 | `GET /api/groups` | user groups `[{id, name, builtin, books}]` (books of the library in the group; orphaned keys not counted) |
 | `POST /api/download` | form `ids=1&ids=2…` (max 100) → one zip; unreadable books are listed in `errors.txt` |
@@ -86,7 +90,7 @@ wins over `--db` / `LIBKEEPER_DB` / `library_root` (so the Docker image's defaul
 | `GET /api/series?prefix=&limit=` | series by prefix, with book counts |
 | `GET /api/update`, `POST /api/update` | update status / start `libkeeper --update` (see W10) |
 | `GET /opds` … | OPDS 1.2 catalog (below) |
-| `GET /`, `/rows`, `/book/{id}`, `/groups`, `/login`, `/update`, `/lang/{en,ru,be}` | HTML UI |
+| `GET /`, `/rows`, `/book/{id}`, `POST /book/{id}/kindle`, `/groups`, `/login`, `/update`, `/lang/{en,ru,be}` | HTML UI |
 
 ### `/api/books` parameters
 
@@ -170,7 +174,10 @@ open-access links; EPUB entries have one `application/epub+zip` link. Every entr
 `http://opds-spec.org/image` and `…/image/thumbnail` to `/books/{id}/cover` (the cover is
 extracted on request, so books without one answer `404`), plus authors with links to their
 feeds, `dc:language`, `dc:issued`, genre categories, the annotation, and `updated` from
-`added_date`. Search (`/opds/search`, OpenSearch) uses the `q` semantics above.
+`added_date`. With `converter` set, entries with an EPUB or FB2 file also get links for the
+formats the book does not have: `application/epub+zip`, `application/kepub+zip` (Kobo),
+`application/vnd.amazon.ebook` (AZW3) and `application/x-mobipocket-ebook` (MOBI), each with a
+`title`, after the book's own files. Search (`/opds/search`, OpenSearch) uses the `q` semantics above.
 With a password set, OPDS readers use HTTP Basic auth (any user name).
 
 ## Security
@@ -196,6 +203,27 @@ Configure `libkeeper_bin` **and** a password. `/update` (or `POST /api/update` w
 `phase` (`idle|running|done|failed`), `processed`/`total` from `PROGRESS`, the `DONE`
 summary, `WARNING` lines (first 200, plus a count), other output lines and the exit code; the
 HTML page polls it every second.
+
+## Converting and Send to Kindle
+
+Both use the desktop binary (`converter`, default `libkeeper_bin`; the Docker image includes it
+and sets `LIBKEEPER_CONVERTER`), so the results are the same as in the desktop app. The server
+still writes nothing to the databases or the library.
+
+* **Convert to**: book pages and OPDS offer EPUB, KEPUB (Kobo), AZW3 (Kindle) and MOBI (old
+  Kindles) for books with an EPUB or FB2 file (EPUB is preferred as the source, like the desktop
+  export). The server runs `libkeeper --convert - - --from <fmt> --to <fmt>` with the library
+  metadata (title, authors, series, language, year, genres, annotation), the book on stdin and
+  the result on stdout; at most two at a time, 3 minutes each, books up to 64 MB. A typical FB2
+  takes 0.1–0.5 s. Nothing is cached.
+* **Send to Kindle**: a `[kindle]` section (see
+  [`libkeeper-web.example.toml`](../web/deploy/libkeeper-web.example.toml)) adds a button to book
+  pages with an EPUB, FB2, PDF, DOCX, DOC or RTF file. The EPUB is sent as it is, FB2 is converted
+  to EPUB first, other files are sent as they are (Amazon does not take MOBI, AZW3, DjVu or CHM;
+  50 MB per mail). The file is written to a private temporary folder, sent with
+  `libkeeper --send-mail` (password in `LIBKEEPER_SMTP_PASSWORD`) and deleted. Books go only to
+  the addresses in `to`, chosen from a list when there are several; the page never takes an
+  address. One mail at a time.
 
 ## UI
 
@@ -227,14 +255,15 @@ Unknown codes and free-text genres are shown unchanged. Layout adapts to phone w
 * Docker (DB and library mounted read-only):
 
   ```sh
-  docker build -f web/Dockerfile -t libkeeper-web .   # repo root: needs docs/genres.json
+  docker build -f web/Dockerfile -t libkeeper-web .   # repo root: needs docs/genres.json and src/
   docker run -d -p 8080:8080 \
     -v /path/to/books.sqlite:/data/libkeeper.sqlite:ro -v /path/to/library/folder:/library:ro \
     -e LIBKEEPER_PASSWORD=change-me -e LIBKEEPER_IMMUTABLE=1 \
     libkeeper-web
   ```
 
-  The image listens on `0.0.0.0:8080`, so a password is mandatory. Mount the collection's own
+  The image (Debian trixie, ≈ 210 MB) also contains the desktop `libkeeper` binary, built
+  without tests and run only on the command line, for converting and Send to Kindle. It listens on `0.0.0.0:8080`, so a password is mandatory. Mount the collection's own
   library folder (`settings.absoluteLibraryPath`, the folder chosen in the desktop app) at
   `/library` — `archive_path` is relative to it, so mounting a parent folder makes every
   download fail. With the database mounted read-only, set `LIBKEEPER_IMMUTABLE=1` (`1`/`true`/`yes`

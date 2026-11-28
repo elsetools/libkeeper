@@ -12,3 +12,18 @@ library_root = "/library/librusec"   # the collection's library folder as mounte
 id = "books"
 db = "/data/books.sqlite"
 library_root = "/library/books"
+
+# Send to Kindle (a button on each book page; the Docker image has the converter). Books are sent only to the
+# addresses listed in `to`. `from` must be on Amazon's "Approved Personal Document E-mail List"
+# (Manage Your Content and Devices → Preferences → Personal Document Settings). Gmail, Yandex,
+# Mail.ru and others need an app password. The password can also come from the
+# LIBKEEPER_SMTP_PASSWORD environment variable instead of smtp_password / smtp_password_file.
+# [kindle]
+# smtp_host = "smtp.gmail.com"
+# smtp_port = 587                       # 465 with smtp_security = "ssl"
+# smtp_security = "starttls"            # starttls | ssl | none
+# smtp_user = "you@gmail.com"
+# smtp_password_file = "/run/secrets/smtp-password"
+# from = "you@gmail.com"
+# to = ["you@kindle.com"]               # one address or a list
+# convert_pdf = false                   # subject "convert": Amazon reflows PDFs

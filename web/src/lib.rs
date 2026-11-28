@@ -3,6 +3,7 @@
 pub mod api;
 pub mod auth;
 pub mod config;
+pub mod convert;
 pub mod cover;
 pub mod db;
 pub mod error;
@@ -12,6 +13,7 @@ pub mod fulltext;
 pub mod genres;
 pub mod i18n;
 pub mod insights;
+pub mod kindle;
 pub mod library;
 pub mod opds;
 pub mod query;
@@ -59,6 +61,10 @@ pub struct AppState {
     pub auth: Arc<auth::Auth>,
     pub collections: Arc<Vec<Arc<Collection>>>,
     pub insights: Arc<insights::Insights>,
+    /// "Download as EPUB/KEPUB/AZW3/MOBI" (the desktop app's converter), when configured.
+    pub converter: Option<Arc<convert::Converter>>,
+    /// Send to Kindle, when configured.
+    pub kindle: Option<Arc<kindle::Kindle>>,
 }
 
 impl AppState {
@@ -112,6 +118,11 @@ impl AppState {
             current: 0,
             root_alias: false,
             auth: Arc::new(auth::Auth::new(config.password.clone())),
+            converter: config.converter.clone().map(|b| Arc::new(convert::Converter::new(b))),
+            kindle: match (&config.converter, &config.kindle) {
+                (Some(bin), Some(k)) => Some(Arc::new(kindle::Kindle::new(bin.clone(), k.clone())?)),
+                _ => None,
+            },
             insights: Arc::new(insights::Insights::new(collections.iter().map(|c| (c.pool.clone(), c.config.db.clone())).collect())),
             collections,
         };
@@ -165,6 +176,8 @@ fn collection_routes() -> Router<AppState> {
         .route("/api/books", get(api::books))
         .route("/api/books/{id}", get(api::book))
         .route("/api/books/{id}/download", get(api::download))
+        .route("/api/books/{id}/convert/{target}", get(api::convert))
+        .route("/api/books/{id}/kindle", post(api::send_to_kindle))
         .route("/api/books/{id}/cover", get(api::cover))
         .route("/books/{id}/cover", get(api::cover))
         .route("/api/groups", get(api::groups))
@@ -192,6 +205,7 @@ fn collection_routes() -> Router<AppState> {
         .route("/rows", get(ui::rows))
         .route("/count", get(ui::count))
         .route("/book/{id}", get(ui::book_page))
+        .route("/book/{id}/kindle", post(ui::kindle_post))
         .route("/groups", get(ui::groups_page))
         .route("/update", get(ui::update_page).post(ui::update_post))
         .route("/update/status", get(ui::update_fragment))

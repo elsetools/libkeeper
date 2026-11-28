@@ -19,8 +19,27 @@ bind = "127.0.0.1:8080"
 # Desktop binary used by the "Update DB" action (needs a password to be set).
 # libkeeper_bin = "/usr/local/bin/libkeeper"
 
+# Desktop binary used only for its converter and mailer: "Convert to EPUB / KEPUB / AZW3 / MOBI"
+# on book pages and in OPDS, and Send to Kindle. Default: libkeeper_bin. The Docker image sets it.
+# converter = "/usr/local/bin/libkeeper"
+
 # Open the DB with immutable=1: for read-only media where no -wal/-shm can exist and the
 # DB never changes while the server runs.
 # immutable = false
 
 # pool_size = 8
+
+# Send to Kindle (a button on each book page; needs `converter`). Books are sent only to the
+# addresses listed in `to`. `from` must be on Amazon's "Approved Personal Document E-mail List"
+# (Manage Your Content and Devices → Preferences → Personal Document Settings). Gmail, Yandex,
+# Mail.ru and others need an app password. The password can also come from the
+# LIBKEEPER_SMTP_PASSWORD environment variable instead of smtp_password / smtp_password_file.
+# [kindle]
+# smtp_host = "smtp.gmail.com"
+# smtp_port = 587                       # 465 with smtp_security = "ssl"
+# smtp_security = "starttls"            # starttls | ssl | none
+# smtp_user = "you@gmail.com"
+# smtp_password_file = "/etc/libkeeper-web.smtp-password"
+# from = "you@gmail.com"
+# to = ["you@kindle.com"]               # one address or a list
+# convert_pdf = false                   # subject "convert": Amazon reflows PDFs

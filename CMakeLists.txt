@@ -161,6 +161,8 @@ if(UNIX AND NOT APPLE)
     endforeach()
 endif()
 
+# Tests (BUILD_TESTING from include(CTest), ON by default; the web Docker image builds without them).
+if(BUILD_TESTING)
 enable_testing()
 
 qt_add_executable(libkeeper_tests
@@ -281,3 +283,4 @@ target_link_libraries(libkeeper_catalog_tests PRIVATE
 target_include_directories(libkeeper_catalog_tests PRIVATE src)
 add_test(NAME libkeeper_catalog_tests COMMAND $<TARGET_FILE:libkeeper_catalog_tests>)
 set_tests_properties(libkeeper_catalog_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()

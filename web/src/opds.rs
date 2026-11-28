@@ -272,10 +272,12 @@ struct Extra {
     annotation: HashMap<i64, String>,
     authors: HashMap<i64, Vec<(i64, String)>>,
     genres: HashMap<i64, Vec<String>>,
+    /// The converter is configured: offer converted formats too.
+    convert: bool,
 }
 
 fn load_extra(conn: &Connection, ids: &[i64]) -> anyhow::Result<Extra> {
-    let mut e = Extra { annotation: HashMap::new(), authors: HashMap::new(), genres: HashMap::new() };
+    let mut e = Extra { annotation: HashMap::new(), authors: HashMap::new(), genres: HashMap::new(), convert: false };
     if ids.is_empty() {
         return Ok(e);
     }
@@ -368,6 +370,21 @@ fn book_entry(x: &mut Xml, b: &BookRow, extra: &Extra, feed_updated: &str, lang:
             )?;
         }
     }
+    // Formats the built-in converter makes from the book's EPUB or FB2 (KEPUB for Kobo, AZW3 /
+    // MOBI for Kindle), after the book's own files so readers pick those first.
+    if extra.convert {
+        for t in crate::convert::offered(&b.formats) {
+            x.empty(
+                "link",
+                &[
+                    ("rel", "http://opds-spec.org/acquisition/open-access"),
+                    ("type", t.mime),
+                    ("href", &format!("/api/books/{}/convert/{}", b.id, t.name)),
+                    ("title", t.label),
+                ],
+            )?;
+        }
+    }
     for (aid, name) in extra.authors.get(&b.id).into_iter().flatten() {
         x.empty("link", &[("rel", "related"), ("type", ACQ_TYPE), ("href", &format!("/opds/author/{aid}")), ("title", name)])?;
     }
@@ -385,13 +402,15 @@ async fn acquisition(
 ) -> AppResult<Response> {
     let c = ctx(state, headers).await?;
     let page = crate::api::prepare_page(state, &params).await?;
+    let convert = state.converter.is_some();
     let (bp, extra): (BookPage, Extra) = state
         .pool
         .run(move |conn| {
             let fts = crate::db::fts_valid(conn)?;
             let bp = query::query_books(conn, &page, fts, false)?;
             let ids: Vec<i64> = bp.books.iter().map(|b| b.id).collect();
-            let extra = load_extra(conn, &ids)?;
+            let mut extra = load_extra(conn, &ids)?;
+            extra.convert = convert;
             Ok((bp, extra))
         })
         .await?;

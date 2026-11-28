@@ -470,6 +470,8 @@ pub fn config(f: &Fixture) -> Config {
         password: None,
         library_root: None,
         libkeeper_bin: None,
+        converter: None,
+        kindle: None,
         immutable: false,
         pool_size: 2,
         collections: Vec::new(),

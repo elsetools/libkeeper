@@ -524,8 +524,27 @@ fn human_size(n: i64) -> String {
     }
 }
 
-fn detail_markup(l: Lang, base: &str, d: &BookDetail) -> Markup {
+/// Converted downloads and Send to Kindle offered on a book page.
+struct Extras<'a> {
+    convert: bool,
+    /// The configured Kindle addresses (None = Send to Kindle is off).
+    kindle: Option<&'a [String]>,
+}
+
+fn kindle_note(l: Lang, result: &Result<String, AppError>) -> Markup {
+    match result {
+        Ok(address) => html! { span.ok { (l.tf("web.kindle_sent", &[address])) } },
+        Err(e) => html! { span.error { (l.tf("web.kindle_failed", &[&e.message])) } },
+    }
+}
+
+fn detail_markup(l: Lang, base: &str, d: &BookDetail, extras: &Extras) -> Markup {
     let home = home_of(base);
+    let formats: Vec<String> = d.files.iter().map(|f| f.format.clone()).collect();
+    let targets = if extras.convert { crate::convert::offered(&formats) } else { Vec::new() };
+    let kindle = extras
+        .kindle
+        .filter(|_| formats.iter().any(|f| api::KINDLE_SOURCES.contains(&f.as_str())));
     let b = &d.row;
     // `.fb2.zip` is offered for the (first) FB2 file of the book.
     let fb2_zip = d.files.iter().position(|f| f.format == "fb2");
@@ -556,6 +575,30 @@ fn detail_markup(l: Lang, base: &str, d: &BookDetail) -> Markup {
                 @if let Some(url) = &d.librusec_url {
                     " "
                     a.librusec href=(url) rel="noopener noreferrer" target="_blank" { (l.t("web.librusec")) }
+                }
+            }
+            @if !targets.is_empty() {
+                p.actions.convert title=(l.t("web.convert_hint")) {
+                    span.label { (l.t("web.convert")) }
+                    @for t in &targets {
+                        " "
+                        a.button href={ (base) "/api/books/" (b.id) "/convert/" (t.name) } download { (t.label) }
+                    }
+                }
+            }
+            @if let Some(addresses) = kindle {
+                form.kindle method="post" action={ (base) "/book/" (b.id) "/kindle" }
+                    hx-post={ (base) "/book/" (b.id) "/kindle" } hx-target="find output" hx-disabled-elt="find button" {
+                    @if addresses.len() > 1 {
+                        select name="to" aria-label=(l.t("kindle.address")) {
+                            @for (i, a) in addresses.iter().enumerate() { option value=(i) { (a) } }
+                        }
+                        " "
+                    }
+                    button type="submit" { (l.t("kindle.send")) }
+                    " "
+                    output { }
+                    span.htmx-indicator { (l.t("web.sending")) }
                 }
             }
             @if d.user.is_some() || !d.groups.is_empty() {
@@ -634,7 +677,7 @@ pub async fn book_page(State(state): State<AppState>, headers: HeaderMap, Path(i
             api::prefix_detail(&mut d, &ctx.base);
             let title = format!("{} — {}", d.row.title, ctx.title);
             let current = format!("{}/book/{id}", ctx.base);
-            Ok(html_response(layout(&ctx, &title, &current, detail_markup(ctx.lang, &ctx.base, &d))))
+            Ok(html_response(layout(&ctx, &title, &current, detail_markup(ctx.lang, &ctx.base, &d, &extras(&state)))))
         }
         None => {
             let body = html! { h1 { (ctx.lang.t("web.not_found")) } p { a href=(ctx.home) { (ctx.lang.t("web.back")) } } };
@@ -834,6 +877,29 @@ pub async fn update_post(State(state): State<AppState>, headers: HeaderMap, body
         Err(_) => Some(l.t("web.update_disabled")),
     };
     Ok(html_response(update_status_markup(l, &state.base, &state.update.status(), note)))
+}
+
+fn extras(state: &AppState) -> Extras<'_> {
+    Extras { convert: state.converter.is_some(), kindle: state.kindle.as_ref().map(|k| k.addresses()) }
+}
+
+/// `POST /book/{id}/kindle` from the book page: a status line for htmx, else the book page with it.
+pub async fn kindle_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> AppResult<Response> {
+    let l = Lang::from_headers(&headers);
+    let p: api::KindleParams = serde_urlencoded::from_bytes(&body).map_err(AppError::bad_request)?;
+    let result = api::kindle_send(&state, id, p.to).await;
+    if is_htmx(&headers) {
+        return Ok(html_response(kindle_note(l, &result)));
+    }
+    let ctx = page_ctx(&state, &headers).await?;
+    let back = format!("{}/book/{id}", ctx.base);
+    let body = html! { p.kindle { (kindle_note(l, &result)) } p { a href=(back) { "← " (l.t("web.back")) } } };
+    Ok(html_response(layout(&ctx, &l.t("kindle.send"), &back, body)))
 }
 
 pub async fn update_fragment(State(state): State<AppState>, headers: HeaderMap) -> Response {

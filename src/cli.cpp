@@ -7,25 +7,33 @@
 #include "archive_scanner.h"
 #include "genre_catalog.h"
 #include "book_database.h"
+#include "ebook_converter.h"
 #include "fulltext_index.h"
 #include "inpx_catalog.h"
 #include "library_updater.h"
 #include "smtp_mailer.h"
+#include "zip_reader.h"
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
 #include <QFileInfo>
 #include <QTextStream>
 #include <QThread>
+#include <algorithm>
 #include <cstdio>
+#ifdef Q_OS_WIN
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 namespace {
 
 const QStringList kCommands{QStringLiteral("--update"), QStringLiteral("--rebuild"), QStringLiteral("--import-inpx"),
                             QStringLiteral("--verify-inpx"), QStringLiteral("--vacuum"), QStringLiteral("--sync-inpx"), QStringLiteral("--genres-json"),
-                            QStringLiteral("--send-mail"), QStringLiteral("--fulltext-index"),
+                            QStringLiteral("--send-mail"), QStringLiteral("--convert"), QStringLiteral("--fulltext-index"),
                             QStringLiteral("--fulltext-search"), QStringLiteral("--catalog"), QStringLiteral("--help")};
 
 QTextStream &out()
@@ -53,6 +61,9 @@ int usage()
              "  libkeeper --send-mail --host <smtp> [--port N] [--security starttls|ssl|none] [--user U]\n"
              "         --from <addr> --to <addr> [--subject S] [--convert] [--timeout SEC] <file>...\n"
              "         (password from env LIBKEEPER_SMTP_PASSWORD; --convert = subject \"convert\" for PDF)\n"
+             "  libkeeper --convert <in.fb2|.fb2.zip|.epub|-> <out.epub|.kepub.epub|.azw3|.mobi|-> [--from fb2|epub]\n"
+             "         [--to epub|kepub|azw3|mobi] [--title T] [--author A]... [--series S] [--series-number N]\n"
+             "         [--language L] [--year Y] [--genre G]... [--annotation A]   (- = stdin / stdout)\n"
              "  libkeeper --fulltext-index <db.sqlite> [--formats pdf,djvu,...] [--threads N] [--retry-failed]\n"
              "         [--pdf auto|qtpdf|pdftotext]   (index file: <db>.fulltext.sqlite)\n"
              "  libkeeper --fulltext-search <db.sqlite> <query...> [--limit N] [--per-book N] [--ids]\n"
@@ -187,6 +198,149 @@ int sendMail(const QStringList &args)
     }
     out() << "DONE sent=" << files.size() << " to=" << to << '\n';
     out().flush();
+    return 0;
+}
+
+// Format of a book file name for --convert: "fb2", "epub", "kepub", "azw3", "mobi" or "fb2.zip".
+QString formatOfName(const QString &name)
+{
+    const QString lower = name.toLower();
+    for (const char *suffix : {".kepub.epub", ".fb2.zip", ".fb2", ".epub", ".azw3", ".mobi"}) {
+        if (lower.endsWith(QLatin1String(suffix))) {
+            const QString format = QString::fromLatin1(suffix + 1);
+            return format == QStringLiteral("kepub.epub") ? QStringLiteral("kepub") : format;
+        }
+    }
+    return {};
+}
+
+// libkeeper --convert <in> <out> [...]: one book with the built-in converter (no database).
+// The metadata options override what the file says, like the library record does in the app.
+int convertBook(const QStringList &args)
+{
+    static const QStringList valued{QStringLiteral("--from"),     QStringLiteral("--to"),
+                                    QStringLiteral("--title"),    QStringLiteral("--author"),
+                                    QStringLiteral("--series"),   QStringLiteral("--series-number"),
+                                    QStringLiteral("--language"), QStringLiteral("--year"),
+                                    QStringLiteral("--genre"),    QStringLiteral("--annotation")};
+    QStringList files;
+    BookRecord record;
+    QString from;
+    QString to;
+    for (qsizetype i = 2; i < args.size(); ++i) {
+        const QString &arg = args.at(i);
+        if (valued.contains(arg)) {
+            if (i + 1 >= args.size()) {
+                return usage();
+            }
+            const QString value = args.at(++i);
+            if (arg == QStringLiteral("--from")) {
+                from = value.toLower();
+            } else if (arg == QStringLiteral("--to")) {
+                to = value.toLower();
+            } else if (arg == QStringLiteral("--title")) {
+                record.title = value;
+            } else if (arg == QStringLiteral("--author")) {
+                record.authors << value;
+            } else if (arg == QStringLiteral("--series")) {
+                record.series = value;
+            } else if (arg == QStringLiteral("--series-number")) {
+                record.seriesNumber = value.toInt();
+            } else if (arg == QStringLiteral("--language")) {
+                record.language = value;
+            } else if (arg == QStringLiteral("--year")) {
+                record.yearOfPublication = value.toInt();
+            } else if (arg == QStringLiteral("--genre")) {
+                record.genres << value;
+            } else {
+                record.annotation = value;
+            }
+        } else if (arg == QStringLiteral("-") || !arg.startsWith(QStringLiteral("--"))) {
+            files << arg;
+        } else {
+            return usage();
+        }
+    }
+    if (files.size() != 2) {
+        return usage();
+    }
+    const QString &input = files.at(0);
+    const QString &output = files.at(1);
+    if (from.isEmpty()) {
+        from = formatOfName(input);
+    }
+    if (to.isEmpty()) {
+        to = formatOfName(output);
+    }
+    if (to == QStringLiteral("kepub.epub")) {
+        to = QStringLiteral("kepub");
+    }
+    if (from.isEmpty() || !EbookConverter::supportsFormat(to)) {
+        err() << "ERROR give the formats: --from fb2|fb2.zip|epub, --to epub|kepub|azw3|mobi\n";
+        err().flush();
+        return 2;
+    }
+
+    QByteArray data;
+    if (input == QStringLiteral("-")) {
+#ifdef Q_OS_WIN
+        _setmode(_fileno(stdin), _O_BINARY);
+#endif
+        QFile in;
+        if (!in.open(stdin, QIODevice::ReadOnly)) {
+            return fail(QStringLiteral("cannot read standard input"));
+        }
+        data = in.readAll();
+    } else {
+        QFile in(input);
+        if (!in.open(QIODevice::ReadOnly)) {
+            return fail(QStringLiteral("cannot read %1: %2").arg(input, in.errorString()));
+        }
+        data = in.readAll();
+    }
+    QString errorMessage;
+    if (from == QStringLiteral("fb2.zip") || from == QStringLiteral("zip")) {
+        ZipReader zip;
+        if (!zip.openData(data, &errorMessage)) {
+            return fail(errorMessage);
+        }
+        const auto entry = std::find_if(zip.entries().cbegin(), zip.entries().cend(), [](const ZipEntry &e) {
+            return e.name.endsWith(QStringLiteral(".fb2"), Qt::CaseInsensitive);
+        });
+        if (entry == zip.entries().cend()) {
+            return fail(QStringLiteral("no .fb2 file in the zip"));
+        }
+        data = zip.read(*entry, &errorMessage);
+        if (data.isEmpty()) {
+            return fail(errorMessage);
+        }
+        from = QStringLiteral("fb2");
+    }
+    if (from != QStringLiteral("fb2") && from != QStringLiteral("epub")) {
+        return fail(QStringLiteral("cannot convert from %1 (only fb2 and epub)").arg(from));
+    }
+
+    const QByteArray result = EbookConverter::convert(data, from, to, &record, &errorMessage);
+    if (result.isEmpty()) {
+        return fail(errorMessage.isEmpty() ? QStringLiteral("conversion failed") : errorMessage);
+    }
+    if (output == QStringLiteral("-")) {
+#ifdef Q_OS_WIN
+        _setmode(_fileno(stdout), _O_BINARY);
+#endif
+        QFile out;
+        if (!out.open(stdout, QIODevice::WriteOnly) || out.write(result) != result.size() || !out.flush()) {
+            return fail(QStringLiteral("cannot write standard output"));
+        }
+        return 0;
+    }
+    QFile out(output);
+    if (!out.open(QIODevice::WriteOnly) || out.write(result) != result.size() || !out.flush()) {
+        return fail(QStringLiteral("cannot write %1: %2").arg(output, out.errorString()));
+    }
+    out.close();
+    err() << "DONE format=" << to << " bytes=" << result.size() << '\n';
+    err().flush();
     return 0;
 }
 
@@ -472,6 +626,9 @@ int Cli::run(const QStringList &args)
     }
     if (command == QStringLiteral("--send-mail")) {
         return sendMail(args);
+    }
+    if (command == QStringLiteral("--convert")) {
+        return convertBook(args);
     }
     const QStringList params = positional(args);
 

@@ -56,6 +56,8 @@ See [docs/web.md](docs/web.md); the server is in `web/`.
   OPDS reader app (KOReader, PocketBook, FBReader…).
 - One server for all your collections (switch between them on the page; `/opds` lists them).
 - Read-only: the desktop app stays the only writer. Password required when not on localhost.
+- Convert to EPUB, KEPUB (Kobo), AZW3 or MOBI (Kindle) on download, also from OPDS readers, and
+  Send to Kindle by e-mail — with the desktop app's converter (included in the Docker image).
 - Can start a library update through the desktop app's command line.
 
 ## Download
@@ -93,6 +95,7 @@ libkeeper --rebuild library.sqlite /path/to/books     # first full scan
 libkeeper --update library.sqlite                     # incremental update
 libkeeper --import-inpx library.sqlite lib.inpx /path/to/books
 libkeeper --catalog library.sqlite catalog.epub --group author
+libkeeper --convert book.fb2 book.kepub.epub              # one book: EPUB, KEPUB, AZW3 or MOBI
 libkeeper --help                                      # all commands
 ```
 

@@ -13,7 +13,8 @@
 # immutable, so the container never writes anything. After updating a collection in the desktop
 # app, close the app (it folds its WAL into the database) and run `docker compose restart`.
 # Browser: http://<this machine>:8090 — OPDS readers: http://<this machine>:8090/opds
-# (any user name + the password from .env).
+# (any user name + the password from .env). Book pages offer EPUB/KEPUB/AZW3/MOBI conversions;
+# for Send to Kindle fill in [kindle] in libkeeper-web.toml and put LIBKEEPER_SMTP_PASSWORD in .env.
 
 services:
   libkeeper-web:
@@ -24,6 +25,8 @@ services:
       LIBKEEPER_PASSWORD: ${LIBKEEPER_PASSWORD:?set LIBKEEPER_PASSWORD in .env}
       LIBKEEPER_CONFIG: /etc/libkeeper-web.toml
       LIBKEEPER_IMMUTABLE: "1"
+      # Send to Kindle ([kindle] in libkeeper-web.toml): the SMTP password, from .env.
+      LIBKEEPER_SMTP_PASSWORD: ${LIBKEEPER_SMTP_PASSWORD:-}
     volumes:
       - ./libkeeper-web.toml:/etc/libkeeper-web.toml:ro
       - /path/to/librusec.sqlite:/data/librusec.sqlite:ro

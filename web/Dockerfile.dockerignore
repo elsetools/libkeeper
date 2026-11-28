@@ -5,3 +5,6 @@
 !web/Cargo.lock
 !web/src
 !web/static
+!CMakeLists.txt
+!src
+!packaging/icons

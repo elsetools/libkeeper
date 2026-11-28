@@ -17,7 +17,7 @@ use crate::i18n::Lang;
 use crate::library::{self, ZipItem, ENTRY_SEPARATOR};
 use crate::query::{self, BookPage, BookParams, BookRow};
 use crate::update::{StartError, UpdateOptions, UpdateStatus};
-use crate::AppState;
+use crate::{convert, kindle, AppState};
 
 /// Maximum number of books in one "download selected" zip.
 pub const MAX_SELECTED: usize = 100;
@@ -789,4 +789,122 @@ pub fn start_update(state: &AppState, opts: UpdateOptions) -> Result<(), AppErro
 pub async fn update_start(State(state): State<AppState>, body: Bytes) -> AppResult<impl IntoResponse> {
     start_update(&state, update_options(&body))?;
     Ok((StatusCode::ACCEPTED, Json(state.update.status())))
+}
+
+/// What a converted download or a Kindle mail is made from: one file of the book and the
+/// library metadata to write into it.
+struct ConvertSource {
+    file: BookMeta,
+    meta: convert::Meta,
+}
+
+/// The book's metadata and the file in the first available format of `prefer` (None = the book
+/// has none of them). 404 when there is no such book.
+async fn convert_source(state: &AppState, id: i64, prefer: &'static [&'static str]) -> AppResult<Option<ConvertSource>> {
+    let found = state
+        .pool
+        .run(move |c| {
+            let Some((d, _)) = load_detail(c, id)? else { return Ok(None) };
+            let formats: Vec<String> = d.files.iter().map(|f| f.format.clone()).collect();
+            let b = &d.row;
+            let authors = if d.authors.is_empty() {
+                b.author.as_deref().unwrap_or("").split(", ").filter(|a| !a.trim().is_empty()).map(str::to_owned).collect()
+            } else {
+                d.authors.iter().map(|a| a.name.clone()).collect()
+            };
+            let meta = convert::Meta {
+                title: b.title.clone(),
+                authors,
+                series: b.series.clone(),
+                series_number: b.series_number,
+                language: b.language.clone(),
+                year: b.year,
+                genres: d.genres.clone(),
+                annotation: d.annotation.clone(),
+            };
+            let Some(format) = prefer.iter().find(|p| formats.iter().any(|f| f == *p)) else {
+                return Ok(Some((meta, None)));
+            };
+            let file = find_meta(c, id, &Want::Format((*format).to_owned()))?.flatten();
+            Ok(Some((meta, file)))
+        })
+        .await?;
+    let Some((meta, file)) = found else { return Err(AppError::not_found()) };
+    Ok(file.map(|file| ConvertSource { file, meta }))
+}
+
+fn convert_error(e: convert::ConvertError) -> AppError {
+    match e {
+        convert::ConvertError::Failed(m) => AppError::new(StatusCode::UNPROCESSABLE_ENTITY, format!("cannot convert: {m}")),
+        convert::ConvertError::Unavailable(m) => {
+            tracing::error!("converter: {m}");
+            AppError::new(StatusCode::SERVICE_UNAVAILABLE, "the converter is not available")
+        }
+    }
+}
+
+/// `GET /api/books/{id}/convert/{target}`: the book converted to `epub`, `kepub`, `azw3` or
+/// `mobi` from its EPUB or FB2 file (desktop converter; needs `converter`).
+pub async fn convert(State(state): State<AppState>, Path((id, target)): Path<(i64, String)>) -> AppResult<Response> {
+    let converter = state.converter.clone().ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "converting is not configured"))?;
+    let t = convert::target(&target).ok_or_else(|| AppError::bad_request(format!("unknown format {target:?}")))?;
+    let Some(src) = convert_source(&state, id, &["epub", "fb2"]).await? else {
+        return Err(AppError::bad_request("the book has no EPUB or FB2 file to convert"));
+    };
+    let name = library::download_basename(src.file.author.as_deref(), &src.file.title, id);
+    let from = src.file.format.clone();
+    let book = load_book(&state, src.file).await?;
+    let data = converter.convert(book.data, &from, t.name, &src.meta).await.map_err(convert_error)?;
+    Ok(file_response(data, t.mime, &format!("{name}.{}", t.ext), &format!("{id}.{}", t.ext)))
+}
+
+/// The files Send to Kindle can use, best first (FB2 is converted to EPUB).
+pub const KINDLE_SOURCES: &[&str] = &["epub", "fb2", "pdf", "docx", "doc", "rtf"];
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct KindleParams {
+    /// Index of the configured Kindle address.
+    pub to: usize,
+}
+
+/// Send book `id` to configured Kindle address number `to`: its EPUB, else its FB2 converted to
+/// EPUB, else a PDF/DOC/DOCX/RTF file. Returns the address.
+pub async fn kindle_send(state: &AppState, id: i64, to: usize) -> AppResult<String> {
+    const PREFER: &[&str] = KINDLE_SOURCES;
+    let kindle = state.kindle.clone().ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "Send to Kindle is not configured"))?;
+    if to >= kindle.addresses().len() {
+        return Err(AppError::bad_request("unknown Kindle address"));
+    }
+    let Some(src) = convert_source(state, id, PREFER).await? else {
+        return Err(AppError::new(StatusCode::UNPROCESSABLE_ENTITY, "Amazon does not accept this book's formats"));
+    };
+    if src.file.size.is_some_and(|s| s as usize > kindle::MAX_BYTES) {
+        return Err(AppError::new(StatusCode::UNPROCESSABLE_ENTITY, "the book is larger than Amazon's 50 MB limit"));
+    }
+    let name = library::download_basename(src.file.author.as_deref(), &src.file.title, id);
+    let from = src.file.format.clone();
+    let book = load_book(state, src.file).await?;
+    let (data, ext) = if from == "fb2" {
+        let converter = state.converter.clone().ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "converting is not configured"))?;
+        (converter.convert(book.data, "fb2", "epub", &src.meta).await.map_err(convert_error)?, "epub".to_owned())
+    } else {
+        (book.data, from)
+    };
+    if data.len() > kindle::MAX_BYTES {
+        return Err(AppError::new(StatusCode::UNPROCESSABLE_ENTITY, "the book is larger than Amazon's 50 MB limit"));
+    }
+    let file_name = format!("{name}.{ext}");
+    let temp = tokio::task::spawn_blocking(move || kindle::TempFile::write(&file_name, &data))
+        .await
+        .map_err(|e| anyhow::anyhow!("temp file task failed: {e}"))?
+        .map_err(|e| anyhow::anyhow!("writing a temporary file: {e}"))?;
+    kindle.send(&temp.path, to).await.map_err(|m| AppError::new(StatusCode::BAD_GATEWAY, m))
+}
+
+/// `POST /api/books/{id}/kindle` with `to=<n>` (default 0) → `{"sent_to": "..."}`.
+pub async fn send_to_kindle(State(state): State<AppState>, Path(id): Path<i64>, body: Bytes) -> AppResult<Json<serde_json::Value>> {
+    let p: KindleParams = serde_urlencoded::from_bytes(&body).map_err(AppError::bad_request)?;
+    let address = kindle_send(&state, id, p.to).await?;
+    Ok(Json(serde_json::json!({ "sent_to": address })))
 }

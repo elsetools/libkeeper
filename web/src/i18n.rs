@@ -274,6 +274,22 @@ const STRINGS: &[Row] = &[
     ("web.all_formats", ["All formats", "Все форматы", "Усе фарматы"]),
     ("web.download_as", ["Download .%1", "Скачать .%1", "Спампаваць .%1"]),
     ("web.pages", ["Pages", "Страниц", "Старонак"]),
+    // --- converting and Send to Kindle ---
+    ("kindle.send", ["Send to Kindle", "Отправить на Kindle", "Адправіць на Kindle"]),
+    ("kindle.address", ["Kindle address", "Адрес Kindle", "Адрас Kindle"]),
+    ("web.convert", ["Convert to", "Конвертировать в", "Канвертаваць у"]),
+    ("web.convert_hint", [
+        "Converted from the book's EPUB or FB2 by LibKeeper's converter; takes a few seconds.",
+        "Конвертируется из EPUB или FB2 книги конвертером LibKeeper; занимает несколько секунд.",
+        "Канвертуецца з EPUB або FB2 кнігі канвертарам LibKeeper; займае некалькі секунд.",
+    ]),
+    ("web.sending", ["Sending…", "Отправка…", "Адпраўка…"]),
+    ("web.kindle_sent", [
+        "Sent to %1. The book appears on the Kindle in a few minutes.",
+        "Отправлено на %1. Книга появится на Kindle через несколько минут.",
+        "Адпраўлена на %1. Кніга з’явіцца на Kindle праз некалькі хвілін.",
+    ]),
+    ("web.kindle_failed", ["Not sent: %1", "Не отправлено: %1", "Не адпраўлена: %1"]),
 ];
 
 /// All (key, [en, ru, be]) rows. Keys outside `web.*` are copies of src/text_catalog.cpp.

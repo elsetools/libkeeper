@@ -34,6 +34,10 @@ pub struct Cli {
     /// Path to the desktop `libkeeper` binary; enables the "Update library" action.
     #[arg(long, env = "LIBKEEPER_BIN", alias = "fb2lib-bin")]
     pub libkeeper_bin: Option<PathBuf>,
+    /// Path to the desktop `libkeeper` binary used only for its converter and mailer ("Download
+    /// as EPUB/KEPUB/AZW3/MOBI", Send to Kindle). Default: --libkeeper-bin.
+    #[arg(long, env = "LIBKEEPER_CONVERTER")]
+    pub converter: Option<PathBuf>,
     /// Open the database with immutable=1 (read-only media without -wal/-shm files).
     /// LIBKEEPER_IMMUTABLE accepts 1/0, true/false, yes/no, on/off.
     #[arg(long, env = "LIBKEEPER_IMMUTABLE", value_parser = clap::builder::BoolishValueParser::new())]
@@ -55,6 +59,8 @@ struct FileConfig {
     libkeeper_bin: Option<PathBuf>,
     immutable: Option<bool>,
     pool_size: Option<usize>,
+    converter: Option<PathBuf>,
+    kindle: Option<crate::kindle::KindleConfig>,
     #[serde(default)]
     collections: Vec<CollectionConfig>,
 }
@@ -81,6 +87,10 @@ pub struct Config {
     pub password: Option<String>,
     pub library_root: Option<PathBuf>,
     pub libkeeper_bin: Option<PathBuf>,
+    /// The `libkeeper` binary for converting books and Send to Kindle (None = both off).
+    pub converter: Option<PathBuf>,
+    /// Send to Kindle (`[kindle]` in the config file; needs `converter`).
+    pub kindle: Option<crate::kindle::KindleConfig>,
     pub immutable: bool,
     pub pool_size: usize,
     /// All collections when there are several (`[[collections]]` or repeated `--db`); empty =
@@ -151,7 +161,9 @@ impl Config {
             bind,
             password,
             library_root: collections.first().map_or(library_root, |c| c.library_root.clone()),
+            converter: cli.converter.or(file.converter).or_else(|| cli.libkeeper_bin.clone()).or_else(|| file.libkeeper_bin.clone()),
             libkeeper_bin: cli.libkeeper_bin.or(file.libkeeper_bin),
+            kindle: file.kindle,
             immutable: cli.immutable || file.immutable.unwrap_or(false),
             pool_size: cli.pool_size.or(file.pool_size).unwrap_or(8).clamp(1, 64),
             collections,
@@ -167,6 +179,12 @@ impl Config {
                  set --password / LIBKEEPER_PASSWORD / password_file",
                 self.bind
             );
+        }
+        if let Some(k) = &self.kindle {
+            if self.converter.is_none() {
+                bail!("[kindle] needs the libkeeper binary: set converter / LIBKEEPER_CONVERTER");
+            }
+            k.validate()?;
         }
         Ok(())
     }
