@@ -25,10 +25,25 @@ bool load(const QByteArray &input, const QString &inputFormat, Ebook::Book *book
 // Library metadata (title, authors, genres, series, language, year, annotation) into the model;
 // empty / zero fields of the record are ignored.
 void applyMetadata(Ebook::Book *book, const BookRecord &record);
+// Sort name ("Surname, Given names") of a library author: that of the book's own author with the
+// same name words, else the last word as the surname ("" for a one-word name).
+QString authorSort(const QString &author, const QStringList &bookAuthors, const QStringList &bookSorts);
+// Typography for Russian, Belarusian, Ukrainian and Polish books: a no-break space after
+// one-letter words (в, к, с, у, і, ў…), so that no line ends with one. Other languages unchanged.
+void bindShortWords(Ebook::Book *book);
+// The one-letter words of a language ("" = none bound).
+QString shortWordLetters(const QString &language);
 // Writes the model in the given format. Empty array (with *error) on failure.
 QByteArray write(const Ebook::Book &book, const QString &outputFormat, QString *error);
 
-// load() + applyMetadata() (when metadata is not null) + write().
+// A fixed-layout (pre-paginated) EPUB: converting it would lose its layout.
+bool isFixedLayoutEpub(const QByteArray &epub);
+// An EPUB read and written again before Send to Kindle (EPUB → EPUB): fonts unscrambled, library
+// metadata, typography. Writes `target` and returns true; false (nothing written) when the book is
+// better sent as it is (fixed layout, or the converter cannot read it).
+bool cleanEpubFile(const QString &source, const QString &target, const BookRecord &metadata);
+// load() + applyMetadata() (when metadata is not null) + write(). EPUB → EPUB of a fixed-layout
+// book returns the input unchanged.
 QByteArray convert(const QByteArray &input, const QString &inputFormat, const QString &outputFormat,
                    const BookRecord *metadata, QString *error);
 

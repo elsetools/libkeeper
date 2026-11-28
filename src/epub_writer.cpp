@@ -384,6 +384,11 @@ QByteArray write(const Ebook::Book &book, QString *error, const Options &options
         ++creator;
         opf += QStringLiteral("    <dc:creator id=\"creator%1\">%2</dc:creator>\n").arg(creator).arg(escapeText(author.simplified()));
         opf += QStringLiteral("    <meta refines=\"#creator%1\" property=\"role\" scheme=\"marc:relators\">aut</meta>\n").arg(creator);
+        const qsizetype index = meta.authors.indexOf(author);
+        const QString sort = index < meta.authorSorts.size() ? meta.authorSorts.at(index).simplified() : QString();
+        if (!sort.isEmpty()) {
+            opf += QStringLiteral("    <meta refines=\"#creator%1\" property=\"file-as\">%2</meta>\n").arg(creator).arg(escapeText(sort));
+        }
     }
     opf += QStringLiteral("    <dc:language>%1</dc:language>\n").arg(escapeText(language));
     if (!meta.date.isEmpty()) {

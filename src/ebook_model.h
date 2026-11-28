@@ -91,6 +91,9 @@ struct TocEntry {
 struct Metadata {
     QString title;
     QStringList authors;
+    // Sort names of `authors`, same order: "Толстой, Лев Николаевич" ("" = unknown). Written as
+    // file-as, so readers sort by surname.
+    QStringList authorSorts;
     QString language;    // "ru", "en-US", ...
     QString series;
     QString seriesIndex; // "3", "2.5" (empty = none)

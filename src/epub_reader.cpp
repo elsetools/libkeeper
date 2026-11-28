@@ -3,8 +3,11 @@
 #include "book_content.h"
 #include "zip_reader.h"
 
+#include <QCryptographicHash>
 #include <QHash>
+#include <QRegularExpression>
 #include <QSet>
+#include <QUrl>
 
 #include <functional>
 
@@ -121,6 +124,112 @@ QString firstImageSource(const Node &node, const QString &documentHref)
     return {};
 }
 
+// --- Font obfuscation (META-INF/encryption.xml). Shops scramble embedded fonts so they cannot be
+// reused outside the book; readers unscramble them with a key from the book's identifier:
+//  * IDPF (http://www.idpf.org/2008/embedding): XOR of the first 1040 bytes with the SHA-1 of
+//    the unique identifier (whitespace removed);
+//  * Adobe (http://ns.adobe.com/pdf/enc#RC): XOR of the first 1024 bytes with the 16 bytes of
+//    the urn:uuid identifier.
+// The converted book carries no encryption.xml, so its fonts must be plain.
+
+const QString kIdpfObfuscation = QStringLiteral("http://www.idpf.org/2008/embedding");
+const QString kAdobeObfuscation = QStringLiteral("http://ns.adobe.com/pdf/enc#RC");
+
+// Zip path → algorithm of every resource listed in encryption.xml.
+QHash<QString, QString> encryptedResources(ZipReader &zip)
+{
+    QHash<QString, QString> result;
+    if (!zip.findEntry(QStringLiteral("META-INF/encryption.xml"))) {
+        return result;
+    }
+    const Node root = parseMember(zip, QStringLiteral("META-INF/encryption.xml"), nullptr);
+    std::function<void(const Node &)> walk = [&](const Node &n) {
+        if (n.name == QLatin1String("EncryptedData")) {
+            const Node *method = n.find(u"EncryptionMethod");
+            const Node *reference = n.find(u"CipherReference");
+            if (method && reference) {
+                const QString uri = QUrl::fromPercentEncoding(reference->attribute(u"URI").toUtf8());
+                result.insert(uri.startsWith(QLatin1Char('/')) ? uri.mid(1) : uri, method->attribute(u"Algorithm"));
+            }
+            return;
+        }
+        for (const Node &c : n.children) {
+            walk(c);
+        }
+    };
+    walk(root);
+    return result;
+}
+
+bool looksLikeFont(const QByteArray &data)
+{
+    for (const char *magic : {"\x00\x01\x00\x00", "OTTO", "true", "typ1", "ttcf", "wOFF", "wOF2"}) {
+        if (data.startsWith(QByteArray(magic, 4))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+QByteArray xorPrefix(QByteArray data, const QByteArray &key, qsizetype length)
+{
+    const qsizetype n = qMin(length, data.size());
+    for (qsizetype i = 0; i < n; ++i) {
+        data[i] = char(data[i] ^ key[i % key.size()]);
+    }
+    return data;
+}
+
+QByteArray idpfKey(const QString &identifier)
+{
+    QString id = identifier;
+    id.remove(QRegularExpression(QStringLiteral("[ \\t\\r\\n]")));
+    return QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha1);
+}
+
+QByteArray adobeKey(const QString &identifier)
+{
+    QString hex = identifier.trimmed().toLower();
+    if (hex.startsWith(QLatin1String("urn:uuid:"))) {
+        hex = hex.mid(9);
+    }
+    hex.remove(QLatin1Char('-'));
+    if (hex.size() != 32 || hex.contains(QRegularExpression(QStringLiteral("[^0-9a-f]")))) {
+        return {};
+    }
+    return QByteArray::fromHex(hex.toLatin1());
+}
+
+// The plain font, or the data unchanged when no identifier gives a font (not a font, or real DRM).
+QByteArray deobfuscateFont(const QByteArray &data, const QString &algorithm, const QString &uniqueIdentifier,
+                           const QStringList &identifiers)
+{
+    if (algorithm != kIdpfObfuscation && algorithm != kAdobeObfuscation) {
+        return data;  // a cipher (DRM), not obfuscation
+    }
+    QStringList candidates{uniqueIdentifier};
+    candidates += identifiers;
+    // The declared algorithm first, then the other one: books get them mixed up.
+    const bool idpfFirst = algorithm == kIdpfObfuscation;
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool idpf = (pass == 0) == idpfFirst;
+        for (const QString &identifier : std::as_const(candidates)) {
+            if (identifier.trimmed().isEmpty()) {
+                continue;
+            }
+            const QByteArray key = idpf ? idpfKey(identifier) : adobeKey(identifier);
+            if (key.isEmpty()) {
+                continue;
+            }
+            const QByteArray plain = xorPrefix(data, key, idpf ? 1040 : 1024);
+            if (looksLikeFont(plain)) {
+                return plain;
+            }
+        }
+    }
+    return data;
+}
+
 } // namespace
 
 namespace EpubReader {
@@ -178,7 +287,10 @@ bool read(const QByteArray &epub, Ebook::Book *book, QString *error)
     const QString uniqueId = package.attribute(u"unique-identifier");
     QString coverId;
     QString collectionId;
+    QString uniqueIdentifier;
+    QStringList identifiers;
     QHash<QString, QHash<QString, QString>> refines;  // id → property → value
+    QStringList creatorIds;
     if (const Node *metadata = childNamed(package, u"metadata")) {
         std::function<void(const Node &)> walk = [&](const Node &parent) {
             for (const Node &c : parent.children) {
@@ -191,10 +303,16 @@ bool read(const QByteArray &epub, Ebook::Book *book, QString *error)
                     const QString role = c.attribute(u"opf:role");
                     if (role.isEmpty() || role == QLatin1String("aut")) {
                         meta.authors << value;
+                        meta.authorSorts << c.attribute(u"opf:file-as").simplified();
+                        creatorIds << c.attribute(u"id");
                     }
                 } else if (c.name == QLatin1String("language") && meta.language.isEmpty()) {
                     meta.language = value;
                 } else if (c.name == QLatin1String("identifier")) {
+                    identifiers << value;
+                    if (!uniqueId.isEmpty() && c.attribute(u"id") == uniqueId) {
+                        uniqueIdentifier = value;
+                    }
                     const QString scheme = c.attribute(u"opf:scheme").toLower();
                     if (scheme == QLatin1String("isbn") || value.startsWith(QLatin1String("urn:isbn:"))) {
                         meta.isbn = value.startsWith(QLatin1String("urn:isbn:")) ? value.mid(9) : value;
@@ -233,6 +351,11 @@ bool read(const QByteArray &epub, Ebook::Book *book, QString *error)
         };
         walk(*metadata);
     }
+    for (qsizetype i = 0; i < meta.authorSorts.size(); ++i) {
+        if (meta.authorSorts[i].isEmpty() && !creatorIds[i].isEmpty()) {
+            meta.authorSorts[i] = refines.value(creatorIds[i]).value(QStringLiteral("file-as")).simplified();
+        }
+    }
     if (!collectionId.isEmpty() && meta.seriesIndex.isEmpty()) {
         meta.seriesIndex = refines.value(collectionId).value(QStringLiteral("group-position"));
     }
@@ -266,6 +389,7 @@ bool read(const QByteArray &epub, Ebook::Book *book, QString *error)
     }
 
     // --- resources
+    const QHash<QString, QString> encrypted = encryptedResources(zip);
     for (const Item &item : itemOrder) {
         if (item.mediaType == QLatin1String("text/css")) {
             QString readError;
@@ -285,7 +409,10 @@ bool read(const QByteArray &epub, Ebook::Book *book, QString *error)
                    || item.href.endsWith(QLatin1String(".ttf"), Qt::CaseInsensitive)
                    || item.href.endsWith(QLatin1String(".otf"), Qt::CaseInsensitive)) {
             QString readError;
-            const QByteArray data = zip.read(item.zipPath, &readError);
+            QByteArray data = zip.read(item.zipPath, &readError);
+            if (encrypted.contains(item.zipPath) && !looksLikeFont(data)) {
+                data = deobfuscateFont(data, encrypted.value(item.zipPath), uniqueIdentifier, identifiers);
+            }
             if (!data.isEmpty()) {
                 book->resources.append({item.href, item.mediaType, data});
             }

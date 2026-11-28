@@ -218,8 +218,9 @@ still writes nothing to the databases or the library.
   takes 0.1–0.5 s. Nothing is cached.
 * **Send to Kindle**: a `[kindle]` section (see
   [`libkeeper-web.example.toml`](../web/deploy/libkeeper-web.example.toml)) adds a button to book
-  pages with an EPUB, FB2, PDF, DOCX, DOC or RTF file. The EPUB is sent as it is, FB2 is converted
-  to EPUB first, other files are sent as they are (Amazon does not take MOBI, AZW3, DjVu or CHM;
+  pages with an EPUB, FB2, PDF, DOCX, DOC or RTF file. FB2 is converted to EPUB; an EPUB is
+  written again by the converter (unscrambled fonts, library metadata, typography; as it is when
+  that fails or the book is fixed-layout); other files are sent as they are (Amazon does not take MOBI, AZW3, DjVu or CHM;
   50 MB per mail). The file is written to a private temporary folder, sent with
   `libkeeper --send-mail` (password in `LIBKEEPER_SMTP_PASSWORD`) and deleted. Books go only to
   the addresses in `to`, chosen from a list when there are several; the page never takes an

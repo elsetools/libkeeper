@@ -14,6 +14,7 @@
 #include "zip_reader.h"
 
 #include <QBuffer>
+#include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QImage>
 #include <QProcess>
@@ -42,6 +43,8 @@ QByteArray imageBytes(const char *format, int width, int height, QColor color)
 }
 
 const QString kSentence1 = QStringLiteral("Мороз и солнце, день чудесный.");
+// kSentence1 after EbookConverter::convert (no-break space after the one-letter word).
+const QString kSentence1Bound = QStringLiteral("Мороз и\u00A0солнце, день чудесный.");
 const QString kSentence2 = QStringLiteral("The quick brown fox jumps over the lazy dog.");
 const QString kNoteText = QStringLiteral("Это текст первого примечания.");
 const QString kPoemLine = QStringLiteral("Ещё ты дремлешь, друг прелестный");
@@ -276,6 +279,8 @@ private slots:
     void mobi_structure();
     void exportBook_builtin();
     void calibre_readsOutputs();
+    void typography_notes_authorSort();
+    void epub_obfuscatedFonts();
     void realBooks();
 };
 
@@ -742,13 +747,14 @@ void TestConverter::kepub_structure()
     }
     QVERIFY(documents >= 3);
     const QString all = spannedText.join(QString());
-    QVERIFY(all.contains(kSentence1));
+    QVERIFY(all.contains(kSentence1Bound));
     QVERIFY(all.contains(kTableCell));
     QVERIFY(all.contains(QStringLiteral("курсив")));
 
     // EpubWriter without options is the plain EPUB writer.
     Ebook::Book book;
     QVERIFY(Fb2ToEbook::convert(richFb2(), &book, &error));
+    EbookConverter::bindShortWords(&book);  // as EbookConverter::convert does
     for (const Ebook::Document &document : std::as_const(book.documents)) {
         const QByteArray xhtml = EpubWriter::documentXhtml(document, book.metadata.language);
         QCOMPARE(plain.read(QStringLiteral("OEBPS/") + document.href, &error), xhtml);
@@ -906,7 +912,7 @@ void TestConverter::azw3_fromEpub()
     const Pdb pdb = readPdb(azw3);
     QCOMPARE(pdb.type, QByteArray("BOOKMOBI"));
     const QByteArray text = mobiText(pdb);
-    QVERIFY(text.contains(kSentence1.toUtf8()));
+    QVERIFY(text.contains(kSentence1Bound.toUtf8()));
     QVERIFY(text.contains(kTableCell.toUtf8()));
 }
 
@@ -1155,6 +1161,165 @@ void TestConverter::calibre_readsOutputs()
     QVERIFY2(runTool(ebookConvert, {azw3Path, roundTrip}, &output), qPrintable(output.right(2000)));
     QVERIFY(QFileInfo(roundTrip).size() > 1000);
     QVERIFY2(!output.contains(QStringLiteral("Traceback")), qPrintable(output.right(2000)));
+}
+
+void TestConverter::typography_notes_authorSort()
+{
+    // No-break spaces after one-letter words (ru/be/uk/pl only), not inside <code>, not at the
+    // end of a block; bound before an inline element.
+    Ebook::Book book;
+    book.metadata.language = QStringLiteral("ru");
+    Ebook::Document document;
+    document.html = Ebook::parseXml(QStringLiteral(
+        "<html><head><title>t</title></head><body>"
+        "<p>Я шёл в лес и к реке, а с ним «в путь» — и\nвсё. Конец и</p>"
+        "<p>Он пошёл в <a href=\"#x\">дом</a> и т. д., А. С. Пушкин</p>"
+        "<pre>и в код</pre></body></html>"));
+    book.documents.append(document);
+    Ebook::Book english = book;
+    english.metadata.language = QStringLiteral("en");
+    EbookConverter::bindShortWords(&book);
+    EbookConverter::bindShortWords(&english);
+    const QString html = Ebook::serialized(book.documents.first().html);
+    const QChar nb(0x00A0);
+    QVERIFY2(html.contains(QStringLiteral("<p>Я%1шёл в%1лес и%1к%1реке, а%1с%1ним «в%1путь» — и%1всё. Конец и</p>").arg(nb)),
+             qPrintable(html));
+    QVERIFY2(html.contains(QStringLiteral("пошёл в%1<a href=\"#x\">дом</a> и%1т. д., А. С. Пушкин").arg(nb)), qPrintable(html));
+    QVERIFY(html.contains(QStringLiteral("<pre>и в код</pre>")));
+    QVERIFY(!Ebook::serialized(english.documents.first().html).contains(nb));
+    QCOMPARE(EbookConverter::shortWordLetters(QStringLiteral("be-BY")).contains(QChar(0x045E)), true);  // ў
+    QVERIFY(EbookConverter::shortWordLetters(QStringLiteral("de")).isEmpty());
+
+    // Author sort names: from the FB2 (last-name), carried over to the library's spelling, else guessed.
+    const QStringList bookAuthors{QStringLiteral("Александр Сергеевич Пушкин"), QStringLiteral("Co-Author")};
+    const QStringList bookSorts{QStringLiteral("Пушкин, Александр Сергеевич"), QString()};
+    QCOMPARE(EbookConverter::authorSort(QStringLiteral("Пушкин Александр Сергеевич"), bookAuthors, bookSorts),
+             QStringLiteral("Пушкин, Александр Сергеевич"));
+    QCOMPARE(EbookConverter::authorSort(QStringLiteral("Лев Толстой"), bookAuthors, bookSorts), QStringLiteral("Толстой, Лев"));
+    QCOMPARE(EbookConverter::authorSort(QStringLiteral("Co-Author"), bookAuthors, bookSorts), QString());
+
+    QString error;
+    BookRecord record;
+    record.authors = QStringList{QStringLiteral("Александр Сергеевич Пушкин")};
+    const QByteArray epub = EbookConverter::convert(richFb2(), QStringLiteral("fb2"), QStringLiteral("epub"), &record, &error);
+    QVERIFY2(!epub.isEmpty(), qPrintable(error));
+    ZipReader zip;
+    QVERIFY(zip.openData(epub, &error));
+    const QString opf = QString::fromUtf8(zip.read(QStringLiteral("OEBPS/content.opf"), &error));
+    QVERIFY2(opf.contains(QStringLiteral("<meta refines=\"#creator1\" property=\"file-as\">Пушкин, Александр Сергеевич</meta>")),
+             qPrintable(opf));
+    // Read back from the EPUB (EPUB → AZW3 / KEPUB keeps it).
+    Ebook::Book back;
+    QVERIFY(EbookConverter::load(epub, QStringLiteral("epub"), &back, &error));
+    QCOMPARE(back.metadata.authorSorts, QStringList{QStringLiteral("Пушкин, Александр Сергеевич")});
+
+    // Notes: noteref links, <aside epub:type="endnote"> starting with the back link.
+    QString text;
+    for (const QString &name : zip.entryNames()) {
+        if (name.endsWith(QLatin1String(".xhtml"))) {
+            text += QString::fromUtf8(zip.read(name, &error));
+        }
+    }
+    QVERIFY2(text.contains(QRegularExpression(QStringLiteral("<a [^>]*class=\"noteref\"[^>]*epub:type=\"noteref\""))), qPrintable(text.left(3000)));
+    QVERIFY(text.contains(QRegularExpression(
+        QStringLiteral("<aside [^>]*epub:type=\"endnote\"[^>]*>\\s*<p class=\"note-title\"><a href=\"text\\d+\\.xhtml#nref\\d+\">1</a>"))));
+    QVERIFY(!text.contains(QStringLiteral("<div class=\"note\"")));
+}
+
+// Fonts scrambled as shops do (META-INF/encryption.xml) come out plain, for either algorithm.
+void TestConverter::epub_obfuscatedFonts()
+{
+    QByteArray font("\x00\x01\x00\x00", 4);
+    for (int i = 0; i < 3000; ++i) {
+        font += char(i * 7);
+    }
+    const QString uuid = QStringLiteral("urn:uuid:0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0");
+    const auto obfuscate = [&](const QByteArray &key, int length) {
+        QByteArray out = font;
+        for (int i = 0; i < length; ++i) {
+            out[i] = char(out[i] ^ key[i % key.size()]);
+        }
+        return out;
+    };
+    const QByteArray idpf = obfuscate(QCryptographicHash::hash(QStringLiteral("isbn-978 5 00").remove(QLatin1Char(' ')).toUtf8(),
+                                                               QCryptographicHash::Sha1), 1040);
+    const QByteArray adobe = obfuscate(QByteArray::fromHex("0f1e2d3c4b5a69788796a5b4c3d2e1f0"), 1024);
+    const QString opf = QStringLiteral(
+        "<?xml version=\"1.0\"?><package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"id\">"
+        "<metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:identifier id=\"id\">isbn-978 5 00</dc:identifier>"
+        "<dc:identifier>%1</dc:identifier><dc:title>Fonts</dc:title><dc:language>ru</dc:language></metadata>"
+        "<manifest><item id=\"t\" href=\"t.xhtml\" media-type=\"application/xhtml+xml\"/>"
+        "<item id=\"f1\" href=\"fonts/a b.ttf\" media-type=\"font/ttf\"/>"
+        "<item id=\"f2\" href=\"fonts/b.otf\" media-type=\"application/vnd.ms-opentype\"/>"
+        "<item id=\"f3\" href=\"fonts/c.ttf\" media-type=\"font/ttf\"/></manifest>"
+        "<spine><itemref idref=\"t\"/></spine></package>").arg(uuid);
+    const QString encryption = QStringLiteral(
+        "<encryption xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\" xmlns:enc=\"http://www.w3.org/2001/04/xmlenc#\">"
+        "<enc:EncryptedData><enc:EncryptionMethod Algorithm=\"http://www.idpf.org/2008/embedding\"/>"
+        "<enc:CipherData><enc:CipherReference URI=\"OEBPS/fonts/a%20b.ttf\"/></enc:CipherData></enc:EncryptedData>"
+        "<enc:EncryptedData><enc:EncryptionMethod Algorithm=\"http://ns.adobe.com/pdf/enc#RC\"/>"
+        "<enc:CipherData><enc:CipherReference URI=\"OEBPS/fonts/b.otf\"/></enc:CipherData></enc:EncryptedData>"
+        "<enc:EncryptedData><enc:EncryptionMethod Algorithm=\"http://www.idpf.org/2008/embedding\"/>"
+        "<enc:CipherData><enc:CipherReference URI=\"OEBPS/fonts/c.ttf\"/></enc:CipherData></enc:EncryptedData>"
+        "</encryption>");
+    QString error;
+    const QByteArray epub = ZipWriter::archive(
+        {{QStringLiteral("mimetype"), "application/epub+zip", true},
+         {QStringLiteral("META-INF/container.xml"),
+          "<?xml version=\"1.0\"?><container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">"
+          "<rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>"},
+         {QStringLiteral("META-INF/encryption.xml"), encryption.toUtf8()},
+         {QStringLiteral("OEBPS/content.opf"), opf.toUtf8()},
+         {QStringLiteral("OEBPS/t.xhtml"),
+          "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>t</title></head><body><p>Текст</p></body></html>"},
+         {QStringLiteral("OEBPS/fonts/a b.ttf"), idpf},
+         {QStringLiteral("OEBPS/fonts/b.otf"), adobe},
+         {QStringLiteral("OEBPS/fonts/c.ttf"), font}},  // listed, but not scrambled
+        &error);
+    QVERIFY2(!epub.isEmpty(), qPrintable(error));
+    Ebook::Book book;
+    QVERIFY2(EpubReader::read(epub, &book, &error), qPrintable(error));
+    QCOMPARE(book.resources.size(), 3);
+    for (const Ebook::Resource &resource : std::as_const(book.resources)) {
+        QVERIFY2(resource.data == font, qPrintable(resource.href));
+    }
+    // And the converted book carries them plain.
+    const QByteArray out = EbookConverter::convert(epub, QStringLiteral("epub"), QStringLiteral("epub"), nullptr, &error);
+    ZipReader zip;
+    QVERIFY(zip.openData(out, &error));
+    QVERIFY(!zip.findEntry(QStringLiteral("META-INF/encryption.xml")));
+    int fonts = 0;
+    for (const QString &name : zip.entryNames()) {
+        if (name.contains(QLatin1String("fonts/"))) {
+            QCOMPARE(zip.read(name, &error), font);
+            ++fonts;
+        }
+    }
+    QCOMPARE(fonts, 3);
+
+    // Send to Kindle: the EPUB is written again (cleanEpubFile), except a fixed-layout one.
+    QVERIFY(!EbookConverter::isFixedLayoutEpub(epub));
+    QTemporaryDir dir;
+    const QString source = dir.filePath(QStringLiteral("in.epub"));
+    const QString target = dir.filePath(QStringLiteral("out.epub"));
+    QFile file(source);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(epub);
+    file.close();
+    BookRecord record;
+    record.title = QStringLiteral("Из библиотеки");
+    QVERIFY(EbookConverter::cleanEpubFile(source, target, record));
+    Ebook::Book cleaned;
+    QFile cleanedFile(target);
+    QVERIFY(cleanedFile.open(QIODevice::ReadOnly));
+    QVERIFY(EpubReader::read(cleanedFile.readAll(), &cleaned, &error));
+    QCOMPARE(cleaned.metadata.title, record.title);
+    QString fixedOpf = opf;
+    fixedOpf.replace(QStringLiteral("</metadata>"), QStringLiteral("<meta property=\"rendition:layout\">pre-paginated</meta></metadata>"));
+    const QByteArray fixed = ZipWriter::archive(
+        {{QStringLiteral("mimetype"), "application/epub+zip", true}, {QStringLiteral("OEBPS/content.opf"), fixedOpf.toUtf8()}}, &error);
+    QVERIFY(EbookConverter::isFixedLayoutEpub(fixed));
+    QCOMPARE(EbookConverter::convert(fixed, QStringLiteral("epub"), QStringLiteral("epub"), nullptr, &error), fixed);
 }
 
 // Manual check on real books: LIBKEEPER_CONVERTER_SAMPLES="a.fb2|b.zip|..." (zip: every .fb2 inside,

@@ -4,6 +4,7 @@
 
 #include "book_files.h"
 #include "book_table_model.h"
+#include "ebook_converter.h"
 #include "settings_dialog.h"
 #include "smtp_mailer.h"
 #include "text_catalog.h"
@@ -67,7 +68,8 @@ void MainWindow::sendSelectedToKindle()
     const bool convertPdf = m_settings.uiValue(QStringLiteral("kindle/convertPdf"), false).toBool();
     const SmtpSettings smtp = smtpSettingsFrom(m_settings);
 
-    // Which file of each book: a format Amazon takes (EPUB first), else one to convert to EPUB.
+    // Which file of each book: its EPUB, else its FB2 converted to EPUB, else another format
+    // Amazon takes (PDF, DOCX, DOC, RTF): reflowable text reads better than a PDF.
     struct Job {
         BookRecord file;
         bool convert = false;
@@ -91,20 +93,18 @@ void MainWindow::sendSelectedToKindle()
         job.name = safeFileName(book.authors.isEmpty() ? book.title
                                                        : QStringLiteral("%1 - %2").arg(book.authors.first(), book.title));
         bool found = false;
+        const BookRecord source = BookFiles::exportSource(files, QStringLiteral("epub"));
+        if (source.format == QStringLiteral("epub") || source.format == QStringLiteral("fb2")) {
+            job.file = source;
+            job.convert = source.format == QStringLiteral("fb2");
+            found = true;
+        }
         for (const QString &format : preference) {
             for (const BookRecord &file : std::as_const(files)) {
                 if (!found && file.format == format) {
                     job.file = file;
                     found = true;
                 }
-            }
-        }
-        if (!found) {
-            const BookRecord source = BookFiles::exportSource(files, QStringLiteral("epub"));
-            if (source.format == QStringLiteral("fb2")) {
-                job.file = source;
-                job.convert = true;
-                found = true;
             }
         }
         if (found) {
@@ -181,6 +181,14 @@ void MainWindow::sendSelectedToKindle()
                     continue;
                 }
                 attachmentName = job.name + QLatin1Char('.') + job.file.format;
+                if (job.file.format == QStringLiteral("epub")) {
+                    // Through the converter: plain fonts, library metadata, typography. The book
+                    // goes as it is when that fails.
+                    const QString target = temp.filePath(QStringLiteral("%1.epub").arg(i));
+                    if (EbookConverter::cleanEpubFile(path, target, job.file)) {
+                        path = target;
+                    }
+                }
             }
             if (QFileInfo(path).size() > Kindle::kMaxMailBytes) {
                 errors << QStringLiteral("%1: %2").arg(job.file.title,

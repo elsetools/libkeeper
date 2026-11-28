@@ -259,3 +259,30 @@ async fn copy_to_reader_markup() {
     assert!(js.header("content-type").unwrap().starts_with("text/javascript"));
     assert!(js.text().contains("showDirectoryPicker"));
 }
+
+/// Send to Kindle of an EPUB: written again by the converter (plain fonts, library metadata),
+/// or sent as it is when the converter cannot read it.
+#[tokio::test]
+async fn kindle_epub_goes_through_converter() {
+    let mut f = fixture();
+    let id = add_v4_books(&mut f)["epub3"];
+    let original = f.files.iter().find(|(i, _)| *i == id).map(|(_, d)| d.clone()).expect("epub3 file");
+    let out = f.dir.path().join("out");
+    let sent = || {
+        let attached = std::fs::read_to_string(out.join("path")).unwrap();
+        std::fs::read(out.join(Path::new(&attached).file_name().unwrap())).unwrap()
+    };
+    for (body, cleaned) in [(ECHO, true), ("cat > /dev/null; echo 'ERROR Cannot read' >&2; exit 1", false)] {
+        let bin = fake_libkeeper(&f, body);
+        let mut c = config(&f);
+        c.converter = Some(bin);
+        c.kindle = Some(kindle_config());
+        let app = router(AppState::new(c).unwrap());
+        let r = send(&app, post_form(&format!("/api/books/{id}/kindle"), "", false)).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+        assert!(args_log(&f).contains("--convert - - --from epub --to epub"), "{}", args_log(&f));
+        let mut expected = if cleaned { b"CONVERTED:".to_vec() } else { Vec::new() };
+        expected.extend(&original);
+        assert_eq!(sent(), expected, "cleaned: {cleaned}");
+    }
+}

@@ -74,6 +74,23 @@ QString authorName(const Node &author)
     return parts.join(QLatin1Char(' '));
 }
 
+// "Surname, First Middle" ("" without a last name).
+QString authorSortName(const Node &author)
+{
+    const QString last = childText(author, u"last-name");
+    if (last.isEmpty()) {
+        return {};
+    }
+    QStringList given;
+    for (const char *field : {"first-name", "middle-name"}) {
+        const QString value = childText(author, QString::fromLatin1(field));
+        if (!value.isEmpty()) {
+            given << value;
+        }
+    }
+    return given.isEmpty() ? last : last + QStringLiteral(", ") + given.join(QLatin1Char(' '));
+}
+
 QString paragraphsText(const Node &node)
 {
     QStringList lines;
@@ -362,6 +379,7 @@ void Converter::readMetadata(const Node &description)
                 const QString name = authorName(c);
                 if (!name.isEmpty()) {
                     meta.authors << name;
+                    meta.authorSorts << authorSortName(c);
                 }
             } else if (c.name == QLatin1String("genre")) {
                 const QString genre = c.plainText().simplified();
@@ -466,6 +484,9 @@ void Converter::inlineElement(const Node &source, Node &out)
             a.setAttribute(QStringLiteral("fb2-target"), href.mid(1));
             if (note) {
                 a.setAttribute(QStringLiteral("class"), QStringLiteral("noteref"));
+                // Pop-up notes (Kindle, Kobo, KOReader, Apple Books): the link is a noteref and
+                // the note an <aside> marked as a note.
+                a.setAttribute(QStringLiteral("epub:type"), QStringLiteral("noteref"));
                 if (!a.hasAttribute(u"id")) {
                     a.setAttribute(QStringLiteral("id"), newId(QStringLiteral("nref")));
                 }
@@ -913,8 +934,12 @@ void Converter::convertNotesBody(const Node &body, int index)
             }
             continue;
         }
-        Node note(QStringLiteral("div"));
+        // An <aside> that starts with its back link (on the note number) and has none at the end:
+        // Send to Kindle shows such notes in pop-ups. "endnote", not "footnote": the notes keep
+        // their place at the end of the book (Apple Books hides footnote asides).
+        Node note(QStringLiteral("aside"));
         note.setAttribute(QStringLiteral("class"), QStringLiteral("note"));
+        note.setAttribute(QStringLiteral("epub:type"), QStringLiteral("endnote"));
         setElementId(note, attr(c, u"id"));
         note.text = QStringLiteral("\n");
         const QString noteId = note.attribute(u"id");
@@ -1116,7 +1141,7 @@ QString defaultStylesheet()
         "code { font-family: monospace; }\n"
         "a.noteref { text-decoration: none; }\n"
         "a.noteref sup { font-size: 0.75em; line-height: 0; }\n"
-        "div.note { margin: 0.6em 0; }\n"
+        "aside.note { display: block; margin: 0.6em 0; border: none; page-break-inside: auto; }\n"
         "p.note-title { text-indent: 0; font-weight: bold; }\n");
 }
 

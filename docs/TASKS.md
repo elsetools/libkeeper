@@ -116,6 +116,26 @@ On btrfs, per-file zstd compression stores it in ≈ 236 MB (`btrfs property set
 v4 → v5 migration on the real DB (471k books): 1.3 s. Showing a second collection next to Librusec
 costs ≈ 0.25 s per whole-library sort (sort keys for the merge).
 
+## Converter fixes from epubQTools
+
+epubQTools (AGPL-3.0, `other/epubQTools`) fixes EPUBs for Kindle. Its ideas are reimplemented
+here, not ported (the web server runs the converter for remote users; AGPL code would need the
+source offered to them).
+
+| Idea | Status |
+|---|---|
+| Pop-up notes: FB2 note links `epub:type="noteref"`, notes `<aside epub:type="endnote">` starting with their back link (Send to Kindle shows such asides in pop-ups) | done |
+| Author sort (`file-as` "Surname, Given names") from FB2 `last-name` / EPUB `file-as`, carried to the library's spelling, else the last word | done (EPUB, KEPUB; AZW3/MOBI have no field for it) |
+| No-break space after one-letter words (ru, be, uk, pl), not in `pre`/`code`, not at a block end | done |
+| Unscramble obfuscated fonts (`encryption.xml`, IDPF and Adobe; the other algorithm and every identifier are tried) | done; a real Adobe-obfuscated book from the library came out with valid fonts |
+| Send to Kindle: EPUBs go through the converter (fonts, metadata, typography), as they are if it fails or the book is fixed-layout; FB2 before PDF/DOCX on the desktop as on the web | done |
+| Hyphenation with soft hyphens + `hyphens: manual` (Liang patterns; Kindle takes the language from the text) | idea, large; needs a device test for ru/be |
+| Approximate page list (EPUB `page-list`, APNX for USB Kindles) | idea |
+| Remove shop pages, hidden watermarks, calibre `jacket.xhtml` | idea |
+| "Contents" landmark for Send to Kindle ("Go to → Contents") | idea |
+| CSS / empty `<title>` / empty TOC entry / `amzn-*` attribute repairs | idea |
+| Amazon's upload page as an alternative to e-mail | idea |
+
 ## Ideas from calibre (not done)
 
 calibre (GPLv3, sources in `other/calibre`) has these features that libkeeper does not. Ordered by
