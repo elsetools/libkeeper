@@ -93,14 +93,28 @@ pub(crate) fn read_limited(mut r: impl Read, what: &str) -> Result<Vec<u8>, Book
 
 pub(crate) fn read_member<R: Read + std::io::Seek>(archive: R, name: &str, what: &str) -> Result<Vec<u8>, BookError> {
     let mut zip = zip::ZipArchive::new(archive).map_err(|e| BookError::Io(format!("{what}: {e}")))?;
-    let member = match zip.by_name(name) {
-        Ok(m) => m,
-        Err(zip::result::ZipError::FileNotFound) => {
-            return Err(BookError::NotFound(format!("{what}: member {name:?} not found")))
-        }
-        Err(e) => return Err(BookError::Io(format!("{what}: {e}"))),
+    let index = match zip.index_for_name(name) {
+        Some(i) => Some(i),
+        // Names not flagged as UTF-8 are decoded by the zip crate as CP437, but the desktop app
+        // (ZipReader::decodeName) stores them as UTF-8 when valid, else CP866 — compare that way.
+        None => (0..zip.len()).find(|&i| {
+            zip.by_index_raw(i).map(|m| decode_member_name(m.name_raw()) == name).unwrap_or(false)
+        }),
     };
+    let Some(index) = index else {
+        return Err(BookError::NotFound(format!("{what}: member {name:?} not found")));
+    };
+    let member = zip.by_index(index).map_err(|e| BookError::Io(format!("{what}: {e}")))?;
     read_limited(member, &format!("{what}::{name}"))
+}
+
+/// A zip member name as the desktop app decodes it when the UTF-8 flag is not set:
+/// UTF-8 if the bytes are valid UTF-8, otherwise DOS Cyrillic (CP866).
+pub(crate) fn decode_member_name(raw: &[u8]) -> std::borrow::Cow<'_, str> {
+    match std::str::from_utf8(raw) {
+        Ok(s) => std::borrow::Cow::Borrowed(s),
+        Err(_) => encoding_rs::IBM866.decode_without_bom_handling(raw).0,
+    }
 }
 
 /// Read the book file (`.fb2` or `.epub`) of a book stored at `path` (already resolved) / `entry_path`.
@@ -183,5 +197,74 @@ mod tests {
     fn basename_sanitizes() {
         assert_eq!(download_basename(Some("A/B"), "x:y?", 1), "A_B - x_y_");
         assert_eq!(download_basename(None, "...", 7), "book-7");
+    }
+
+    /// A zip with one stored member whose name is raw bytes without the UTF-8 flag.
+    fn zip_with_raw_name(name: &[u8], data: &[u8]) -> Vec<u8> {
+        let crc = {
+            let mut c = 0xffff_ffffu32;
+            for &b in data {
+                c ^= b as u32;
+                for _ in 0..8 {
+                    c = if c & 1 != 0 { (c >> 1) ^ 0xedb8_8320 } else { c >> 1 };
+                }
+            }
+            !c
+        };
+        let (n, len) = (name.len() as u16, data.len() as u32);
+        let mut out = Vec::new();
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        for v in [20u16, 0, 0, 0, 0] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [crc, len, len] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&n.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name);
+        out.extend_from_slice(data);
+        let central = out.len() as u32;
+        out.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        for v in [20u16, 20, 0, 0, 0, 0] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [crc, len, len] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [n, 0, 0, 0, 0] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(name);
+        let size = out.len() as u32 - central;
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        for v in [0u16, 0, 1, 1] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [size, central] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn member_names_in_cp866_and_unflagged_utf8() {
+        // "DOC/Бетон.pdf" in CP866 (DOS Cyrillic), no UTF-8 flag — as written by old Windows/DOS zippers.
+        let mut cp866 = b"DOC/".to_vec();
+        cp866.extend_from_slice(&[0x81, 0xa5, 0xe2, 0xae, 0xad]);
+        cp866.extend_from_slice(b".pdf");
+        let zip = zip_with_raw_name(&cp866, b"%PDF-1.4 test");
+        let got = read_member(std::io::Cursor::new(zip), "DOC/Бетон.pdf", "t").unwrap();
+        assert_eq!(got, b"%PDF-1.4 test");
+
+        // UTF-8 bytes without the flag (many tools write these).
+        let zip = zip_with_raw_name("книга.fb2".as_bytes(), b"<FictionBook/>");
+        assert_eq!(read_member(std::io::Cursor::new(zip), "книга.fb2", "t").unwrap(), b"<FictionBook/>");
+
+        let zip = zip_with_raw_name(b"a.fb2", b"x");
+        assert!(matches!(read_member(std::io::Cursor::new(zip), "b.fb2", "t"), Err(BookError::NotFound(_))));
     }
 }

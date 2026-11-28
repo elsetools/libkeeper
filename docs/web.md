@@ -186,14 +186,23 @@ Unknown codes and free-text genres are shown unchanged. Layout adapts to phone w
   ```sh
   docker build -f web/Dockerfile -t libkeeper-web .   # repo root: needs docs/genres.json
   docker run -d -p 8080:8080 \
-    -v /var/lib/libkeeper:/data:ro -v /media/library:/library:ro \
-    -e LIBKEEPER_DB=/data/libkeeper.sqlite -e LIBKEEPER_PASSWORD=change-me -e LIBKEEPER_IMMUTABLE=1 \
+    -v /path/to/books.sqlite:/data/libkeeper.sqlite:ro -v /path/to/library/folder:/library:ro \
+    -e LIBKEEPER_PASSWORD=change-me -e LIBKEEPER_IMMUTABLE=1 \
     libkeeper-web
   ```
 
-  The image listens on `0.0.0.0:8080`, so a password is mandatory. `LIBKEEPER_LIBRARY_ROOT`
-  defaults to `/library`. With `:ro` on `/data`, use `LIBKEEPER_IMMUTABLE=1` (restart the
-  container after desktop updates) or mount `/data` read-write.
+  The image listens on `0.0.0.0:8080`, so a password is mandatory. Mount the collection's own
+  library folder (`settings.absoluteLibraryPath`, the folder chosen in the desktop app) at
+  `/library` — `archive_path` is relative to it, so mounting a parent folder makes every
+  download fail. With the database mounted read-only, set `LIBKEEPER_IMMUTABLE=1` (`1`/`true`/`yes`
+  all work); the server then ignores `-wal`/`-shm`, so close the desktop app after an update (it
+  checkpoints the WAL) and restart the container. Or mount the database's folder read-write instead.
+
+* Docker Compose, one container per collection: [`web/deploy/compose.example.yaml`](../web/deploy/compose.example.yaml)
+  (password in an `.env` file next to it, `docker compose up -d`).
+
+* Zip member names without the UTF-8 flag are matched the way the desktop app stores them
+  (UTF-8 when valid, otherwise CP866), so archives made by old DOS/Windows zippers work.
 
 ### ARM64 (Raspberry Pi, NAS)
 

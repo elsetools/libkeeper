@@ -34,7 +34,8 @@ pub struct Cli {
     #[arg(long, env = "LIBKEEPER_BIN", alias = "fb2lib-bin")]
     pub libkeeper_bin: Option<PathBuf>,
     /// Open the database with immutable=1 (read-only media without -wal/-shm files).
-    #[arg(long, env = "LIBKEEPER_IMMUTABLE")]
+    /// LIBKEEPER_IMMUTABLE accepts 1/0, true/false, yes/no, on/off.
+    #[arg(long, env = "LIBKEEPER_IMMUTABLE", value_parser = clap::builder::BoolishValueParser::new())]
     pub immutable: bool,
     /// Number of pooled SQLite connections.
     #[arg(long, env = "LIBKEEPER_POOL_SIZE")]
@@ -144,5 +145,17 @@ mod tests {
         let cli = Cli { db: Some("x.sqlite".into()), ..Default::default() };
         let c = Config::from_cli(cli).unwrap();
         assert_eq!(c.bind.to_string(), "127.0.0.1:8080");
+    }
+
+    #[test]
+    fn immutable_flag_and_env_values() {
+        assert!(Cli::try_parse_from(["libkeeper-web", "--immutable"]).unwrap().immutable);
+        assert!(!Cli::try_parse_from(["libkeeper-web"]).unwrap().immutable);
+        // The only test that touches this variable, so setting it here does not race.
+        for (value, expected) in [("1", true), ("yes", true), ("true", true), ("on", true), ("0", false), ("false", false)] {
+            std::env::set_var("LIBKEEPER_IMMUTABLE", value);
+            assert_eq!(Cli::try_parse_from(["libkeeper-web"]).unwrap().immutable, expected, "{value}");
+        }
+        std::env::remove_var("LIBKEEPER_IMMUTABLE");
     }
 }

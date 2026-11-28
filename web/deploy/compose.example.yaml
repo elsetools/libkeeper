@@ -1,0 +1,37 @@
+# libkeeper-web with Docker Compose: one container per collection, everything mounted read-only.
+#
+#   cp web/deploy/compose.example.yaml ~/libkeeper-web/compose.yaml     # edit the paths below
+#   printf 'LIBKEEPER_PASSWORD=%s\n' "$(openssl rand -base64 12)" > ~/libkeeper-web/.env
+#   chmod 600 ~/libkeeper-web/.env
+#   docker build -f web/Dockerfile -t libkeeper-web .                   # from the repo root
+#   cd ~/libkeeper-web && docker compose up -d
+#
+# Each collection needs its database file and its library folder (the folder shown as the
+# collection's library in the desktop app = settings.absoluteLibraryPath in the database).
+# The database is mounted as a single read-only file and opened as immutable, so the containers
+# never write anything. After updating a collection in the desktop app, close the app (it folds
+# its WAL into the database) and run `docker compose restart`.
+# OPDS readers: http://<this machine>:8090/opds, any user name + the password from .env.
+
+x-libkeeper: &libkeeper
+  image: libkeeper-web:latest
+  restart: unless-stopped
+  environment:
+    LIBKEEPER_PASSWORD: ${LIBKEEPER_PASSWORD:?set LIBKEEPER_PASSWORD in .env}
+    LIBKEEPER_IMMUTABLE: "1"
+
+services:
+  books:
+    <<: *libkeeper
+    ports: ["8090:8080"]          # host port : container port
+    volumes:
+      - /path/to/books.sqlite:/data/libkeeper.sqlite:ro
+      - /path/to/library/folder:/library:ro
+
+  # A second collection: copy the service with another name, host port and paths.
+  # more-books:
+  #   <<: *libkeeper
+  #   ports: ["8091:8080"]
+  #   volumes:
+  #     - /path/to/more-books.sqlite:/data/libkeeper.sqlite:ro
+  #     - /path/to/other/library:/library:ro

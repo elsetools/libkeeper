@@ -15,6 +15,7 @@ axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "io-util", "sync", "time", "signal", "fs"] }
 rusqlite = { version = "0.37", features = ["bundled", "hooks"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+encoding_rs = "0.8"   # CP866 member names in old zips (same rule as the desktop ZipReader)
 quick-xml = "0.38"
 maud = "0.27"
 serde = { version = "1", features = ["derive"] }
