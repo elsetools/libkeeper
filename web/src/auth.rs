@@ -149,11 +149,21 @@ impl Auth {
     }
 }
 
+/// The path inside a collection: `/c/<id>/opds` → `/opds` (unchanged without the prefix).
+fn collection_path(path: &str) -> &str {
+    match path.strip_prefix("/c/").and_then(|rest| rest.find('/').map(|i| &rest[i..])) {
+        Some(inner) => inner,
+        None if path.starts_with("/c/") => "/",
+        None => path,
+    }
+}
+
 fn is_public(path: &str) -> bool {
-    path == "/health" || path == "/login" || path.starts_with("/static/")
+    collection_path(path) == "/health" || path == "/login" || path.starts_with("/static/")
 }
 
 fn wants_html(path: &str, headers: &HeaderMap) -> bool {
+    let path = collection_path(path);
     if path.starts_with("/opds") || path.starts_with("/api/") {
         return false;
     }

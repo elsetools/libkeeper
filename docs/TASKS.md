@@ -103,9 +103,12 @@ On btrfs, per-file zstd compression stores it in ≈ 236 MB (`btrfs property set
 | W5 | HTML UI (htmx), en/ru/be | done |
 | W6 | OPDS 1.2 catalog | done (not yet tried in a real e-reader app) |
 | W7 | Auth, rate limit, CSRF, security headers | done |
-| W8 | Dockerfile, systemd unit | written; Dockerfile not built here (no docker) |
+| W8 | Dockerfile, systemd unit | done; image built and run against the real collections (Compose, everything read-only) |
 | W9 | Contract tests | done |
 | W10 | "Update library" from the browser via the CLI | done |
+| W11 | Several collections in one server (`[[collections]]` / repeated `--db`, `/c/<id>/…`, switcher, `/opds` lists them) | done |
+| W12 | Desktop filters on the web: annotation, keywords, added in last N days, Librusec rating, folder, opened in the app, genre by name, full-text index, also in another collection | done; "also in" built in ≈ 1.5 s for 473k books, then cached |
+| W13 | Zip members with CP866 names (no UTF-8 flag), `LIBKEEPER_IMMUTABLE=1` | done |
 
 v4 → v5 migration on the real DB (471k books): 1.3 s. Showing a second collection next to Librusec
 costs ≈ 0.25 s per whole-library sort (sort keys for the merge).

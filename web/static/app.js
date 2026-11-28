@@ -34,6 +34,13 @@
       if (img.complete && img.naturalWidth === 0) img.classList.add("missing");
     });
   });
+  // Slow filters (no index: annotation, keywords, text inside books) search on Enter only, like
+  // the desktop app: typing in them must not trigger the form's live search.
+  ["input", "change"].forEach(function (type) {
+    document.addEventListener(type, function (e) {
+      if (e.target && e.target.hasAttribute && e.target.hasAttribute("data-slow")) e.stopPropagation();
+    }, true);
+  });
   // Selection lives inside #results; filter changes must not submit it.
   document.addEventListener("htmx:afterSwap", update);
   document.addEventListener("DOMContentLoaded", update);

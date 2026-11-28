@@ -4,7 +4,8 @@
 #   docker run --rm -p 8080:8080 \
 #     -v /path/to/books.sqlite:/data/libkeeper.sqlite:ro -v /path/to/library/folder:/library:ro \
 #     -e LIBKEEPER_PASSWORD=change-me -e LIBKEEPER_IMMUTABLE=1 libkeeper-web
-# /library = the collection's own library folder. Several collections: web/deploy/compose.example.yaml.
+# /library = the collection's own library folder. Several collections in one container:
+# web/deploy/compose.example.yaml + libkeeper-web.collections.example.toml.
 # See docs/web.md for the read-only/WAL notes.
 
 FROM rust:1.93-bookworm AS build

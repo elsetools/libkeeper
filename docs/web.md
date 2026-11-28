@@ -18,7 +18,7 @@ cargo build --release
 
 | option | env | TOML | default |
 | --- | --- | --- | --- |
-| `--db PATH` | `LIBKEEPER_DB` | `db` | required |
+| `--db PATH` (repeatable) | `LIBKEEPER_DB` | `db` | required (or `[[collections]]`) |
 | `--bind IP:PORT` | `LIBKEEPER_BIND` | `bind` | `127.0.0.1:8080` |
 | `--password PW` | `LIBKEEPER_PASSWORD` | `password` | none |
 | `--password-file F` | `LIBKEEPER_PASSWORD_FILE` | `password_file` | none |
@@ -29,6 +29,35 @@ cargo build --release
 | `--config FILE` | `LIBKEEPER_CONFIG` | | none |
 
 CLI/env values override the TOML file. Logging: `RUST_LOG=debug`.
+
+### Several collections
+
+One server can serve several collections (databases). List them in the config file:
+
+```toml
+[[collections]]
+db = "/data/librusec.sqlite"
+id = "librusec"              # optional: URL name (/c/librusec); default from the name or file name
+name = "Librusec"            # optional: default collectionName from the database, else the file name
+library_root = "/library/librusec"   # optional, as library_root above
+# immutable = true           # optional, default = top-level immutable
+
+[[collections]]
+db = "/data/mybooks.sqlite"
+library_root = "/library/books"
+```
+
+or repeat `--db` (each library folder then comes from its database). `[[collections]]` in the file
+wins over `--db` / `LIBKEEPER_DB` / `library_root` (so the Docker image's defaults do not get in the way).
+
+* Each collection lives under `/c/<id>/…`: web pages, `/api/…`, `/opds/…`, `/health`. Pages show
+  a switcher between collections; all links stay inside the current collection.
+* The first collection also answers at the unprefixed URLs (old bookmarks, OPDS readers set up
+  earlier); there `/opds` is a navigation feed of the collections.
+* With a single collection nothing changes: no `/c/` prefix, `/opds` is the catalog root.
+* One password and one session for all collections. The update action runs per collection.
+* OPDS entry ids include the collection id (`urn:libkeeper:<id>:book:<n>`): book ids repeat across
+  databases.
 
 * Binding to anything other than a loopback address **requires a password**; the server
   refuses to start otherwise.
@@ -76,6 +105,14 @@ CLI/env values override the TOML file. Logging: `RUST_LOG=debug`.
 | `read=1` / `read=0` | marked read / not marked read in the desktop app (`user_books.read`) |
 | `rating_min=N` | user rating ≥ N (`user_books.rating`, 1–5) |
 | `group=ID` | books in user group `ID` (`user_group_books`; `1` = Favorites) |
+| `read=opened` | opened from the desktop app (`user_books.opened_at` set; nothing matches in databases without that column) |
+| `annotation`, `keywords` | contains, Unicode-folded: `fold(col) LIKE '%searchKey(x)%'` (`fold` = searchKey, registered on every connection as in the desktop app). No index: scans every book (≈ 0.2 s on 471k) |
+| `added_days=N` | added in the last N days: `added_date >= date('now', '-N days')` |
+| `lib_rate_min=N` | Librusec rating ≥ N (`lib_rate`) |
+| `folder=a/b` | books under that folder of the library (and its sub-folders): `archive_path >= 'a/b/' AND archive_path < 'a/b0'`; leading/trailing `/` ignored, `..` ignored |
+| `genre` | substring of the genre codes, **or** any code whose name (en/ru/be) contains it — "детектив" finds `detective`, `det_classic`, … |
+| `fulltext` | words in the books' text from the desktop's full-text index `<db>.fulltext.sqlite` (desktop syntax: words match as prefixes, `"phrase"`, `-word`, `OR`). Nothing matches when the collection has no index |
+| `also_in=1` / `also_in=2` | (several collections) also in another collection / only in this one, matched like the desktop: same normalized title and author key, any file, format or edition; a 12+ character title also matches when one side has no author. Built on first use (≈ 1.5 s for 473k books), cached until a database file changes |
 | `sort` | `title`, `author` (default), `genre`, `year`, `added` (`added_date, author_lc, title_lc, id`), `language`, `location`; also `id`, `series` (`series_number, title_lc, id`) and `new` (`added_date, id`) for OPDS |
 | `order` | `asc` (default) / `desc`; applies to every column, including the final `id` |
 | `limit` | 1–200, default 50 |
@@ -117,7 +154,7 @@ SQLite seek in the index.
 
 | path | feed |
 | --- | --- |
-| `/opds` | navigation root |
+| `/opds` | navigation root (with several collections, the unprefixed `/opds` lists the collections) |
 | `/opds/opensearch.xml` | OpenSearch description (absolute URL from `Host` / `X-Forwarded-Proto`) |
 | `/opds/search?q=` | acquisition: title/author/series search |
 | `/opds/new` | acquisition: new arrivals, `added_date DESC, id DESC` |
@@ -163,7 +200,13 @@ HTML page polls it every second.
 ## UI
 
 Server-rendered HTML (maud) + vendored htmx 2.0.4 (no build step): one "search everything" box
-plus filters (including read status, minimum user rating and group), debounced live filter,
+plus the desktop app's filters — title, author, series, genre (drop-down or name), language,
+format, years published / added, added in the last N days, read / unread / opened in the app,
+user and Librusec rating, group, folder of the library, annotation, keywords, text inside books
+(full-text index), also in another collection, hide duplicates. Debounced live filter, except the
+slow ones without an index (annotation, keywords, text inside books), which search on Enter as in
+the desktop app; filters a collection has no data for (Librusec rating, folders, full-text index,
+other collections) are not shown;
 infinite scroll, checkbox selection and "download selected as zip". The list shows `added_date`
 and the Librusec rating (★). The book page shows the cover (hidden by `app.js` when there is
 none), `.epub` or `.fb2`/`.fb2.zip` downloads, the Librusec link and rating, the user's rating,
@@ -198,7 +241,8 @@ Unknown codes and free-text genres are shown unchanged. Layout adapts to phone w
   all work); the server then ignores `-wal`/`-shm`, so close the desktop app after an update (it
   checkpoints the WAL) and restart the container. Or mount the database's folder read-write instead.
 
-* Docker Compose, one container per collection: [`web/deploy/compose.example.yaml`](../web/deploy/compose.example.yaml)
+* Docker Compose, one container for all collections: [`web/deploy/compose.example.yaml`](../web/deploy/compose.example.yaml)
+  with [`web/deploy/libkeeper-web.collections.example.toml`](../web/deploy/libkeeper-web.collections.example.toml)
   (password in an `.env` file next to it, `docker compose up -d`).
 
 * Zip member names without the UTF-8 flag are matched the way the desktop app stores them

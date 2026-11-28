@@ -472,6 +472,7 @@ pub fn config(f: &Fixture) -> Config {
         libkeeper_bin: None,
         immutable: false,
         pool_size: 2,
+        collections: Vec::new(),
     }
 }
 

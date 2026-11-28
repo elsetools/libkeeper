@@ -1,37 +1,32 @@
-# libkeeper-web with Docker Compose: one container per collection, everything mounted read-only.
+# libkeeper-web with Docker Compose: one container for all collections, everything mounted read-only.
 #
-#   cp web/deploy/compose.example.yaml ~/libkeeper-web/compose.yaml     # edit the paths below
-#   printf 'LIBKEEPER_PASSWORD=%s\n' "$(openssl rand -base64 12)" > ~/libkeeper-web/.env
-#   chmod 600 ~/libkeeper-web/.env
-#   docker build -f web/Dockerfile -t libkeeper-web .                   # from the repo root
-#   cd ~/libkeeper-web && docker compose up -d
+#   mkdir ~/libkeeper-web && cd ~/libkeeper-web
+#   cp <repo>/web/deploy/compose.example.yaml compose.yaml                         # edit the paths
+#   cp <repo>/web/deploy/libkeeper-web.collections.example.toml libkeeper-web.toml   # one entry per collection
+#   printf 'LIBKEEPER_PASSWORD=%s\n' "$(openssl rand -base64 12)" > .env && chmod 600 .env
+#   docker build -f <repo>/web/Dockerfile -t libkeeper-web <repo>
+#   docker compose up -d
 #
-# Each collection needs its database file and its library folder (the folder shown as the
-# collection's library in the desktop app = settings.absoluteLibraryPath in the database).
-# The database is mounted as a single read-only file and opened as immutable, so the containers
-# never write anything. After updating a collection in the desktop app, close the app (it folds
-# its WAL into the database) and run `docker compose restart`.
-# OPDS readers: http://<this machine>:8090/opds, any user name + the password from .env.
-
-x-libkeeper: &libkeeper
-  image: libkeeper-web:latest
-  restart: unless-stopped
-  environment:
-    LIBKEEPER_PASSWORD: ${LIBKEEPER_PASSWORD:?set LIBKEEPER_PASSWORD in .env}
-    LIBKEEPER_IMMUTABLE: "1"
+# Each collection needs its database file and its library folder (the folder chosen for the
+# collection in the desktop app = settings.absoluteLibraryPath in the database), mounted below and
+# named in libkeeper-web.toml. The databases are mounted as single read-only files and opened as
+# immutable, so the container never writes anything. After updating a collection in the desktop
+# app, close the app (it folds its WAL into the database) and run `docker compose restart`.
+# Browser: http://<this machine>:8090 — OPDS readers: http://<this machine>:8090/opds
+# (any user name + the password from .env).
 
 services:
-  books:
-    <<: *libkeeper
+  libkeeper-web:
+    image: libkeeper-web:latest
+    restart: unless-stopped
     ports: ["8090:8080"]          # host port : container port
+    environment:
+      LIBKEEPER_PASSWORD: ${LIBKEEPER_PASSWORD:?set LIBKEEPER_PASSWORD in .env}
+      LIBKEEPER_CONFIG: /etc/libkeeper-web.toml
+      LIBKEEPER_IMMUTABLE: "1"
     volumes:
-      - /path/to/books.sqlite:/data/libkeeper.sqlite:ro
-      - /path/to/library/folder:/library:ro
-
-  # A second collection: copy the service with another name, host port and paths.
-  # more-books:
-  #   <<: *libkeeper
-  #   ports: ["8091:8080"]
-  #   volumes:
-  #     - /path/to/more-books.sqlite:/data/libkeeper.sqlite:ro
-  #     - /path/to/other/library:/library:ro
+      - ./libkeeper-web.toml:/etc/libkeeper-web.toml:ro
+      - /path/to/librusec.sqlite:/data/librusec.sqlite:ro
+      - /path/to/librusec/library:/library/librusec:ro
+      - /path/to/books.sqlite:/data/books.sqlite:ro
+      - /path/to/books/library:/library/books:ro

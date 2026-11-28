@@ -1,0 +1,14 @@
+# libkeeper-web serving several collections (one database + library folder each).
+# Each collection is at /c/<id>/ (web pages, API, OPDS); /opds lists the collections.
+# Paths are as the server sees them (inside the container with web/deploy/compose.example.yaml).
+
+[[collections]]
+id = "librusec"                      # URL name; default from `name` or the file name
+# name = "Librusec"                  # default: the collection name stored in the database
+db = "/data/librusec.sqlite"
+library_root = "/library/librusec"   # the collection's library folder as mounted here
+
+[[collections]]
+id = "books"
+db = "/data/books.sqlite"
+library_root = "/library/books"

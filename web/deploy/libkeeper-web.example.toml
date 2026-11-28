@@ -2,6 +2,7 @@
 
 # The SQLite database written by the desktop app (opened read-only).
 db = "/var/lib/libkeeper/libkeeper.sqlite"
+# Several collections: use [[collections]] entries instead (see libkeeper-web.collections.example.toml).
 
 # Listen address. Anything other than a loopback address requires `password`.
 bind = "127.0.0.1:8080"

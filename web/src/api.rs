@@ -42,8 +42,36 @@ pub struct TotalParam {
     pub total: Option<String>,
 }
 
+/// Parse the parameters and resolve the filters that need more than one SQL condition:
+/// full-text words (the collection's full-text index), "also in another collection" (all
+/// collections) and "opened in the app" (a column newer desktop versions add).
+pub async fn prepare_page(state: &AppState, params: &BookParams) -> AppResult<query::Page> {
+    let mut page = params.to_page().map_err(AppError::bad_request)?;
+    let f = &mut page.filter;
+    if let Some(text) = f.fulltext.clone() {
+        match &state.fulltext {
+            Some(ft) => f.only_keys = Some(std::sync::Arc::new(ft.matching_keys(&text).await?)),
+            None => f.impossible = true, // no index for this collection: nothing matches
+        }
+    }
+    if let Some(mode) = f.also_in {
+        if state.insights.available() {
+            let ids: Vec<i64> = state.insights.also_elsewhere(state.current).await?.iter().copied().collect();
+            if mode == 1 {
+                f.only_ids = Some(std::sync::Arc::new(ids));
+            } else {
+                f.exclude_ids = Some(std::sync::Arc::new(ids));
+            }
+        }
+    }
+    if f.opened && !state.pool.run(|c| crate::db::has_column(c, "user_books", "opened_at")).await? {
+        f.impossible = true;
+    }
+    Ok(page)
+}
+
 pub async fn fetch_page(state: &AppState, params: &BookParams, with_total: bool) -> AppResult<BookPage> {
-    let page = params.to_page().map_err(AppError::bad_request)?;
+    let page = prepare_page(state, params).await?;
     Ok(state
         .pool
         .run(move |c| {
@@ -177,6 +205,17 @@ fn row_format(v: Option<String>) -> String {
     v.filter(|f| !f.is_empty()).unwrap_or_else(|| "fb2".into())
 }
 
+/// Put the collection prefix (`/c/<id>`, "" with one collection) in front of a detail's URLs.
+pub fn prefix_detail(d: &mut BookDetail, base: &str) {
+    if base.is_empty() {
+        return;
+    }
+    d.cover_url = format!("{base}{}", d.cover_url);
+    for f in &mut d.files {
+        f.download_url = format!("{base}{}", f.download_url);
+    }
+}
+
 /// Download URL of one format of book `primary` (`own` = the book's main format).
 pub fn download_url(primary: i64, format: &str, own: &str) -> String {
     if format == own {
@@ -299,7 +338,12 @@ pub fn load_detail(conn: &Connection, id: i64) -> anyhow::Result<Option<(BookDet
 
 pub async fn book(State(state): State<AppState>, Path(id): Path<i64>) -> AppResult<Json<BookDetail>> {
     let d = state.pool.run(move |c| load_detail(c, id)).await?;
-    d.map(|(d, _)| Json(d)).ok_or_else(AppError::not_found)
+    let base = state.base.clone();
+    d.map(|(mut d, _)| {
+        prefix_detail(&mut d, &base);
+        Json(d)
+    })
+    .ok_or_else(AppError::not_found)
 }
 
 #[derive(Deserialize, Default)]

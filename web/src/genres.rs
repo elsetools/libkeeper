@@ -69,6 +69,24 @@ pub fn category_codes(key: &str) -> Vec<&'static str> {
     codes
 }
 
+/// Codes whose name in any language contains `text` (compared with searchKey), like the desktop's
+/// genre text filter, which also finds "детектив" or "fantasy" by their translated names.
+pub fn codes_matching(text: &str) -> Vec<&'static str> {
+    let key = crate::search_key::search_key(text);
+    if key.is_empty() {
+        return Vec::new();
+    }
+    let mut codes: Vec<&'static str> = catalog()
+        .iter()
+        .filter(|(_, e)| {
+            [&e.name.en, &e.name.ru, &e.name.be].iter().any(|n| crate::search_key::search_key(n).contains(&key))
+        })
+        .map(|(c, _)| c.as_str())
+        .collect();
+    codes.sort_unstable();
+    codes
+}
+
 /// Name for display: the translation, or the input unchanged.
 pub fn display(code: &str, lang: Lang) -> String {
     name(code, lang).map(str::to_owned).unwrap_or_else(|| code.to_owned())

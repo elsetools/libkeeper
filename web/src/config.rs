@@ -14,9 +14,10 @@ pub struct Cli {
     /// Path to a TOML config file.
     #[arg(long, short = 'c', env = "LIBKEEPER_CONFIG")]
     pub config: Option<PathBuf>,
-    /// Path to the libkeeper SQLite database (opened read-only).
+    /// Path to a libkeeper SQLite database (opened read-only). Repeat for several collections;
+    /// a config file with [[collections]] takes precedence.
     #[arg(long, env = "LIBKEEPER_DB")]
-    pub db: Option<PathBuf>,
+    pub db: Vec<PathBuf>,
     /// Address to listen on (default 127.0.0.1:8080).
     #[arg(long, env = "LIBKEEPER_BIND")]
     pub bind: Option<String>,
@@ -54,10 +55,27 @@ struct FileConfig {
     libkeeper_bin: Option<PathBuf>,
     immutable: Option<bool>,
     pool_size: Option<usize>,
+    #[serde(default)]
+    collections: Vec<CollectionConfig>,
+}
+
+/// One collection (one database + its library folder) served by this server.
+#[derive(Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CollectionConfig {
+    pub db: PathBuf,
+    /// Short name used in URLs (`/c/<id>/`). Default: from `name` or the file name.
+    pub id: Option<String>,
+    /// Display name. Default: the collection name stored in the database, else the file name.
+    pub name: Option<String>,
+    pub library_root: Option<PathBuf>,
+    /// Default: the top-level `immutable`.
+    pub immutable: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Config {
+    /// The first (default) collection's database.
     pub db: PathBuf,
     pub bind: SocketAddr,
     pub password: Option<String>,
@@ -65,9 +83,29 @@ pub struct Config {
     pub libkeeper_bin: Option<PathBuf>,
     pub immutable: bool,
     pub pool_size: usize,
+    /// All collections when there are several (`[[collections]]` or repeated `--db`); empty =
+    /// just `db` / `library_root` / `immutable`.
+    pub collections: Vec<CollectionConfig>,
 }
 
 impl Config {
+    /// The collections to serve, first = default (always at least one).
+    pub fn collection_list(&self) -> Vec<CollectionConfig> {
+        if self.collections.is_empty() {
+            vec![CollectionConfig {
+                db: self.db.clone(),
+                library_root: self.library_root.clone(),
+                immutable: Some(self.immutable),
+                ..Default::default()
+            }]
+        } else {
+            self.collections
+                .iter()
+                .map(|c| CollectionConfig { immutable: Some(c.immutable.unwrap_or(self.immutable)), ..c.clone() })
+                .collect()
+        }
+    }
+
     pub fn from_cli(cli: Cli) -> Result<Config> {
         let file: FileConfig = match &cli.config {
             Some(path) => {
@@ -77,10 +115,27 @@ impl Config {
             }
             None => FileConfig::default(),
         };
-        let db = cli
-            .db
-            .or(file.db)
-            .context("no database given (use --db, LIBKEEPER_DB or `db = ...` in the config file)")?;
+        // [[collections]] in the file wins (so an image's default LIBKEEPER_DB does not add one);
+        // otherwise every --db is a collection, else the file's `db`.
+        let library_root = cli.library_root.or(file.library_root);
+        let collections: Vec<CollectionConfig> = if !file.collections.is_empty() {
+            file.collections
+        } else if cli.db.len() > 1 {
+            cli.db.iter().map(|db| CollectionConfig { db: db.clone(), ..Default::default() }).collect()
+        } else {
+            Vec::new()
+        };
+        let db = match collections.first() {
+            Some(c) => c.db.clone(),
+            None => cli
+                .db
+                .into_iter()
+                .next()
+                .or(file.db)
+                .context("no database given (use --db, LIBKEEPER_DB, `db = ...` or [[collections]] in the config file)")?,
+        };
+        // With several collections each has its own library_root; a top-level one (e.g. the Docker
+        // image's default LIBKEEPER_LIBRARY_ROOT) does not apply to them.
         let bind = parse_bind(cli.bind.or(file.bind).as_deref().unwrap_or("127.0.0.1:8080"))?;
         let mut password = cli.password.or(file.password);
         if password.is_none() {
@@ -95,10 +150,11 @@ impl Config {
             db,
             bind,
             password,
-            library_root: cli.library_root.or(file.library_root),
+            library_root: collections.first().map_or(library_root, |c| c.library_root.clone()),
             libkeeper_bin: cli.libkeeper_bin.or(file.libkeeper_bin),
             immutable: cli.immutable || file.immutable.unwrap_or(false),
             pool_size: cli.pool_size.or(file.pool_size).unwrap_or(8).clamp(1, 64),
+            collections,
         };
         config.validate()?;
         Ok(config)
@@ -133,16 +189,16 @@ mod tests {
 
     #[test]
     fn non_loopback_requires_password() {
-        let cli = Cli { db: Some("x.sqlite".into()), bind: Some("0.0.0.0:8080".into()), ..Default::default() };
+        let cli = Cli { db: vec!["x.sqlite".into()], bind: Some("0.0.0.0:8080".into()), ..Default::default() };
         assert!(Config::from_cli(cli).is_err());
         let cli = Cli {
-            db: Some("x.sqlite".into()),
+            db: vec!["x.sqlite".into()],
             bind: Some("0.0.0.0:8080".into()),
             password: Some("s3cret".into()),
             ..Default::default()
         };
         assert!(Config::from_cli(cli).is_ok());
-        let cli = Cli { db: Some("x.sqlite".into()), ..Default::default() };
+        let cli = Cli { db: vec!["x.sqlite".into()], ..Default::default() };
         let c = Config::from_cli(cli).unwrap();
         assert_eq!(c.bind.to_string(), "127.0.0.1:8080");
     }

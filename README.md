@@ -52,7 +52,9 @@ Interface in English, Russian and Belarusian.
 
 See [docs/web.md](docs/web.md); the server is in `web/`.
 
-- Browse and download from a browser or an OPDS reader app (KOReader, PocketBook, FBReader…).
+- Browse, search with the same filters as the desktop app, and download from a browser or an
+  OPDS reader app (KOReader, PocketBook, FBReader…).
+- One server for all your collections (switch between them on the page; `/opds` lists them).
 - Read-only: the desktop app stays the only writer. Password required when not on localhost.
 - Can start a library update through the desktop app's command line.
 

@@ -47,35 +47,67 @@ fn atom_time(s: Option<&str>) -> String {
 
 struct Xml {
     w: Writer<Vec<u8>>,
+    /// Collection link prefix ("" or `/c/<id>`), put in front of every root-relative href/uri.
+    base: String,
+    /// `urn:libkeeper:<collection id>:` with several collections (book ids repeat across them).
+    urn: String,
 }
 
 type XmlResult = Result<(), std::io::Error>;
 
 impl Xml {
-    fn new() -> Xml {
+    fn new(state: &AppState) -> Xml {
         let mut w = Writer::new_with_indent(Vec::new(), b' ', 1);
         w.write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), None))).expect("write to Vec");
-        Xml { w }
+        let several = state.collections.len() > 1;
+        let urn = if several { format!("urn:libkeeper:{}:", state.collection().id) } else { "urn:libkeeper:".into() };
+        Xml { w, base: state.base.to_string(), urn }
+    }
+    /// A writer without collection prefix (the list of collections).
+    fn plain() -> Xml {
+        let mut w = Writer::new_with_indent(Vec::new(), b' ', 1);
+        w.write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), None))).expect("write to Vec");
+        Xml { w, base: String::new(), urn: "urn:libkeeper:".into() }
+    }
+    fn href(&self, v: &str) -> String {
+        if !self.base.is_empty() && v.starts_with('/') && !v.starts_with("//") {
+            format!("{}{v}", self.base)
+        } else {
+            v.to_owned()
+        }
+    }
+    fn element(&self, name: &str, attrs: &[(&str, &str)]) -> BytesStart<'static> {
+        let mut el = BytesStart::new(name.to_owned());
+        for (k, v) in attrs {
+            if *k == "href" {
+                el.push_attribute((*k, self.href(v).as_str()));
+            } else {
+                el.push_attribute((*k, *v));
+            }
+        }
+        el
     }
     fn start(&mut self, name: &str, attrs: &[(&str, &str)]) -> XmlResult {
-        let mut el = BytesStart::new(name);
-        for a in attrs {
-            el.push_attribute(*a);
-        }
+        let el = self.element(name, attrs);
         self.w.write_event(Event::Start(el))
     }
     fn end(&mut self, name: &str) -> XmlResult {
         self.w.write_event(Event::End(BytesEnd::new(name)))
     }
     fn empty(&mut self, name: &str, attrs: &[(&str, &str)]) -> XmlResult {
-        let mut el = BytesStart::new(name);
-        for a in attrs {
-            el.push_attribute(*a);
-        }
+        let el = self.element(name, attrs);
         self.w.write_event(Event::Empty(el))
     }
     fn text(&mut self, name: &str, attrs: &[(&str, &str)], text: &str) -> XmlResult {
         self.start(name, attrs)?;
+        let text = match name {
+            "uri" => self.href(text),
+            "id" => match text.strip_prefix("urn:libkeeper:") {
+                Some(rest) => format!("{}{rest}", self.urn),
+                None => text.to_owned(),
+            },
+            _ => text.to_owned(),
+        };
         let clean: String = text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
         self.w.write_event(Event::Text(BytesText::new(&clean)))?;
         self.end(name)
@@ -148,17 +180,25 @@ struct Ctx {
 
 async fn ctx(state: &AppState, headers: &HeaderMap) -> AppResult<Ctx> {
     let s = state.pool.run(crate::db::library_settings).await?;
+    let title = if state.collections.len() > 1 {
+        state.collection().name.clone()
+    } else {
+        state.config.collections.first().and_then(|c| c.name.clone()).or(s.collection_name).unwrap_or_else(|| "LibKeeper".into())
+    };
     Ok(Ctx {
         updated: atom_time(s.last_scan.as_deref()),
-        title: s.collection_name.unwrap_or_else(|| "LibKeeper".into()),
+        title,
         lang: Lang::from_headers(headers),
     })
 }
 
 pub async fn root(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Response> {
+    if state.root_alias {
+        return collections_feed(&state, &headers).await;
+    }
     let c = ctx(&state, &headers).await?;
     let l = c.lang;
-    let mut x = Xml::new();
+    let mut x = Xml::new(&state);
     (|| -> XmlResult {
         feed_start(&mut x, &FeedHead { id: "urn:libkeeper:root", title: &c.title, updated: &c.updated, self_href: "/opds", kind: NAV_TYPE })?;
         nav_entry(&mut x, "urn:libkeeper:new", l.t("web.new_arrivals"), "/opds/new", ACQ_TYPE, l.t("web.new_arrivals"), &c.updated)?;
@@ -166,6 +206,29 @@ pub async fn root(State(state): State<AppState>, headers: HeaderMap) -> AppResul
         nav_entry(&mut x, "urn:libkeeper:genres", l.t("web.by_genre"), "/opds/genres", NAV_TYPE, l.t("web.by_genre"), &c.updated)?;
         nav_entry(&mut x, "urn:libkeeper:series", l.t("web.by_series"), "/opds/series", NAV_TYPE, l.t("web.by_series"), &c.updated)?;
         nav_entry(&mut x, "urn:libkeeper:groups", l.t("web.groups"), "/opds/groups", NAV_TYPE, l.t("web.groups"), &c.updated)?;
+        x.end("feed")
+    })()
+    .map_err(io_err)?;
+    Ok(atom_response(x.finish(), NAV_TYPE))
+}
+
+/// `/opds` with several collections: one navigation entry per collection.
+async fn collections_feed(state: &AppState, headers: &HeaderMap) -> AppResult<Response> {
+    let l = Lang::from_headers(headers);
+    let mut updated = Vec::new();
+    for c in state.collections.iter() {
+        let s = c.pool.run(crate::db::library_settings).await?;
+        updated.push(atom_time(s.last_scan.as_deref()));
+    }
+    let newest = updated.iter().max().cloned().unwrap_or_else(|| atom_time(None));
+    let title = l.t("web.collections");
+    let mut x = Xml::plain();
+    (|| -> XmlResult {
+        feed_start(&mut x, &FeedHead { id: "urn:libkeeper:collections", title, updated: &newest, self_href: "/opds", kind: NAV_TYPE })?;
+        for (c, up) in state.collections.iter().zip(&updated) {
+            let href = format!("{}/opds", c.base);
+            nav_entry(&mut x, &format!("urn:libkeeper:collection:{}", c.id), &c.name, &href, NAV_TYPE, &c.name, up)?;
+        }
         x.end("feed")
     })()
     .map_err(io_err)?;
@@ -185,14 +248,14 @@ fn base_url(headers: &HeaderMap) -> String {
 pub async fn opensearch(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Response> {
     let c = ctx(&state, &headers).await?;
     let base = base_url(&headers);
-    let mut x = Xml::new();
+    let mut x = Xml::new(&state);
     (|| -> XmlResult {
         x.start("OpenSearchDescription", &[("xmlns", "http://a9.com/-/spec/opensearch/1.1/")])?;
         x.text("ShortName", &[], &c.title)?;
         x.text("Description", &[], c.lang.t("web.search_placeholder"))?;
         x.text("InputEncoding", &[], "UTF-8")?;
         x.text("OutputEncoding", &[], "UTF-8")?;
-        let template = format!("{base}/opds/search?q={{searchTerms}}");
+        let template = format!("{base}{}/opds/search?q={{searchTerms}}", state.base);
         x.empty("Url", &[("type", ACQ_TYPE), ("template", &template)])?;
         x.empty("Url", &[("type", "application/atom+xml"), ("template", &template)])?;
         x.end("OpenSearchDescription")
@@ -321,7 +384,7 @@ async fn acquisition(
     params: BookParams,
 ) -> AppResult<Response> {
     let c = ctx(state, headers).await?;
-    let page = params.to_page().map_err(AppError::bad_request)?;
+    let page = crate::api::prepare_page(state, &params).await?;
     let (bp, extra): (BookPage, Extra) = state
         .pool
         .run(move |conn| {
@@ -337,7 +400,7 @@ async fn acquisition(
         Some(a) => format!("{self_base}{sep}after={}", enc(a)),
         None => self_base.to_owned(),
     };
-    let mut x = Xml::new();
+    let mut x = Xml::new(&state);
     (|| -> XmlResult {
         feed_start(&mut x, &FeedHead { id, title, updated: &c.updated, self_href: &self_href, kind: ACQ_TYPE })?;
         if let Some(next) = &bp.next {
@@ -436,7 +499,7 @@ pub async fn genres(State(state): State<AppState>, headers: HeaderMap) -> AppRes
     let cache = state.facets.clone();
     let f = state.pool.run(move |conn| cache.get_or_load(conn)).await?;
     let title = c.lang.t("web.by_genre");
-    let mut x = Xml::new();
+    let mut x = Xml::new(&state);
     (|| -> XmlResult {
         feed_start(&mut x, &FeedHead { id: "urn:libkeeper:genres", title, updated: &c.updated, self_href: "/opds/genres", kind: NAV_TYPE })?;
         let items: Vec<(String, i64)> = f.genres.iter().map(|g| (g.value.clone(), g.count)).collect();
@@ -476,7 +539,7 @@ pub async fn groups(State(state): State<AppState>, headers: HeaderMap) -> AppRes
     let c = ctx(&state, &headers).await?;
     let list = state.pool.run(crate::api::group_list).await?;
     let title = c.lang.t("web.groups");
-    let mut x = Xml::new();
+    let mut x = Xml::new(&state);
     (|| -> XmlResult {
         feed_start(&mut x, &FeedHead { id: "urn:libkeeper:groups", title, updated: &c.updated, self_href: "/opds/groups", kind: NAV_TYPE })?;
         for g in &list {
@@ -610,7 +673,7 @@ async fn drill_feed(state: &AppState, headers: &HeaderMap, kind: DrillKind, pref
     let self_href = if key.is_empty() { path.to_owned() } else { format!("{path}?prefix={}", enc(&key)) };
     let title = if key.is_empty() { l.t(title_key).to_owned() } else { format!("{}: {key}…", l.t(title_key)) };
     let feed_id = format!("urn:libkeeper:{}:{}", &path[6..], enc(&key));
-    let mut x = Xml::new();
+    let mut x = Xml::new(&state);
     (|| -> XmlResult {
         feed_start(&mut x, &FeedHead { id: &feed_id, title: &title, updated: &c.updated, self_href: &self_href, kind: NAV_TYPE })?;
         for (id, t, href, kind, content) in &entries {

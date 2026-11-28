@@ -52,6 +52,13 @@ impl Pool {
     /// Open the pool and verify the schema version. Fails if the database does not exist
     /// (read-only mode never creates files) or has an unknown schema version.
     pub fn open(path: &Path, immutable: bool, size: usize) -> Result<Arc<Pool>> {
+        let pool = Self::open_unchecked(path, immutable, size)?;
+        pool.with_conn(check_schema)?;
+        Ok(pool)
+    }
+
+    /// Open a read-only pool without the library schema check (the full-text index file).
+    pub fn open_unchecked(path: &Path, immutable: bool, size: usize) -> Result<Arc<Pool>> {
         if !path.is_file() {
             bail!("database {} does not exist", path.display());
         }
@@ -61,7 +68,6 @@ impl Pool {
             permits: Semaphore::new(size),
         };
         let conn = pool.connect()?;
-        check_schema(&conn)?;
         pool.conns.lock().unwrap().push(conn);
         Ok(Arc::new(pool))
     }
@@ -74,7 +80,22 @@ impl Pool {
             .with_context(|| format!("opening {}", self.uri))?;
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "query_only", 1)?;
+        register_functions(&conn)?;
         Ok(conn)
+    }
+
+    /// Run `f` with a pooled connection on the current thread (startup, background jobs).
+    pub fn with_conn<F, R>(&self, f: F) -> Result<R>
+    where
+        F: FnOnce(&Connection) -> Result<R>,
+    {
+        let conn = match self.conns.lock().unwrap().pop() {
+            Some(c) => c,
+            None => self.connect()?,
+        };
+        let result = f(&conn);
+        self.conns.lock().unwrap().push(conn);
+        result
     }
 
     /// Run `f` with a pooled connection on the blocking thread pool.
@@ -97,6 +118,30 @@ impl Pool {
         .await
         .context("database task panicked")?
     }
+}
+
+/// `fold(text)` = searchKey(text), the same SQL function the desktop app registers: the
+/// annotation / keywords filters compare `fold(column) LIKE '%' || searchKey(needle) || '%'`.
+fn register_functions(conn: &Connection) -> Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    conn.create_scalar_function(
+        "fold",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS,
+        |ctx| {
+            Ok(match ctx.get_raw(0) {
+                rusqlite::types::ValueRef::Text(t) => Some(crate::search_key::search_key(&String::from_utf8_lossy(t))),
+                _ => None,
+            })
+        },
+    )?;
+    Ok(())
+}
+
+/// Whether `table` has `column` (columns added by newer desktop versions, e.g. user_books.opened_at).
+pub fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    let mut stmt = conn.prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1"))?;
+    Ok(stmt.exists([column])?)
 }
 
 pub fn setting(conn: &Connection, key: &str) -> Result<Option<String>> {

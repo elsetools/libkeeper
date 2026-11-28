@@ -112,6 +112,20 @@ pub struct BookParams {
     pub group: Option<String>,
     /// Book has a file in this format (`fb2`, `epub`, `pdf`, ...; own format or `formats`).
     pub format: Option<String>,
+    /// Annotation contains (Unicode-folded, no index: scans every book).
+    pub annotation: Option<String>,
+    /// Keywords contain (Unicode-folded, no index).
+    pub keywords: Option<String>,
+    /// Added in the last N days ("new arrivals").
+    pub added_days: Option<String>,
+    /// Minimum Librusec rating 1..5.
+    pub lib_rate_min: Option<String>,
+    /// Folder of the library (relative, e.g. `history/war`): books under it.
+    pub folder: Option<String>,
+    /// Words in the books' text (the desktop's full-text index, `<db>.fulltext.sqlite`).
+    pub fulltext: Option<String>,
+    /// `1` = also in another collection, `2` = only in this one (several collections).
+    pub also_in: Option<String>,
     pub sort: Option<String>,
     pub order: Option<String>,
     pub after: Option<String>,
@@ -139,6 +153,23 @@ pub struct Filter {
     pub rating_min: Option<i64>,
     pub group: Option<i64>,
     pub format: Option<String>,
+    pub annotation: Option<String>,
+    pub keywords: Option<String>,
+    pub added_days: Option<i64>,
+    pub lib_rate_min: Option<i64>,
+    pub folder: Option<String>,
+    /// `read=opened`: opened from the desktop app (user_books.opened_at).
+    pub opened: bool,
+    /// Text of the `fulltext` / `also_in` filters; resolved into the sets below before querying.
+    pub fulltext: Option<String>,
+    pub also_in: Option<i64>,
+    /// Only books with these `book_key`s (or whose other-format rows have them).
+    pub only_keys: Option<std::sync::Arc<Vec<String>>>,
+    /// Only / never these book ids.
+    pub only_ids: Option<std::sync::Arc<Vec<i64>>>,
+    pub exclude_ids: Option<std::sync::Arc<Vec<i64>>>,
+    /// A condition that cannot match (e.g. a filter the database has no data for).
+    pub impossible: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -183,11 +214,12 @@ impl BookParams {
             added_to: int("added_to", &self.added_to)?,
             hide_dups: matches!(nonempty(&self.hide_dups).as_deref(), Some("1" | "on" | "true" | "yes")),
             read: match nonempty(&self.read).as_deref() {
-                None => None,
+                None | Some("opened") => None,
                 Some("1" | "true" | "yes") => Some(true),
                 Some("0" | "false" | "no") => Some(false),
-                Some(_) => bail!("parameter read must be 1 or 0"),
+                Some(_) => bail!("parameter read must be 1, 0 or opened"),
             },
+            opened: nonempty(&self.read).as_deref() == Some("opened"),
             rating_min: int("rating_min", &self.rating_min)?,
             group: int("group", &self.group)?,
             format: match nonempty(&self.format).map(|f| f.to_ascii_lowercase()) {
@@ -195,6 +227,23 @@ impl BookParams {
                 Some(f) if crate::formats::is_valid(&f) => Some(f),
                 Some(f) => bail!("invalid format {f:?}"),
             },
+            annotation: nonempty(&self.annotation),
+            keywords: nonempty(&self.keywords),
+            added_days: match int("added_days", &self.added_days)? {
+                Some(n) if n > 0 => Some(n.min(100_000)),
+                _ => None,
+            },
+            lib_rate_min: int("lib_rate_min", &self.lib_rate_min)?.filter(|n| *n > 0),
+            folder: nonempty(&self.folder)
+                .map(|f| f.trim_matches('/').to_owned())
+                .filter(|f| !f.is_empty() && !f.split('/').any(|seg| seg == "..")),
+            fulltext: nonempty(&self.fulltext),
+            also_in: match int("also_in", &self.also_in)? {
+                None | Some(0) => None,
+                Some(n @ (1 | 2)) => Some(n),
+                Some(_) => bail!("parameter also_in must be 1 or 2"),
+            },
+            ..Default::default()
         };
         let sort = match nonempty(&self.sort) {
             None => Sort::default(),
@@ -386,7 +435,24 @@ fn filter_sql(f: &Filter, fts_valid: bool, plan: Plan) -> Sql {
         text_cond(&mut sql, "series_lc", v, fts_valid, plan);
     }
     if let Some(v) = &f.genre {
-        text_cond(&mut sql, "genre_lc", v, fts_valid, plan);
+        // The genre column holds codes; also find codes by their translated names (desktop).
+        let key = search_key(v);
+        let codes = crate::genres::codes_matching(v);
+        if !key.is_empty() {
+            if codes.is_empty() {
+                text_cond(&mut sql, "genre_lc", v, fts_valid, plan);
+            } else {
+                let marks = vec!["?"; codes.len()].join(",");
+                let mut params = vec![Value::Text(contains_pattern(&key))];
+                params.extend(codes.iter().map(|c| Value::Text((*c).to_owned())));
+                sql.cond(
+                    format!(
+                        "(b.genre_lc LIKE ? ESCAPE '\\' OR b.id IN (SELECT book_id FROM book_genres WHERE genre IN ({marks})))"
+                    ),
+                    params,
+                );
+            }
+        }
     }
     if let Some(v) = &f.language {
         text_cond(&mut sql, "language_lc", v, fts_valid, plan);
@@ -452,8 +518,48 @@ fn filter_sql(f: &Filter, fts_valid: bool, plan: Plan) -> Sql {
     if let Some(v) = f.group {
         sql.cond("b.book_key IN (SELECT book_key FROM user_group_books WHERE group_id = ?)", [Value::Integer(v)]);
     }
+    if f.opened {
+        sql.cond("b.book_key IN (SELECT book_key FROM user_books WHERE opened_at IS NOT NULL)", []);
+    }
     if f.hide_dups {
         sql.cond("b.duplicate_of IS NULL", []);
+    }
+    // Annotation / keywords: no index (long text, rarely used); fold() = searchKey, as in the desktop.
+    for (column, needle) in [("annotation", &f.annotation), ("keywords", &f.keywords)] {
+        if let Some(key) = needle.as_deref().map(search_key).filter(|k| !k.is_empty()) {
+            sql.cond(format!("fold(b.{column}) LIKE ? ESCAPE '\\'"), [Value::Text(contains_pattern(&key))]);
+        }
+    }
+    if let Some(days) = f.added_days {
+        sql.cond("b.added_date >= date('now', ?)", [Value::Text(format!("-{days} days"))]);
+    }
+    if let Some(v) = f.lib_rate_min {
+        sql.cond("b.lib_rate >= ?", [Value::Integer(v)]);
+    }
+    // archive_path is relative to the library root: a range on the UNIQUE(archive_path, ...) index.
+    if let Some(folder) = &f.folder {
+        sql.cond(
+            "b.archive_path >= ? AND b.archive_path < ?",
+            [Value::Text(format!("{folder}/")), Value::Text(format!("{folder}0"))], // '0' follows '/'
+        );
+    }
+    if let Some(keys) = &f.only_keys {
+        let json = Value::Text(serde_json::to_string(keys.as_ref()).unwrap_or_else(|_| "[]".into()));
+        // A file of another format (format_of row) stands for its primary book.
+        sql.cond(
+            "(b.book_key IN (SELECT value FROM json_each(?)) OR b.id IN (SELECT format_of FROM books \
+             WHERE format_of IS NOT NULL AND book_key IN (SELECT value FROM json_each(?))))",
+            [json.clone(), json],
+        );
+    }
+    if let Some(ids) = &f.only_ids {
+        sql.cond("b.id IN (SELECT value FROM json_each(?))", [Value::Text(serde_json::to_string(ids.as_ref()).unwrap_or_default())]);
+    }
+    if let Some(ids) = &f.exclude_ids {
+        sql.cond("b.id NOT IN (SELECT value FROM json_each(?))", [Value::Text(serde_json::to_string(ids.as_ref()).unwrap_or_default())]);
+    }
+    if f.impossible {
+        sql.cond("0", []);
     }
     // docs/schema.md "Format filter". `fmt` is [a-z0-9]+, so no LIKE escaping is needed.
     if let Some(fmt) = &f.format {

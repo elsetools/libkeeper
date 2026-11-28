@@ -22,6 +22,10 @@ pub struct Count {
 pub struct Facets {
     pub genres: Vec<Count>,
     pub languages: Vec<Count>,
+    /// Folders of the library (relative paths, parents before children) with book counts.
+    pub folders: Vec<Count>,
+    /// Whether any book has a Librusec rating (INPX libraries).
+    pub has_lib_rate: bool,
 }
 
 /// (lastScan stamp, load time, facets)
@@ -41,7 +45,12 @@ impl FacetCache {
                 return Ok(Arc::clone(f));
             }
         }
-        let f = Arc::new(Facets { genres: genre_counts(conn)?, languages: language_counts(conn)? });
+        let f = Arc::new(Facets {
+            genres: genre_counts(conn)?,
+            languages: language_counts(conn)?,
+            folders: folder_counts(conn)?,
+            has_lib_rate: conn.query_row("SELECT EXISTS (SELECT 1 FROM books WHERE lib_rate > 0)", [], |r| r.get(0))?,
+        });
         *self.inner.lock().unwrap() = Some((stamp, Instant::now(), Arc::clone(&f)));
         Ok(f)
     }
@@ -65,6 +74,35 @@ fn counts_without_hidden(conn: &Connection, select: &str, hidden_cond: &str) -> 
         all.retain(|(_, n)| *n > 0);
     }
     Ok(all.into_iter().map(|(value, count)| Count { value, count }).collect())
+}
+
+/// At most this many folders are offered in the folder filter.
+const MAX_FOLDERS: usize = 5000;
+
+/// Every folder that holds books (an archive's or a loose file's folder, and their parents), with
+/// the number of books under it. `archive_path` is relative to the library root.
+pub fn folder_counts(conn: &Connection) -> Result<Vec<Count>> {
+    let per_file = counts_without_hidden(
+        conn,
+        "SELECT archive_path, count(*) FROM books WHERE archive_path LIKE '%/%' {H} GROUP BY archive_path",
+        "id",
+    )?;
+    let mut folders: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+    for c in per_file {
+        let mut path = c.value.as_str();
+        while let Some((parent, _)) = path.rsplit_once('/') {
+            if parent.is_empty() || parent.starts_with('/') {
+                break; // absolute paths (library root unknown) are not offered
+            }
+            *folders.entry(parent.to_owned()).or_default() += c.count;
+            path = parent;
+        }
+    }
+    let mut list: Vec<Count> = folders.into_iter().map(|(value, count)| Count { value, count }).collect();
+    // By path segments, so sub-folders follow their parent ("a", "a/b", "a b" — not "a", "a b", "a/b").
+    list.sort_by(|x, y| x.value.split('/').cmp(y.value.split('/')));
+    list.truncate(MAX_FOLDERS);
+    Ok(list)
 }
 
 pub fn genre_counts(conn: &Connection) -> Result<Vec<Count>> {

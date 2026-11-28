@@ -4,7 +4,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use maud::{html, Markup, DOCTYPE};
+use maud::{html, Markup, PreEscaped, DOCTYPE};
 use serde::Deserialize;
 
 use crate::api::{self, BookDetail, GroupItem, MAX_SELECTED};
@@ -24,15 +24,47 @@ struct PageCtx {
     title: String,
     auth: bool,
     update: bool,
+    /// Link prefix of the current collection ("" or `/c/<id>`) and its start page.
+    base: String,
+    home: String,
+    /// (name, start page, current) of every collection when there are several.
+    collections: Vec<(String, String, bool)>,
+    fulltext: bool,
+    also_in: bool,
+}
+
+/// Start page of a collection: `/` or `/c/<id>`.
+fn home_of(base: &str) -> String {
+    if base.is_empty() { "/".to_owned() } else { base.to_owned() }
 }
 
 async fn page_ctx(state: &AppState, headers: &HeaderMap) -> AppResult<PageCtx> {
-    let s = state.pool.run(crate::db::library_settings).await?;
+    let title = if state.collections.len() == 1 {
+        let s = state.pool.run(crate::db::library_settings).await?;
+        state.config.collections.first().and_then(|c| c.name.clone()).or(s.collection_name).unwrap_or_else(|| "LibKeeper".into())
+    } else {
+        state.collection().name.clone()
+    };
+    let collections = if state.collections.len() > 1 {
+        state
+            .collections
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.name.clone(), home_of(&c.base), i == state.current && !state.root_alias))
+            .collect()
+    } else {
+        Vec::new()
+    };
     Ok(PageCtx {
         lang: Lang::from_headers(headers),
-        title: s.collection_name.unwrap_or_else(|| "LibKeeper".into()),
+        title,
         auth: state.auth.enabled(),
         update: state.update_enabled(),
+        base: state.base.to_string(),
+        home: home_of(&state.base),
+        collections,
+        fulltext: state.fulltext.is_some(),
+        also_in: state.insights.available(),
     })
 }
 
@@ -51,18 +83,18 @@ fn layout(ctx: &PageCtx, page_title: &str, current: &str, body: Markup) -> Marku
                 meta name="htmx-config" content=r#"{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false}"#;
                 title { (page_title) }
                 link rel="stylesheet" href="/static/app.css";
-                link rel="search" type="application/opensearchdescription+xml" href="/opds/opensearch.xml" title=(ctx.title);
+                link rel="search" type="application/opensearchdescription+xml" href={ (ctx.base) "/opds/opensearch.xml" } title=(ctx.title);
                 script src={ "/static/" (HTMX_FILE) } defer {}
                 script src="/static/app.js" defer {}
             }
             body {
                 header.top {
-                    a.brand href="/" { (ctx.title) }
+                    a.brand href=(ctx.home) { (ctx.title) }
                     nav {
-                        a href="/groups" { (l.t("web.groups")) }
-                        a href="/opds" { "OPDS" }
+                        a href={ (ctx.base) "/groups" } { (l.t("web.groups")) }
+                        a href={ (ctx.base) "/opds" } { "OPDS" }
                         @if ctx.update {
-                            a href="/update" title=(l.t("button.update_db_tooltip")) { (l.t("button.update_db")) }
+                            a href={ (ctx.base) "/update" } title=(l.t("button.update_db_tooltip")) { (l.t("button.update_db")) }
                         }
                         span.langs {
                             @for other in Lang::ALL {
@@ -76,6 +108,17 @@ fn layout(ctx: &PageCtx, page_title: &str, current: &str, body: Markup) -> Marku
                         @if ctx.auth {
                             form.inline method="post" action="/logout" {
                                 button.link type="submit" { (l.t("web.logout")) }
+                            }
+                        }
+                    }
+                }
+                @if !ctx.collections.is_empty() {
+                    nav.collections aria-label=(l.t("table.collection")) {
+                        @for (name, href, current) in &ctx.collections {
+                            @if *current {
+                                strong aria-current="page" { (name) }
+                            } @else {
+                                a href=(href) { (name) }
                             }
                         }
                     }
@@ -113,6 +156,13 @@ fn qs(params: &BookParams) -> String {
         rating_min: clean(&params.rating_min),
         group: clean(&params.group),
         format: clean(&params.format),
+        annotation: clean(&params.annotation),
+        keywords: clean(&params.keywords),
+        added_days: clean(&params.added_days),
+        lib_rate_min: clean(&params.lib_rate_min),
+        folder: clean(&params.folder),
+        fulltext: clean(&params.fulltext),
+        also_in: clean(&params.also_in),
         sort: clean(&params.sort),
         order: clean(&params.order),
         after: None,
@@ -139,12 +189,15 @@ fn stars(n: i64) -> String {
     format!("{}{}", "★".repeat(n), "☆".repeat(5 - n))
 }
 
-fn filter_form(l: Lang, p: &BookParams, facets: &Facets, groups: &[GroupItem]) -> Markup {
+fn filter_form(ctx: &PageCtx, p: &BookParams, facets: &Facets, groups: &[GroupItem]) -> Markup {
+    let l = ctx.lang;
+    let home = ctx.home.as_str();
     let sort = p.sort.as_deref().unwrap_or("author");
     let order = p.order.as_deref().unwrap_or("asc");
     let more_open = [
-        &p.title, &p.author, &p.series, &p.genre_code, &p.lang, &p.year_from, &p.year_to, &p.added_from, &p.added_to,
-        &p.read, &p.rating_min, &p.group, &p.format,
+        &p.title, &p.author, &p.series, &p.genre, &p.genre_code, &p.lang, &p.year_from, &p.year_to, &p.added_from,
+        &p.added_to, &p.read, &p.rating_min, &p.group, &p.format, &p.annotation, &p.keywords, &p.added_days,
+        &p.lib_rate_min, &p.folder, &p.fulltext, &p.also_in,
     ]
     .iter()
     .any(|o| !val(o).is_empty());
@@ -159,8 +212,8 @@ fn filter_form(l: Lang, p: &BookParams, facets: &Facets, groups: &[GroupItem]) -
         ("location", "table.location"),
     ];
     html! {
-        form #filters action="/" method="get" role="search"
-            hx-get="/" hx-target="#results" hx-swap="outerHTML" hx-push-url="true" hx-sync="this:replace"
+        form #filters action=(home) method="get" role="search"
+            hx-get=(home) hx-target="#results" hx-swap="outerHTML" hx-push-url="true" hx-sync="this:replace"
             hx-trigger="input delay:400ms, change, submit" {
             div.searchrow {
                 input type="search" name="q" value=(val(&p.q)) placeholder=(l.t("web.search_placeholder"))
@@ -173,6 +226,7 @@ fn filter_form(l: Lang, p: &BookParams, facets: &Facets, groups: &[GroupItem]) -
                     label { (l.t("filter.title")) input type="text" name="title" value=(val(&p.title)); }
                     label { (l.t("filter.author")) input type="text" name="author" value=(val(&p.author)); }
                     label { (l.t("filter.series")) input type="text" name="series" value=(val(&p.series)); }
+                    label { (l.t("web.genre_text")) input type="text" name="genre" value=(val(&p.genre)); }
                     label { (l.t("table.genre"))
                         select name="genre_code" {
                             option value="" { (l.t("filter.genre_all")) }
@@ -217,6 +271,57 @@ fn filter_form(l: Lang, p: &BookParams, facets: &Facets, groups: &[GroupItem]) -
                             option value="" { (l.t("web.read_any")) }
                             option value="1" selected[val(&p.read) == "1"] { (l.t("web.read_yes")) }
                             option value="0" selected[val(&p.read) == "0"] { (l.t("web.unread")) }
+                            option value="opened" selected[val(&p.read) == "opened"] { (l.t("filter.read_opened")) }
+                        }
+                    }
+                    label { (l.t("table.year_added"))
+                        select name="added_days" {
+                            @for (days, key) in [("", "filter.added_any"), ("7", "filter.added_7"), ("30", "filter.added_30"), ("90", "filter.added_90"), ("365", "filter.added_365")] {
+                                option value=(days) selected[val(&p.added_days) == days] { (l.t(key)) }
+                            }
+                        }
+                    }
+                    @if facets.has_lib_rate || !val(&p.lib_rate_min).is_empty() {
+                        label { (l.t("web.lib_rate"))
+                            select name="lib_rate_min" {
+                                option value="" { (l.t("filter.librate_any")) }
+                                @for n in 1..=5i64 {
+                                    option value=(n) selected[val(&p.lib_rate_min) == n.to_string()] { (l.tf("filter.librate_min", &[&n.to_string()])) }
+                                }
+                            }
+                        }
+                    }
+                    @if !facets.folders.is_empty() || !val(&p.folder).is_empty() {
+                        label title=(l.t("filter.folder_tooltip")) { (l.t("web.folder"))
+                            select name="folder" {
+                                option value="" { (l.t("filter.folder_any")) }
+                                @for f in &facets.folders {
+                                    @let depth = f.value.matches('/').count();
+                                    option value=(f.value) selected[val(&p.folder) == f.value] {
+                                        (PreEscaped("&nbsp;&nbsp;".repeat(depth))) (f.value.rsplit('/').next().unwrap_or(&f.value)) " (" (f.count) ")"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    @if ctx.also_in {
+                        label title=(l.t("filter.also_tooltip")) { (l.t("table.collection"))
+                            select name="also_in" {
+                                option value="" { (l.t("filter.also_any")) }
+                                option value="1" selected[val(&p.also_in) == "1"] { (l.t("filter.also_yes")) }
+                                option value="2" selected[val(&p.also_in) == "2"] { (l.t("filter.also_no")) }
+                            }
+                        }
+                    }
+                    label title=(l.t("filter.slow_tooltip")) { (l.t("filter.annotation"))
+                        input type="text" name="annotation" value=(val(&p.annotation)) data-slow enterkeyhint="search";
+                    }
+                    label title=(l.t("filter.slow_tooltip")) { (l.t("filter.keywords"))
+                        input type="text" name="keywords" value=(val(&p.keywords)) data-slow enterkeyhint="search";
+                    }
+                    @if ctx.fulltext || !val(&p.fulltext).is_empty() {
+                        label.wide title=(l.t("web.fulltext_tooltip")) { (l.t("filter.fulltext"))
+                            input type="search" name="fulltext" value=(val(&p.fulltext)) data-slow enterkeyhint="search";
                         }
                     }
                     label { (l.t("web.rating_min"))
@@ -254,12 +359,12 @@ fn filter_form(l: Lang, p: &BookParams, facets: &Facets, groups: &[GroupItem]) -
                     option value="asc" selected[order == "asc"] { (l.t("web.order_asc")) }
                     option value="desc" selected[order == "desc"] { (l.t("web.order_desc")) }
                 }
-                @for hidden in [("author_id", &p.author_id), ("series_exact", &p.series_exact), ("genre", &p.genre), ("language", &p.language)] {
+                @for hidden in [("author_id", &p.author_id), ("series_exact", &p.series_exact), ("language", &p.language)] {
                     @if !val(hidden.1).is_empty() {
                         input type="hidden" name=(hidden.0) value=(val(hidden.1));
                     }
                 }
-                a.reset href="/" { (l.t("web.reset")) }
+                a.reset href=(home) { (l.t("web.reset")) }
             }
         }
     }
@@ -274,13 +379,14 @@ fn download_label(l: Lang, format: &str) -> String {
     }
 }
 
-fn rows_markup(l: Lang, books: &[BookRow], next: Option<&str>, base_qs: &str) -> Markup {
+fn rows_markup(l: Lang, base: &str, books: &[BookRow], next: Option<&str>, base_qs: &str) -> Markup {
+    let home = home_of(base);
     html! {
         @for b in books {
             tr {
                 td.sel { input type="checkbox" name="ids" value=(b.id) aria-label=(l.t("table.select")); }
                 td.title {
-                    a href={ "/book/" (b.id) } { (b.title) }
+                    a href={ (base) "/book/" (b.id) } { (b.title) }
                     @if let Some(r) = b.lib_rate {
                         " " small.rate title=(l.t("web.lib_rate")) { (stars(r)) }
                     }
@@ -296,7 +402,7 @@ fn rows_markup(l: Lang, books: &[BookRow], next: Option<&str>, base_qs: &str) ->
                 td.dl {
                     @for (i, f) in b.formats.iter().enumerate() {
                         @if i > 0 { " · " }
-                        a href=(api::download_url(b.id, f, &b.format)) title=(download_label(l, f)) download { (f) }
+                        a href={ (base) (api::download_url(b.id, f, &b.format)) } title=(download_label(l, f)) download { (f) }
                     }
                 }
             }
@@ -304,8 +410,8 @@ fn rows_markup(l: Lang, books: &[BookRow], next: Option<&str>, base_qs: &str) ->
         @if let Some(next) = next {
             tr.more {
                 td colspan="8" {
-                    a href=(with_after(base_qs, "/", next))
-                      hx-get=(with_after(base_qs, "/rows", next))
+                    a href=(with_after(base_qs, &home, next))
+                      hx-get=(with_after(base_qs, &format!("{base}/rows"), next))
                       hx-trigger="revealed" hx-target="closest tr" hx-swap="outerHTML" {
                         (l.t("web.more"))
                     }
@@ -315,28 +421,29 @@ fn rows_markup(l: Lang, books: &[BookRow], next: Option<&str>, base_qs: &str) ->
     }
 }
 
-fn sort_link(l: Lang, p: &BookParams, key: &str, label: &str) -> Markup {
+fn sort_link(l: Lang, home: &str, p: &BookParams, key: &str, label: &str) -> Markup {
     let cur = p.sort.as_deref().unwrap_or("author");
     let desc = p.order.as_deref() == Some("desc");
     let mut np = p.clone();
     np.sort = Some(key.into());
     np.order = Some(if cur == key && !desc { "desc" } else { "asc" }.into());
     let arrow = if cur == key { if desc { " ▼" } else { " ▲" } } else { "" };
-    html! { a href={ "/?" (qs(&np)) } { (l.t(label)) (arrow) } }
+    html! { a href={ (home) "?" (qs(&np)) } { (l.t(label)) (arrow) } }
 }
 
-fn results_markup(l: Lang, p: &BookParams, page: &BookPage) -> Markup {
+fn results_markup(l: Lang, prefix: &str, p: &BookParams, page: &BookPage) -> Markup {
     let base = qs(p);
+    let home = home_of(prefix);
     html! {
         div #results {
             @match page.total {
                 Some(t) => p.count { (l.tf("status.books_in_view", &[&t.to_string()])) },
-                None => p.count hx-get={ "/count?" (base) } hx-trigger="load" hx-swap="outerHTML" { "…" },
+                None => p.count hx-get={ (prefix) "/count?" (base) } hx-trigger="load" hx-swap="outerHTML" { "…" },
             }
             @if page.books.is_empty() {
                 p.empty { (l.t("web.no_results")) }
             } @else {
-                form #sel method="post" action="/api/download" {
+                form #sel method="post" action={ (prefix) "/api/download" } {
                     div.selbar {
                         span #selcount data-template=(l.t("status.selected")) data-max=(MAX_SELECTED)
                             data-too-many=(l.tf("web.too_many_selected", &[&MAX_SELECTED.to_string()])) {
@@ -348,15 +455,15 @@ fn results_markup(l: Lang, p: &BookParams, page: &BookPage) -> Markup {
                         table.books {
                             thead { tr {
                                 th.sel { input type="checkbox" #selall aria-label=(l.t("table.select")); }
-                                th { (sort_link(l, p, "title", "table.title")) }
-                                th { (sort_link(l, p, "author", "table.author")) }
-                                th.hide-sm { (sort_link(l, p, "genre", "table.genre")) }
-                                th { (sort_link(l, p, "year", "table.year_publication")) }
-                                th.hide-sm { (sort_link(l, p, "added", "table.year_added")) }
-                                th { (sort_link(l, p, "language", "table.language")) }
+                                th { (sort_link(l, &home, p, "title", "table.title")) }
+                                th { (sort_link(l, &home, p, "author", "table.author")) }
+                                th.hide-sm { (sort_link(l, &home, p, "genre", "table.genre")) }
+                                th { (sort_link(l, &home, p, "year", "table.year_publication")) }
+                                th.hide-sm { (sort_link(l, &home, p, "added", "table.year_added")) }
+                                th { (sort_link(l, &home, p, "language", "table.language")) }
                                 th {}
                             } }
-                            tbody #rows { (rows_markup(l, &page.books, page.next.as_deref(), &base)) }
+                            tbody #rows { (rows_markup(l, prefix, &page.books, page.next.as_deref(), &base)) }
                         }
                     }
                 }
@@ -376,14 +483,14 @@ pub async fn index(State(state): State<AppState>, headers: HeaderMap, Query(para
     // The count is loaded lazily (/count) so the first rows appear without waiting for it.
     let page = api::fetch_page(&state, &params, false).await?;
     if is_htmx(&headers) && headers.get("hx-target").and_then(|v| v.to_str().ok()) == Some("results") {
-        return Ok(html_response(results_markup(ctx.lang, &params, &page)));
+        return Ok(html_response(results_markup(ctx.lang, &ctx.base, &params, &page)));
     }
     let cache = state.facets.clone();
     let (facets, groups) = state.pool.run(move |c| Ok((cache.get_or_load(c)?, api::group_list(c)?))).await?;
-    let current = format!("/?{}", qs(&params));
+    let current = format!("{}?{}", ctx.home, qs(&params));
     let body = html! {
-        (filter_form(ctx.lang, &params, &facets, &groups))
-        (results_markup(ctx.lang, &params, &page))
+        (filter_form(&ctx, &params, &facets, &groups))
+        (results_markup(ctx.lang, &ctx.base, &params, &page))
     };
     Ok(html_response(layout(&ctx, &ctx.title, &current, body)))
 }
@@ -391,12 +498,12 @@ pub async fn index(State(state): State<AppState>, headers: HeaderMap, Query(para
 pub async fn rows(State(state): State<AppState>, headers: HeaderMap, Query(params): Query<BookParams>) -> AppResult<Response> {
     let lang = Lang::from_headers(&headers);
     let page = api::fetch_page(&state, &params, false).await?;
-    Ok(html_response(rows_markup(lang, &page.books, page.next.as_deref(), &qs(&params))))
+    Ok(html_response(rows_markup(lang, &state.base, &page.books, page.next.as_deref(), &qs(&params))))
 }
 
 pub async fn count(State(state): State<AppState>, headers: HeaderMap, Query(params): Query<BookParams>) -> AppResult<Response> {
     let lang = Lang::from_headers(&headers);
-    let page = params.to_page().map_err(AppError::bad_request)?;
+    let page = api::prepare_page(&state, &params).await?;
     let n = state
         .pool
         .run(move |c| {
@@ -417,20 +524,21 @@ fn human_size(n: i64) -> String {
     }
 }
 
-fn detail_markup(l: Lang, d: &BookDetail) -> Markup {
+fn detail_markup(l: Lang, base: &str, d: &BookDetail) -> Markup {
+    let home = home_of(base);
     let b = &d.row;
     // `.fb2.zip` is offered for the (first) FB2 file of the book.
     let fb2_zip = d.files.iter().position(|f| f.format == "fb2");
     html! {
         article.book {
-            p { a href="/" { "← " (l.t("web.back")) } }
+            p { a href=(home) { "← " (l.t("web.back")) } }
             // Hidden by app.js when the book has no cover (404).
             img.cover src=(d.cover_url) alt=(l.t("web.cover")) decoding="async";
             h1 { (b.title) }
             p.authors {
                 @for (i, a) in d.authors.iter().enumerate() {
                     @if i > 0 { ", " }
-                    a href={ "/?author_id=" (a.id) } { (a.name) }
+                    a href={ (home) "?author_id=" (a.id) } { (a.name) }
                 }
                 @if d.authors.is_empty() { (b.author.as_deref().unwrap_or("")) }
             }
@@ -442,7 +550,7 @@ fn detail_markup(l: Lang, d: &BookDetail) -> Markup {
                     }
                     @if fb2_zip == Some(i) {
                         " "
-                        a.button href={ "/api/books/" (b.id) "/download?format=zip" } download { (l.t("web.download_zip")) }
+                        a.button href={ (base) "/api/books/" (b.id) "/download?format=zip" } download { (l.t("web.download_zip")) }
                     }
                 }
                 @if let Some(url) = &d.librusec_url {
@@ -467,7 +575,7 @@ fn detail_markup(l: Lang, d: &BookDetail) -> Markup {
                         dd.groups {
                             @for (i, g) in d.groups.iter().enumerate() {
                                 @if i > 0 { ", " }
-                                a href={ "/?group=" (g.id) } { (api::group_display_name(g.id, &g.name, l)) }
+                                a href={ (home) "?group=" (g.id) } { (api::group_display_name(g.id, &g.name, l)) }
                             }
                         }
                     }
@@ -480,11 +588,11 @@ fn detail_markup(l: Lang, d: &BookDetail) -> Markup {
             dl {
                 @if let Some(s) = b.series.as_deref().filter(|s| !s.is_empty()) {
                     dt { (l.t("web.series")) }
-                    dd { a href={ "/?sort=series&series_exact=" (enc(s)) } { (s) } @if let Some(n) = b.series_number { " #" (n) } }
+                    dd { a href={ (home) "?sort=series&series_exact=" (enc(s)) } { (s) } @if let Some(n) = b.series_number { " #" (n) } }
                 }
                 @if !d.genres.is_empty() {
                     dt { (l.t("table.genre")) }
-                    dd { @for (i, g) in d.genres.iter().enumerate() { @if i > 0 { ", " } a href={ "/?genre_code=" (enc(g)) } title=(g) { (genres::display(g, l)) } } }
+                    dd { @for (i, g) in d.genres.iter().enumerate() { @if i > 0 { ", " } a href={ (home) "?genre_code=" (enc(g)) } title=(g) { (genres::display(g, l)) } } }
                 }
                 @if let Some(y) = b.year { dt { (l.t("table.year_publication")) } dd { (y) } }
                 @if let Some(ad) = &b.added_date { dt { (l.t("table.year_added")) } dd.added { (ad) } }
@@ -503,7 +611,7 @@ fn detail_markup(l: Lang, d: &BookDetail) -> Markup {
                 @if let Some(x) = b.language.as_deref().filter(|s| !s.is_empty()) { dt { (l.t("table.language")) } dd { (x) } }
                 @if let Some(n) = b.size { dt { (l.t("web.size")) } dd { (human_size(n)) } }
                 @if let Some(k) = d.keywords.as_deref().filter(|s| !s.is_empty()) { dt { (l.t("web.keywords")) } dd { (k) } }
-                @if let Some(dup) = b.duplicate_of { dt { (l.t("web.duplicate_of")) } dd { a href={ "/book/" (dup) } { "#" (dup) } } }
+                @if let Some(dup) = b.duplicate_of { dt { (l.t("web.duplicate_of")) } dd { a href={ (base) "/book/" (dup) } { "#" (dup) } } }
                 dt { (l.t("table.location")) } dd.loc { (d.location) }
             }
             @if let Some(a) = d.annotation.as_deref().filter(|s| !s.is_empty()) {
@@ -520,16 +628,17 @@ pub async fn book_page(State(state): State<AppState>, headers: HeaderMap, Path(i
     match d {
         // Another format of a book: show the book itself.
         Some((d, _)) if d.format_of.is_some_and(|p| d.files.iter().any(|f| f.id == p)) => {
-            Ok(Redirect::to(&format!("/book/{}", d.format_of.unwrap_or(id))).into_response())
+            Ok(Redirect::to(&format!("{}/book/{}", ctx.base, d.format_of.unwrap_or(id))).into_response())
         }
-        Some((d, _)) => {
+        Some((mut d, _)) => {
+            api::prefix_detail(&mut d, &ctx.base);
             let title = format!("{} — {}", d.row.title, ctx.title);
-            let current = format!("/book/{id}");
-            Ok(html_response(layout(&ctx, &title, &current, detail_markup(ctx.lang, &d))))
+            let current = format!("{}/book/{id}", ctx.base);
+            Ok(html_response(layout(&ctx, &title, &current, detail_markup(ctx.lang, &ctx.base, &d))))
         }
         None => {
-            let body = html! { h1 { (ctx.lang.t("web.not_found")) } p { a href="/" { (ctx.lang.t("web.back")) } } };
-            let mut r = html_response(layout(&ctx, ctx.lang.t("web.not_found"), "/", body));
+            let body = html! { h1 { (ctx.lang.t("web.not_found")) } p { a href=(ctx.home) { (ctx.lang.t("web.back")) } } };
+            let mut r = html_response(layout(&ctx, ctx.lang.t("web.not_found"), &ctx.home, body));
             *r.status_mut() = StatusCode::NOT_FOUND;
             Ok(r)
         }
@@ -549,14 +658,15 @@ pub async fn groups_page(State(state): State<AppState>, headers: HeaderMap) -> A
             ul.groups {
                 @for g in &groups {
                     li {
-                        a href={ "/?group=" (g.id) } { (api::group_display_name(g.id, &g.name, l)) }
+                        a href={ (ctx.home) "?group=" (g.id) } { (api::group_display_name(g.id, &g.name, l)) }
                         " " small.count { "(" (g.books) ")" }
                     }
                 }
             }
         }
     };
-    Ok(html_response(layout(&ctx, l.t("web.groups"), "/groups", body)))
+    let current = format!("{}/groups", ctx.base);
+    Ok(html_response(layout(&ctx, l.t("web.groups"), &current, body)))
 }
 
 #[derive(Deserialize, Default)]
@@ -645,10 +755,11 @@ pub async fn set_lang(Path(code): Path<String>, Query(p): Query<NextParam>) -> R
     r
 }
 
-fn update_status_markup(l: Lang, st: &UpdateStatus, note: Option<&str>) -> Markup {
+fn update_status_markup(l: Lang, base: &str, st: &UpdateStatus, note: Option<&str>) -> Markup {
     let running = st.phase == Phase::Running;
+    let status_url = format!("{base}/update/status");
     html! {
-        div #update-status hx-get=[running.then_some("/update/status")] hx-trigger=[running.then_some("every 1s")] hx-swap="outerHTML" {
+        div #update-status hx-get=[running.then_some(status_url.as_str())] hx-trigger=[running.then_some("every 1s")] hx-swap="outerHTML" {
             @if let Some(n) = note { p.error { (n) } }
             @match st.phase {
                 Phase::Idle => p { (l.t("web.update_idle")) },
@@ -696,15 +807,16 @@ pub async fn update_page(State(state): State<AppState>, headers: HeaderMap) -> A
             p.error { (l.t("web.update_disabled")) }
         } @else {
             p { (l.t("button.update_db_tooltip")) }
-            form method="post" action="/update" hx-post="/update" hx-target="#update-status" hx-swap="outerHTML" {
+            form method="post" action={ (ctx.base) "/update" } hx-post={ (ctx.base) "/update" } hx-target="#update-status" hx-swap="outerHTML" {
                 label.check { input type="checkbox" name="retry_failed" value="1"; " " (l.t("update.retry_failed")) }
                 label.check { input type="checkbox" name="remove_missing" value="1"; " " (l.t("update.remove_missing")) }
                 button type="submit" { (l.t("web.update_start")) }
             }
-            (update_status_markup(l, &st, None))
+            (update_status_markup(l, &ctx.base, &st, None))
         }
     };
-    Ok(html_response(layout(&ctx, l.t("dialog.update_db"), "/update", body)))
+    let current = format!("{}/update", ctx.base);
+    Ok(html_response(layout(&ctx, l.t("dialog.update_db"), &current, body)))
 }
 
 pub async fn update_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> AppResult<Response> {
@@ -712,7 +824,7 @@ pub async fn update_post(State(state): State<AppState>, headers: HeaderMap, body
     let result = api::start_update(&state, api::update_options(&body));
     if !is_htmx(&headers) {
         return match result {
-            Ok(()) => Ok(Redirect::to("/update").into_response()),
+            Ok(()) => Ok(Redirect::to(&format!("{}/update", state.base)).into_response()),
             Err(e) => Err(e),
         };
     }
@@ -721,11 +833,11 @@ pub async fn update_post(State(state): State<AppState>, headers: HeaderMap, body
         Err(e) if e.status == StatusCode::CONFLICT => Some(l.t("web.update_running")),
         Err(_) => Some(l.t("web.update_disabled")),
     };
-    Ok(html_response(update_status_markup(l, &state.update.status(), note)))
+    Ok(html_response(update_status_markup(l, &state.base, &state.update.status(), note)))
 }
 
 pub async fn update_fragment(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    html_response(update_status_markup(Lang::from_headers(&headers), &state.update.status(), None))
+    html_response(update_status_markup(Lang::from_headers(&headers), &state.base, &state.update.status(), None))
 }
 
 pub async fn static_file(Path(file): Path<String>) -> Result<Response, AppError> {
