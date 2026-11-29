@@ -592,6 +592,7 @@ void MainWindow::suggestGenresForSelected()
     if (applied > 0) {
         m_model->reloadRows();
         populateGenreCombo();
+        populateLanguageCombo();
         onCurrentBookChanged();
         scheduleInsightsRebuild();
         updateStatus(tr2("suggest.applied").arg(applied));
@@ -854,6 +855,7 @@ bool MainWindow::startBackgroundUpdate(const QString &collectionId, bool reportN
             }
             m_model->refresh();
             populateGenreCombo();
+            populateLanguageCombo();
             populateFolderCombo();
             scheduleInsightsRebuild();
             // A collection with a full-text index keeps it current.

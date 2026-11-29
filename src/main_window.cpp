@@ -857,6 +857,7 @@ void MainWindow::attachModel()
     m_model->setDatabase(&m_database);
     m_detailsPanel->setDatabase(&m_database);
     populateGenreCombo();
+    populateLanguageCombo();
     populateGroupCombo();
     populateFolderCombo();
     applyFilters();
@@ -871,6 +872,62 @@ void MainWindow::detachModel()
         m_detailsPanel->setDatabase(nullptr);
     }
     updateBooksInViewStatus();
+}
+
+void MainWindow::populateLanguageCombo()
+{
+    // Every shown collection added up; spelling variants folded into the shortest code they
+    // contain ("rus", "ru-ru" into "ru"), as the filter matches part of the language.
+    QHash<QString, int> counts;
+    for (int slot = 0; slot < m_model->sourceCount(); ++slot) {
+        const BookDatabase *database = databaseAt(slot);
+        if (database && database->isOpen()) {
+            for (const auto &[code, count] : database->languageCounts()) {
+                counts[code] += count;
+            }
+        }
+    }
+    QStringList codes = counts.keys();
+    std::sort(codes.begin(), codes.end(), [](const QString &a, const QString &b) {
+        return a.size() != b.size() ? a.size() < b.size() : a < b;
+    });
+    QList<QPair<QString, int>> languages;
+    for (const QString &code : std::as_const(codes)) {
+        auto parent = std::find_if(languages.begin(), languages.end(), [&](const QPair<QString, int> &kept) {
+            return kept.first.size() >= 2 && code.contains(kept.first);
+        });
+        if (parent != languages.end()) {
+            parent->second += counts.value(code);
+        } else {
+            languages << qMakePair(code, counts.value(code));
+        }
+    }
+    std::stable_sort(languages.begin(), languages.end(),
+                     [](const auto &a, const auto &b) { return a.second > b.second; });
+
+    const QLocale locale;
+    const QString text = m_languageFilterEdit->text();
+    const QSignalBlocker comboBlocker(m_languageCombo);
+    const QSignalBlocker editBlocker(m_languageFilterEdit);
+    m_languageCombo->clear();
+    m_languageCombo->addItem(Strings::text(QStringLiteral("filter.language_all"), m_settings.language()), QString());
+    for (const auto &[code, count] : std::as_const(languages)) {
+        const QLocale named(code);
+        const bool known = named.language() != QLocale::C
+                           && QLocale::languageToCode(named.language()).compare(code.section(QLatin1Char('-'), 0, 0), Qt::CaseInsensitive) == 0;
+        // Qt names the default territory's variant ("American English", "español de España").
+        static const QHash<QString, QString> plainNames{{QStringLiteral("en"), QStringLiteral("English")},
+                                                        {QStringLiteral("es"), QStringLiteral("español")},
+                                                        {QStringLiteral("pt"), QStringLiteral("português")},
+                                                        {QStringLiteral("zh"), QStringLiteral("中文")}};
+        const QString name = plainNames.value(code, named.nativeLanguageName());
+        const QString label = known ? QStringLiteral("%1 — %2 (%3)").arg(code, name, locale.toString(count))
+                                    : QStringLiteral("%1 (%2)").arg(code, locale.toString(count));
+        m_languageCombo->addItem(label, code);
+    }
+    m_languageCombo->setCurrentIndex(-1);
+    m_languageCombo->setEditText(text);
+    m_languageCombo->view()->setMinimumWidth(m_languageCombo->view()->sizeHintForColumn(0) + 32);
 }
 
 void MainWindow::populateGenreCombo()
@@ -1225,7 +1282,14 @@ void MainWindow::buildUi()
     // the visible label: in English the detective genres are called "Mystery …".
     m_genreCombo->completer()->setCompletionRole(kGenreSearchRole);
     m_genreCombo->completer()->setCaseSensitivity(Qt::CaseInsensitive);
-    m_languageFilterEdit = new QLineEdit(centralWidget);
+    // The languages of the library to pick from, or any text (matched as part of the language).
+    m_languageCombo = new QComboBox(centralWidget);
+    m_languageCombo->setEditable(true);
+    m_languageCombo->setInsertPolicy(QComboBox::NoInsert);
+    m_languageCombo->setCompleter(nullptr);  // the items are labels, not filter text
+    m_languageCombo->setMinimumContentsLength(8);
+    m_languageCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_languageFilterEdit = m_languageCombo->lineEdit();
     m_pubYearFromEdit = new QLineEdit(centralWidget);
     m_pubYearToEdit = new QLineEdit(centralWidget);
     m_addedYearFromEdit = new QLineEdit(centralWidget);
@@ -1240,7 +1304,7 @@ void MainWindow::buildUi()
     filtersLayout->addWidget(m_authorFilterEdit, 3);
     filtersLayout->addWidget(m_seriesFilterEdit, 2);
     filtersLayout->addWidget(m_genreCombo, 3);
-    filtersLayout->addWidget(m_languageFilterEdit, 1);
+    filtersLayout->addWidget(m_languageCombo, 1);
     auto *yearsLayout = new QHBoxLayout;
     for (QLineEdit *edit : yearFilters) {
         yearsLayout->addWidget(edit);
@@ -1333,6 +1397,12 @@ void MainWindow::buildUi()
         m_filterTimer->stop();
         applyFilters();
     });
+    connect(m_languageCombo, &QComboBox::activated, this, [this](int index) {
+        // The item shows "ru — русский (400 328)"; the filter is its code.
+        m_languageCombo->setEditText(m_languageCombo->itemData(index).toString());
+        m_filterTimer->stop();
+        applyFilters();
+    });
     connect(m_hideDuplicatesCheck, &QCheckBox::toggled, this, &MainWindow::applyFilters);
     connect(m_model, &BookTableModel::checkedCountChanged, this, [this]() { updateBooksInViewStatus(); });
     connect(m_model, &BookTableModel::queryStarted, this, [this]() {
@@ -1412,6 +1482,7 @@ void MainWindow::retranslateUi()
     });
     if (m_database.isOpen()) {
         populateGenreCombo();
+        populateLanguageCombo();
     }
     updateBooksInViewStatus();
 }

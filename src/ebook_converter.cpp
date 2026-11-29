@@ -167,10 +167,10 @@ void applyMetadata(Ebook::Book *book, const BookRecord &record)
     }
 }
 
-QByteArray write(const Ebook::Book &book, const QString &outputFormat, QString *error)
+QByteArray write(const Ebook::Book &book, const QString &outputFormat, QString *error, const EpubWriter::Options &epubOptions)
 {
     if (outputFormat == QLatin1String("epub")) {
-        return EpubWriter::write(book, error);
+        return EpubWriter::write(book, error, epubOptions);
     }
     if (outputFormat == QLatin1String("kepub")) {
         EpubWriter::Options options;
@@ -257,14 +257,17 @@ QByteArray convert(const QByteArray &input, const QString &inputFormat, const QS
         applyMetadata(&book, *metadata);
     }
     bindShortWords(&book);
-    if (hyphenates(outputFormat, options)) {
+    const bool hyphenated = hyphenates(outputFormat, options);
+    if (hyphenated) {
         Hyphenator::hyphenateBook(&book);
     }
+    EpubWriter::Options epubOptions;
     if (options.forKindle && outputFormat == QLatin1String("epub")) {
         EbookCleanup::addPageList(&book);
         EbookCleanup::addContentsPage(&book);  // after the page list: no page numbers in it
+        epubOptions.noLanguageAttributes = hyphenated;
     }
-    return write(book, outputFormat, error);
+    return write(book, outputFormat, error, epubOptions);
 }
 
 } // namespace EbookConverter

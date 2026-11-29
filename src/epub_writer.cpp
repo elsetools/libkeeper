@@ -293,8 +293,10 @@ QByteArray documentXhtml(const Ebook::Document &document, const QString &languag
     if (lang.isEmpty()) {
         lang = languageOrDefault(language);
     }
-    attributes.append({QStringLiteral("lang"), lang});
-    attributes.append({QStringLiteral("xml:lang"), lang});
+    if (!options.noLanguageAttributes) {
+        attributes.append({QStringLiteral("lang"), lang});
+        attributes.append({QStringLiteral("xml:lang"), lang});
+    }
     for (const auto &attribute : html.attributes) {
         if (!attribute.first.startsWith(QLatin1String("xmlns")) && attribute.first != QLatin1String("lang")
             && attribute.first != QLatin1String("xml:lang")) {
@@ -302,6 +304,15 @@ QByteArray documentXhtml(const Ebook::Document &document, const QString &languag
         }
     }
     html.attributes = attributes;
+    if (options.noLanguageAttributes) {
+        for (Ebook::Node &child : html.children) {
+            if (child.name == QLatin1String("body")) {
+                child.attributes.removeIf([](const QPair<QString, QString> &attribute) {
+                    return attribute.first == QLatin1String("lang") || attribute.first == QLatin1String("xml:lang");
+                });
+            }
+        }
+    }
     // <head> must exist and contain a <title>.
     if (html.children.empty() || html.children.front().name != QLatin1String("head")) {
         html.children.insert(html.children.begin(), Ebook::Node(QStringLiteral("head")));

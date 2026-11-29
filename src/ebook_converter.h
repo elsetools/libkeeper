@@ -2,6 +2,7 @@
 
 #include "book_types.h"
 #include "ebook_model.h"
+#include "epub_writer.h"
 
 #include <QByteArray>
 #include <QString>
@@ -34,7 +35,8 @@ void bindShortWords(Ebook::Book *book);
 // The one-letter words of a language ("" = none bound).
 QString shortWordLetters(const QString &language);
 // Writes the model in the given format. Empty array (with *error) on failure.
-QByteArray write(const Ebook::Book &book, const QString &outputFormat, QString *error);
+QByteArray write(const Ebook::Book &book, const QString &outputFormat, QString *error,
+                 const EpubWriter::Options &epubOptions = {});
 
 // A fixed-layout (pre-paginated) EPUB: converting it would lose its layout.
 bool isFixedLayoutEpub(const QByteArray &epub);

@@ -15,6 +15,11 @@ struct Options {
     // Kobo KEPUB: content documents are "kepubified" like Kobo's own books / kepubify do it
     // (see kepubify()). The archive is otherwise a plain EPUB; Kobo wants a ".kepub.epub" name.
     bool kobo = false;
+    // No lang / xml:lang on <html> and <body> of the content documents (lang on inner elements
+    // stays). For Send to Kindle EPUBs hyphenated with soft hyphens: a Kindle ignores the soft
+    // hyphens of text in a language it has no dictionary for (Russian, Belarusian, Ukrainian…);
+    // without the attributes it takes the language of the book metadata (epubQTools' trick).
+    bool noLanguageAttributes = false;
 };
 
 // Empty array (with *error) on failure.

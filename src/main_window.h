@@ -117,6 +117,7 @@ private:
     void reloadActiveCollection();
     void runScan(const LibraryUpdater::Job &job);
     void populateGenreCombo();
+    void populateLanguageCombo();
     void attachModel();
     void detachModel();
     QString stageText(const QString &stage, int processed, int total) const;
@@ -228,6 +229,7 @@ private:
     QLineEdit *m_authorFilterEdit = nullptr;
     QLineEdit *m_seriesFilterEdit = nullptr;
     QComboBox *m_genreCombo = nullptr;
+    QComboBox *m_languageCombo = nullptr;  // editable: m_languageFilterEdit is its line edit
     QLineEdit *m_languageFilterEdit = nullptr;
     QLineEdit *m_pubYearFromEdit = nullptr;
     QLineEdit *m_pubYearToEdit = nullptr;

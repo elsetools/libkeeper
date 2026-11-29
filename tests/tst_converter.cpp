@@ -1617,6 +1617,12 @@ void TestConverter::kindle_pageList_contents()
     QVERIFY(zipText(plain, QStringLiteral("OEBPS/contents.xhtml")).isEmpty());
     QVERIFY(!zipText(plain, QStringLiteral("OEBPS/c1.xhtml")).contains(QChar(0x00AD)));
     QVERIFY(zipText(generated, QStringLiteral("OEBPS/c1.xhtml")).contains(QChar(0x00AD)));  // hyphenated for Kindle
+    // ...without lang on <html> / <body> (a Kindle ignores soft hyphens in a language it has no
+    // dictionary for); a plain EPUB keeps it.
+    const QString kindleDoc = zipText(generated, QStringLiteral("OEBPS/c1.xhtml"));
+    QVERIFY2(!kindleDoc.contains(QLatin1String("lang=")), qPrintable(kindleDoc.left(300)));
+    QVERIFY(zipText(plain, QStringLiteral("OEBPS/c1.xhtml")).contains(QLatin1String("xml:lang=\"ru\"")));
+    QVERIFY(zipText(generated, QStringLiteral("OEBPS/content.opf")).contains(QLatin1String("<dc:language>ru</dc:language>")));
 
     // A publisher's page list (EPUB 3 nav) is kept as it is.
     const QString pageNav = QStringLiteral(

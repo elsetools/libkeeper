@@ -302,6 +302,7 @@ void MainWindow::setCollectionVisible(const QString &id, bool visible)
     }
     openExtraCollections();
     populateGenreCombo();
+    populateLanguageCombo();
     applyFilters();
     updateBooksInViewStatus();
 }

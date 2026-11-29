@@ -1786,6 +1786,23 @@ QList<QPair<QString, int>> BookDatabase::genreCounts() const
     return result;
 }
 
+QList<QPair<QString, int>> BookDatabase::languageCounts() const
+{
+    QList<QPair<QString, int>> result;
+    if (!isOpen()) {
+        return result;
+    }
+    QSqlQuery query(m_database);
+    query.setForwardOnly(true);
+    if (query.exec(QStringLiteral("SELECT language_lc, COUNT(*) AS n FROM books WHERE language_lc <> '' "
+                                  "GROUP BY language_lc ORDER BY n DESC"))) {
+        while (query.next()) {
+            result << qMakePair(query.value(0).toString(), query.value(1).toInt());
+        }
+    }
+    return result;
+}
+
 QHash<QString, int> BookDatabase::genreGroupCounts(const std::function<QString(const QString &)> &groupOf) const
 {
     QHash<QString, int> counts;
