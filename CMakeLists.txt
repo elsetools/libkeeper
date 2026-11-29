@@ -57,6 +57,7 @@ add_library(libkeeper_core STATIC
     src/fulltext_index.cpp
     src/ebook_converter.cpp
     src/hyphenator.cpp
+    src/language_codes.cpp
     src/ebook_cleanup.cpp
     src/apnx.cpp
     src/kf8_writer.cpp

@@ -847,23 +847,13 @@ fn convert_error(e: convert::ConvertError) -> AppError {
 /// `mobi` from its EPUB or FB2 file (desktop converter; needs `converter`). `kindle` is the EPUB
 /// Send to Kindle gets, for Amazon's upload page.
 pub async fn convert(State(state): State<AppState>, Path((id, target)): Path<(i64, String)>) -> AppResult<Response> {
-    let converter = state.converter.clone().ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "converting is not configured"))?;
-    let for_kindle = target == "kindle";
-    let t = convert::target(if for_kindle { "epub" } else { &target })
-        .ok_or_else(|| AppError::bad_request(format!("unknown format {target:?}")))?;
-    let Some(src) = convert_source(&state, id, &["epub", "fb2"]).await? else {
-        return Err(AppError::bad_request("the book has no EPUB or FB2 file to convert"));
-    };
-    let name = library::download_basename(src.file.author.as_deref(), &src.file.title, id);
-    let from = src.file.format.clone();
-    let book = load_book(&state, src.file).await?;
-    let data = if for_kindle {
-        converter.convert_for_kindle(book.data, &from, &src.meta).await
-    } else {
-        converter.convert(book.data, &from, t.name, &src.meta).await
+    if state.converter.is_none() {
+        return Err(AppError::new(StatusCode::NOT_FOUND, "converting is not configured"));
     }
-    .map_err(convert_error)?;
-    Ok(file_response(data, t.mime, &format!("{name}.{}", t.ext), &format!("{id}.{}", t.ext)))
+    let t = convert::target(if target == "kindle" { "epub" } else { &target })
+        .ok_or_else(|| AppError::bad_request(format!("unknown format {target:?}")))?;
+    let file = export_converted(&state, id, &target).await?;
+    Ok(file_response(file.data, t.mime, &file.name, &format!("{id}.{}", t.ext)))
 }
 
 /// The files Send to Kindle can use, best first (FB2 is converted to EPUB).
@@ -926,4 +916,166 @@ pub async fn send_to_kindle(State(state): State<AppState>, Path(id): Path<i64>, 
     let p: KindleParams = serde_urlencoded::from_bytes(&body).map_err(AppError::bad_request)?;
     let address = kindle_send(&state, id, p.to).await?;
     Ok(Json(serde_json::json!({ "sent_to": address })))
+}
+
+/// One book of the export list.
+#[derive(Debug, Clone)]
+pub struct ExportBook {
+    pub id: i64,
+    pub title: String,
+    pub author: Option<String>,
+    /// The row's own format, then the formats of its other files.
+    pub format: String,
+    pub formats: Vec<String>,
+    pub size: Option<i64>,
+}
+
+/// The books of the export list (ids no longer in the library are left out).
+pub async fn export_books(state: &AppState, ids: Vec<i64>) -> AppResult<Vec<ExportBook>> {
+    Ok(state
+        .pool
+        .run(move |c| {
+            let mut own = c.prepare_cached("SELECT id, title, author, format, book_size FROM books WHERE id = ?1")?;
+            let mut others = c.prepare_cached("SELECT format FROM books WHERE format_of = ?1 ORDER BY id")?;
+            let mut out = Vec::new();
+            for id in ids {
+                let found = own
+                    .query_row([id], |r| {
+                        let format: String = r.get(3)?;
+                        Ok(ExportBook {
+                            id: r.get(0)?,
+                            title: r.get(1)?,
+                            author: r.get(2)?,
+                            formats: vec![format.clone()],
+                            format,
+                            size: r.get(4)?,
+                        })
+                    })
+                    .optional()?;
+                let Some(mut b) = found else { continue };
+                for f in others.query_map([id], |r| r.get::<_, String>(0))? {
+                    let f = f?;
+                    if !b.formats.contains(&f) {
+                        b.formats.push(f);
+                    }
+                }
+                out.push(b);
+            }
+            Ok(out)
+        })
+        .await?)
+}
+
+/// What exporting a book in `target` ("" = its own file; a converter target; "kindle") takes.
+enum ExportWay {
+    /// This file of the book as it is (`Format(own)` = its own file).
+    File(Want),
+    /// Converted from its EPUB / FB2 file.
+    Convert,
+}
+
+fn export_way(b: &ExportBook, target: &str) -> (ExportWay, bool) {
+    if target.is_empty() {
+        return (ExportWay::File(Want::Own), true);
+    }
+    // A format the book already has is taken as it is (like the book page's buttons).
+    if target != "kindle" && b.formats.iter().any(|f| f == target) {
+        return (ExportWay::File(Want::Format(target.to_owned())), true);
+    }
+    if convert::source_format(&b.formats).is_some() {
+        return (ExportWay::Convert, true);
+    }
+    (ExportWay::File(Want::Own), false)
+}
+
+/// Link (without the collection prefix) that downloads book `b` in `target`, for separate files.
+pub fn export_url(b: &ExportBook, target: &str) -> String {
+    match export_way(b, target) {
+        (ExportWay::Convert, _) => format!("/api/books/{}/convert/{target}", b.id),
+        (ExportWay::File(Want::Format(f)), _) => download_url(b.id, &f, &b.format),
+        _ => download_url(b.id, &b.format, &b.format),
+    }
+}
+
+/// Is `target` something the export can make ("" = the files as they are)?
+pub fn export_target_ok(state: &AppState, target: &str) -> bool {
+    target.is_empty() || (state.converter.is_some() && (target == "kindle" || convert::target(target).is_some()))
+}
+
+/// The books in one zip, as they are (`target` "") or converted. A book that cannot be converted
+/// (no EPUB / FB2 file) goes in as it is; problems are listed in `errors.txt`.
+pub async fn export_zip(state: &AppState, books: Vec<ExportBook>, target: &str) -> AppResult<Response> {
+    if !export_target_ok(state, target) {
+        return Err(AppError::bad_request(format!("unknown format {target:?}")));
+    }
+    if books.is_empty() {
+        return Err(AppError::bad_request("the export list is empty"));
+    }
+    let mut items = Vec::new();
+    let mut errors = Vec::new();
+    let mut total: u64 = 0;
+    for b in books {
+        let label = format!("{} (#{})", b.title, b.id);
+        let (way, convertible) = export_way(&b, target);
+        if !convertible {
+            errors.push(format!("{label}: no EPUB or FB2 file to convert, added as {}", b.format));
+        }
+        let item = match way {
+            ExportWay::File(want) => match book_meta(state, b.id, want).await {
+                Ok(Some(meta)) => {
+                    let size = meta.size.unwrap_or(0).max(0) as u64;
+                    if total + size > MAX_SELECTED_BYTES {
+                        errors.push(format!("{label}: too large for one zip, download it separately"));
+                        continue;
+                    }
+                    load_book(state, meta).await.map(|l| ZipItem { name: l.file_name(), data: l.data })
+                }
+                Ok(None) => Err(AppError::not_found()),
+                Err(e) => Err(e),
+            },
+            ExportWay::Convert => export_converted(state, b.id, target).await,
+        };
+        match item {
+            Ok(item) => {
+                total += item.data.len() as u64;
+                if total > MAX_SELECTED_BYTES {
+                    errors.push(format!("{label}: too large for one zip, download it separately"));
+                    total -= item.data.len() as u64;
+                    continue;
+                }
+                items.push(item);
+            }
+            Err(e) => errors.push(format!("{label}: {}", e.message)),
+        }
+    }
+    if items.is_empty() {
+        return Err(AppError::new(StatusCode::NOT_FOUND, errors.join("; ")));
+    }
+    if !errors.is_empty() {
+        items.push(ZipItem { name: "errors.txt".into(), data: errors.join("\n").into_bytes() });
+    }
+    let zip = tokio::task::spawn_blocking(move || library::build_zip(&items))
+        .await
+        .map_err(|e| anyhow::anyhow!("zip task failed: {e}"))??;
+    Ok(file_response(zip, "application/zip", "books.zip", "books.zip"))
+}
+
+async fn export_converted(state: &AppState, id: i64, target: &str) -> AppResult<ZipItem> {
+    let converter = state.converter.clone().ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "converting is not configured"))?;
+    let for_kindle = target == "kindle";
+    let t = convert::target(if for_kindle { "epub" } else { target })
+        .ok_or_else(|| AppError::bad_request(format!("unknown format {target:?}")))?;
+    let Some(src) = convert_source(state, id, &["epub", "fb2"]).await? else {
+        return Err(AppError::bad_request("the book has no EPUB or FB2 file to convert"));
+    };
+    let name = library::download_basename(src.file.author.as_deref(), &src.file.title, id);
+    let from = src.file.format.clone();
+    let book = load_book(state, src.file).await?;
+    let data = if for_kindle {
+        converter.convert_for_kindle(book.data, &from, &src.meta).await
+    } else {
+        converter.convert(book.data, &from, t.name, &src.meta).await
+    }
+    .map_err(convert_error)?;
+    Ok(ZipItem { name: format!("{name}.{}", t.ext), data })
 }

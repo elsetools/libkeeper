@@ -67,6 +67,7 @@ private slots:
     void model_keepsOnlyAFewPagesInMemory();
     void filter_isUnicodeCaseInsensitive();
     void filter_yearBounds();
+    void filter_languageSpellings();
     void v4_relativePathsAndRelocate();
     void v4_userDataSurvivesRebuild();
     void v4_editsAndAliasesSurviveRescan();
@@ -1060,6 +1061,39 @@ void TestLibraryUpdate::devices_identifyAndSendToKindle()
     QVERIFY(writeFile(QFileInfo(finalPath).path() + "/" + QFileInfo(finalPath).completeBaseName() + ".sdr/x.azw3f", "x"));
     QCOMPARE(ReaderDevices::filesOnDevice(device).size(), 1);
     QCOMPARE(ReaderDevices::sideFiles(finalPath).size(), 1);
+}
+
+
+void TestLibraryUpdate::filter_languageSpellings()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    BookDatabase db;
+    QString error;
+    QVERIFY(db.open(tmp.filePath("test.sqlite"), &error));
+    QList<BookRecord> books;
+    const QStringList languages{QStringLiteral("es"), QStringLiteral("sp"), QStringLiteral("SPA"), QStringLiteral("ru"),
+                                QStringLiteral("ру"), QStringLiteral("ua"), QStringLiteral("uk"), QStringLiteral("български")};
+    for (int i = 0; i < languages.size(); ++i) {
+        BookRecord book;
+        book.title = QStringLiteral("Book %1").arg(i);
+        book.language = languages.at(i);
+        book.archivePath = QStringLiteral("/lib/%1.fb2").arg(i);
+        books << book;
+    }
+    QVERIFY(db.applyScanResult(books, {}, true, {}, QStringLiteral("/lib"), &error));
+    QVERIFY(db.migrate(&error));
+    const auto count = [&](const QString &language) {
+        BookFilter filter;
+        filter.language = language;
+        return db.queryBookIds(filter, 1, Qt::AscendingOrder, &error).size();
+    };
+    QCOMPARE(count(QStringLiteral("es")), 3);
+    QCOMPARE(count(QStringLiteral("sp")), 3);
+    QCOMPARE(count(QStringLiteral("ru")), 2);
+    QCOMPARE(count(QStringLiteral("uk")), 2);
+    QCOMPARE(count(QStringLiteral("bg")), 1);
+    QCOMPARE(count(QStringLiteral("p")), 2);  // plain text: part of the language as before (sp, spa)
 }
 
 QTEST_GUILESS_MAIN(TestLibraryUpdate)

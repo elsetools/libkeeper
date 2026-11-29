@@ -10,6 +10,7 @@ use serde::Deserialize;
 use crate::api::{self, BookDetail, GroupItem, MAX_SELECTED};
 use crate::auth;
 use crate::error::{AppError, AppResult};
+use crate::export;
 use crate::facets::Facets;
 use crate::genres;
 use crate::i18n::Lang;
@@ -31,6 +32,8 @@ struct PageCtx {
     collections: Vec<(String, String, bool)>,
     fulltext: bool,
     also_in: bool,
+    /// Books in the export list.
+    export: usize,
 }
 
 /// Start page of a collection: `/` or `/c/<id>`.
@@ -65,6 +68,7 @@ async fn page_ctx(state: &AppState, headers: &HeaderMap) -> AppResult<PageCtx> {
         collections,
         fulltext: state.fulltext.is_some(),
         also_in: state.insights.available(),
+        export: export::read(headers).len(),
     })
 }
 
@@ -93,6 +97,7 @@ fn layout(ctx: &PageCtx, page_title: &str, current: &str, body: Markup) -> Marku
                     a.brand href=(ctx.home) { (ctx.title) }
                     nav {
                         a href={ (ctx.base) "/groups" } { (l.t("web.groups")) }
+                        (export_nav(l, &ctx.base, ctx.export))
                         a href={ (ctx.base) "/opds" } { "OPDS" }
                         @if ctx.update {
                             a href={ (ctx.base) "/update" } title=(l.t("button.update_db_tooltip")) { (l.t("button.update_db")) }
@@ -451,6 +456,8 @@ fn results_markup(l: Lang, prefix: &str, p: &BookParams, page: &BookPage, conver
                             (l.tf("status.selected", &["0"]))
                         }
                         button type="submit" #dlsel { (l.t("web.download_selected")) }
+                        button type="submit" #addexp formaction={ (prefix) "/export/add" } hx-post={ (prefix) "/export/add" }
+                            hx-target="#exportnav" hx-swap="outerHTML" { (l.t("web.export_add")) }
                         (device_markup(l, prefix, None, convert))
                     }
                     div.tablewrap {
@@ -592,6 +599,11 @@ fn detail_markup(l: Lang, base: &str, d: &BookDetail, extras: &Extras) -> Markup
                 }
             }
             (device_markup(l, base, Some(b.id), extras.convert))
+            form.export-add method="post" action={ (base) "/export/add" } hx-post={ (base) "/export/add" }
+                hx-target="#exportnav" hx-swap="outerHTML" data-added={ "✓ " (l.t("web.export_added")) } {
+                input type="hidden" name="ids" value=(b.id);
+                button type="submit" { (l.t("web.export_add")) }
+            }
             @if extras.convert && crate::convert::source_format(&formats).is_some() {
                 p.actions.kindle-upload title=(l.t("web.kindle_upload_hint")) {
                     a.button href={ (base) "/api/books/" (b.id) "/convert/kindle" } download { (l.t("web.kindle_epub")) }
@@ -975,4 +987,147 @@ pub async fn static_file(Path(file): Path<String>) -> Result<Response, AppError>
     r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_str(mime).expect("ascii"));
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_str(cache).expect("ascii"));
     Ok(r)
+}
+
+// ---- export list ----------------------------------------------------------------------------
+
+/// Header link to the Export page with the number of books in the list (`#exportnav`, replaced
+/// by "Add to export list").
+fn export_nav(l: Lang, base: &str, n: usize) -> Markup {
+    html! {
+        a #exportnav href={ (base) "/export" } {
+            @if n == 0 { (l.t("web.export_list")) } @else { (l.tf("web.export_list_n", &[&n.to_string()])) }
+        }
+    }
+}
+
+fn with_cookie(mut resp: Response, cookie: &str) -> Response {
+    if let Ok(v) = HeaderValue::from_str(cookie) {
+        resp.headers_mut().append(header::SET_COOKIE, v);
+    }
+    resp
+}
+
+/// `POST /export/add` with `ids`: htmx gets the new header link, a plain form the Export page.
+pub async fn export_add(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> AppResult<Response> {
+    let ids = api::parse_ids(&body)?;
+    let list = export::added(export::read(&headers), &ids);
+    let cookie = export::set_cookie(&state.base, &list);
+    let resp = if is_htmx(&headers) {
+        html_response(export_nav(Lang::from_headers(&headers), &state.base, list.len()))
+    } else {
+        Redirect::to(&format!("{}/export", state.base)).into_response()
+    };
+    Ok(with_cookie(resp, &cookie))
+}
+
+/// `POST /export/remove` with `ids`.
+pub async fn export_remove(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> AppResult<Response> {
+    let ids = api::parse_ids(&body)?;
+    let list: Vec<i64> = export::read(&headers).into_iter().filter(|id| !ids.contains(id)).collect();
+    let resp = Redirect::to(&format!("{}/export", state.base)).into_response();
+    Ok(with_cookie(resp, &export::set_cookie(&state.base, &list)))
+}
+
+/// `POST /export/clear`.
+pub async fn export_clear(State(state): State<AppState>) -> Response {
+    let resp = Redirect::to(&format!("{}/export", state.base)).into_response();
+    with_cookie(resp, &export::set_cookie(&state.base, &[]))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct ExportParams {
+    /// "" = the files as they are, else a converter target or "kindle".
+    pub format: String,
+    /// "1" = one zip.
+    pub zip: Option<String>,
+}
+
+/// `POST /export/download` (format, zip): the list in one zip. Separate files are downloaded by
+/// app.js from the links on the Export page; without JavaScript a zip comes anyway.
+pub async fn export_download(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> AppResult<Response> {
+    let p: ExportParams = serde_urlencoded::from_bytes(&body).map_err(AppError::bad_request)?;
+    let books = api::export_books(&state, export::read(&headers)).await?;
+    api::export_zip(&state, books, p.format.trim()).await
+}
+
+/// `/export`: the books in the list, the format and zip choice, the Export button.
+pub async fn export_page(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Response> {
+    let ctx = page_ctx(&state, &headers).await?;
+    let l = ctx.lang;
+    let books = api::export_books(&state, export::read(&headers)).await?;
+    let base = &ctx.base;
+    let mut targets: Vec<(&str, String)> = vec![("", l.t("web.export_original").to_owned())];
+    if state.converter.is_some() {
+        for t in crate::convert::TARGETS {
+            targets.push((t.name, t.label.to_owned()));
+        }
+        targets.push(("kindle", l.t("web.kindle_epub").to_owned()));
+    }
+    let body = html! {
+        h1 { (l.t("web.export_list")) }
+        @if books.is_empty() {
+            p.empty { (l.t("web.export_empty")) }
+        } @else {
+            form #export method="post" action={ (base) "/export/download" }
+                data-progress=(l.t("web.export_progress")) data-done=(l.t("web.export_done"))
+                data-preparing=(l.t("web.export_preparing")) {
+                fieldset {
+                    legend { (l.t("web.export_format")) }
+                    @for (i, (name, label)) in targets.iter().enumerate() {
+                        label.choice {
+                            input type="radio" name="format" value=(name) checked[i == 0];
+                            " " (label)
+                        }
+                    }
+                    @if targets.len() > 1 { p.hint { (l.t("web.export_convert_hint")) } }
+                }
+                label.choice title=(l.t("web.export_zip_hint")) {
+                    input type="checkbox" name="zip" value="1" checked;
+                    " " (l.t("web.export_zip"))
+                }
+                p.hint { (l.t("web.export_zip_hint")) }
+                p {
+                    button type="submit" { (l.t("web.export_go")) }
+                    " " output {}
+                }
+            }
+            p.count { (l.tf("web.export_books", &[&books.len().to_string()])) }
+            div.tablewrap {
+                table.books.export {
+                    thead { tr {
+                        th { (l.t("table.title")) }
+                        th { (l.t("table.author")) }
+                        th { (l.t("web.export_format")) }
+                        th {}
+                    } }
+                    tbody {
+                        @for b in &books {
+                            @let urls: serde_json::Map<String, serde_json::Value> = targets
+                                .iter()
+                                .map(|(t, _)| (t.to_string(), format!("{base}{}", api::export_url(b, t)).into()))
+                                .collect();
+                            tr.export-book data-urls=(serde_json::Value::Object(urls).to_string()) {
+                                td { a href={ (base) "/book/" (b.id) } { (b.title) } }
+                                td { (b.author.as_deref().unwrap_or("")) }
+                                td { (b.formats.join(", ")) }
+                                td.num {
+                                    form.inline method="post" action={ (base) "/export/remove" } {
+                                        input type="hidden" name="ids" value=(b.id);
+                                        button.link type="submit" { (l.t("web.export_remove")) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            form.inline method="post" action={ (base) "/export/clear" } {
+                button type="submit" { (l.t("web.export_clear")) }
+            }
+        }
+    };
+    let current = format!("{}/export", ctx.base);
+    Ok(html_response(layout(&ctx, l.t("web.export_list"), &current, body)))
 }

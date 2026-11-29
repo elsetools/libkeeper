@@ -7,6 +7,7 @@ pub mod convert;
 pub mod cover;
 pub mod db;
 pub mod error;
+pub mod export;
 pub mod facets;
 pub mod formats;
 pub mod fulltext;
@@ -207,6 +208,11 @@ fn collection_routes() -> Router<AppState> {
         .route("/book/{id}", get(ui::book_page))
         .route("/book/{id}/kindle", post(ui::kindle_post))
         .route("/groups", get(ui::groups_page))
+        .route("/export", get(ui::export_page))
+        .route("/export/add", post(ui::export_add))
+        .route("/export/remove", post(ui::export_remove))
+        .route("/export/clear", post(ui::export_clear))
+        .route("/export/download", post(ui::export_download))
         .route("/update", get(ui::update_page).post(ui::update_post))
         .route("/update/status", get(ui::update_fragment))
 }

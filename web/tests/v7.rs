@@ -303,3 +303,94 @@ async fn kindle_epub_goes_through_converter() {
         assert_eq!(sent(), expected, "cleaned: {cleaned}");
     }
 }
+
+fn export_post(uri: &str, body: &str, cookie: Option<&str>, htmx: bool) -> Request<Body> {
+    let mut req = Request::post(uri).header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+    if let Some(c) = cookie {
+        req = req.header(header::COOKIE, c);
+    }
+    if htmx {
+        req = req.header("hx-request", "true");
+    }
+    req.body(Body::from(body.to_owned())).unwrap()
+}
+
+/// `lk_export=...` from a response's Set-Cookie.
+fn export_cookie(r: &Resp) -> String {
+    let c = r.header("set-cookie").expect("set-cookie");
+    c.split(';').next().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn export_list() {
+    let f = fixture();
+    let (pdf, _) = add_pdf_and_djvu(&f);
+    let bin = fake_libkeeper(&f, ECHO);
+    let app = with_converter(&f, &bin);
+    let war = f.ids["war"];
+
+    // Empty list: a hint; the header links to it; the results and book page offer adding.
+    let page = get(&app, "/export").await.text();
+    assert!(page.contains("id=\"exportnav\"") && page.contains("Tick books"), "{page}");
+    assert!(get(&app, "/?q=%D0%92%D0%BE%D0%B9%D0%BD%D0%B0").await.text().contains("hx-post=\"/export/add\""));
+    let book = get(&app, &format!("/book/{war}")).await.text();
+    assert!(book.contains("class=\"export-add\"") && book.contains(&format!("name=\"ids\" value=\"{war}\"")), "{book}");
+
+    // Adding (htmx): the new header link and the cookie.
+    let r = send(&app, export_post("/export/add", &format!("ids={war}&ids={pdf}"), None, true)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert!(r.text().contains("Export list (2)"), "{}", r.text());
+    let cookie = export_cookie(&r);
+    assert_eq!(cookie, format!("lk_export={war}.{pdf}"));
+    assert!(r.header("set-cookie").unwrap().contains("Path=/;"));
+    // A plain form goes to the Export page; adding again does not duplicate.
+    let r = send(&app, export_post("/export/add", &format!("ids={war}"), Some(&cookie), false)).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert_eq!(r.header("location").as_deref(), Some("/export"));
+    assert_eq!(export_cookie(&r), cookie);
+
+    // The page: both books, every format choice, a link per book and format for separate files.
+    let req = Request::get("/export").header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+    let page = send(&app, req).await.text();
+    assert!(page.contains("Война и мир") && page.contains("Manual") && page.contains("Export list (2)"), "{page}");
+    for v in ["value=\"\"", "value=\"epub\"", "value=\"kepub\"", "value=\"azw3\"", "value=\"mobi\"", "value=\"kindle\""] {
+        assert!(page.contains(v), "{v}");
+    }
+    assert!(page.contains(&format!("&quot;kepub&quot;:&quot;/api/books/{war}/convert/kepub&quot;")), "{page}");
+    // A PDF cannot be converted: its own file for every format.
+    assert!(page.contains(&format!("&quot;kepub&quot;:&quot;/api/books/{pdf}/download&quot;")), "{page}");
+
+    // One zip, converted: the FB2 book converted, the PDF as it is, and a note about it.
+    let r = send(&app, export_post("/export/download", "format=kepub&zip=1", Some(&cookie), false)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(r.body)).unwrap();
+    let names: Vec<String> = (0..z.len()).map(|i| z.by_index(i).unwrap().name().to_owned()).collect();
+    assert_eq!(names, vec!["Лев Толстой - Война и мир.kepub.epub", "Writer One - Manual.pdf", "errors.txt"]);
+    let mut data = Vec::new();
+    std::io::Read::read_to_end(&mut z.by_name("Лев Толстой - Война и мир.kepub.epub").unwrap(), &mut data).unwrap();
+    assert!(data.starts_with(b"CONVERTED:"));
+    let mut note = String::new();
+    std::io::Read::read_to_string(&mut z.by_name("errors.txt").unwrap(), &mut note).unwrap();
+    assert!(note.contains("Manual") && note.contains("added as pdf"), "{note}");
+
+    // As they are.
+    let r = send(&app, export_post("/export/download", "format=&zip=1", Some(&cookie), false)).await;
+    let z = zip::ZipArchive::new(std::io::Cursor::new(r.body)).unwrap();
+    let names: Vec<String> = (0..z.len()).map(|i| z.clone().by_index(i).unwrap().name().to_owned()).collect();
+    assert_eq!(names, vec!["Лев Толстой - Война и мир.fb2", "Writer One - Manual.pdf"]);
+    assert_eq!(send(&app, export_post("/export/download", "format=docx&zip=1", Some(&cookie), false)).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(send(&app, export_post("/export/download", "format=&zip=1", None, false)).await.status, StatusCode::BAD_REQUEST);
+
+    // Remove one, then clear.
+    let r = send(&app, export_post("/export/remove", &format!("ids={war}"), Some(&cookie), false)).await;
+    assert_eq!(export_cookie(&r), format!("lk_export={pdf}"));
+    let r = send(&app, export_post("/export/clear", "", Some(&cookie), false)).await;
+    assert!(r.header("set-cookie").unwrap().contains("Max-Age=0"));
+
+    // Without a converter only "as they are" is offered, and converting is refused.
+    let plain = app_without_converter(&f);
+    let req = Request::get("/export").header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+    let page = send(&plain, req).await.text();
+    assert!(page.contains("value=\"\"") && !page.contains("value=\"kepub\""), "{page}");
+    assert_eq!(send(&plain, export_post("/export/download", "format=epub&zip=1", Some(&cookie), false)).await.status, StatusCode::BAD_REQUEST);
+}

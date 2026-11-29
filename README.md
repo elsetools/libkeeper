@@ -64,6 +64,8 @@ See [docs/web.md](docs/web.md); the server is in `web/`.
   in the Docker image).
 - Copy books to a reader plugged into your computer, in the format it reads (Chrome or Edge;
   the page must be HTTPS or localhost).
+- Export list: gather books from several searches, then download them all as they are or
+  converted, in one ZIP or as separate files.
 - Can start a library update through the desktop app's command line.
 
 ## Download

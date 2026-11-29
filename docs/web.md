@@ -270,7 +270,14 @@ user and Librusec rating, group, folder of the library, annotation, keywords, te
 slow ones without an index (annotation, keywords, text inside books), which search on Enter as in
 the desktop app; filters a collection has no data for (Librusec rating, folders, full-text index,
 other collections) are not shown;
-infinite scroll, checkbox selection and "download selected as zip". The list shows `added_date`
+infinite scroll, checkbox selection and "download selected as zip". **Export list**: "Add to
+export list" (ticked books in the results, or the button on a book page) collects books across
+searches in a cookie per collection (`lk_export`, up to 400 books; `Path` = the collection's start
+page). The Export page (`/export`, linked in the header with the count) lists them (remove one,
+clear) and exports them as they are or converted (EPUB, KEPUB, AZW3, MOBI, EPUB for Kindle; a
+format the book already has is taken as it is, a book without EPUB/FB2 goes as it is and is noted
+in `errors.txt`), in one zip (`POST /export/download`, `format=…&zip=1`) or as separate files
+(downloaded one by one by `app.js` from each book's link). The list shows `added_date`
 and the Librusec rating (★). The book page shows the cover (hidden by `app.js` when there is
 none), `.epub` or `.fb2`/`.fb2.zip` downloads, the Librusec link and rating, the user's rating,
 read mark, review and groups. `/groups` lists the user's groups (read-only; they are edited

@@ -1,5 +1,7 @@
 #include "main_window.h"
 
+#include "language_codes.h"
+
 #include "archive_scanner.h"
 #include "book_details_panel.h"
 #include "book_files.h"
@@ -883,7 +885,7 @@ void MainWindow::populateLanguageCombo()
         const BookDatabase *database = databaseAt(slot);
         if (database && database->isOpen()) {
             for (const auto &[code, count] : database->languageCounts()) {
-                counts[code] += count;
+                counts[LanguageCodes::canonical(code)] += count;  // "sp" → "es", "ру" → "ru"…
             }
         }
     }

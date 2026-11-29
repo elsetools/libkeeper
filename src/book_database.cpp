@@ -1,4 +1,5 @@
 #include "book_database.h"
+#include "language_codes.h"
 
 #include "archive_scanner.h"
 #include "book_content.h"
@@ -1546,7 +1547,21 @@ QVector<int> BookDatabase::queryBookIds(const BookFilter &filter,
     addContains("title_lc", filter.title, true);
     addContains("author_lc", filter.author, true);
     addContains("series_lc", filter.series, true);
-    addContains("language_lc", filter.language, false);
+    // A language code also finds its other spellings ("es": sp, spa…; "sp" finds "es" books too).
+    const QString languageKey = searchKey(filter.language.trimmed());
+    const QString languageCode = LanguageCodes::canonical(languageKey);
+    const QStringList languageAliases = LanguageCodes::aliases(languageCode);
+    if (languageAliases.isEmpty()) {
+        addContains("language_lc", filter.language, false);
+    } else {
+        QStringList placeholders;
+        values << escapeLike(languageCode);
+        for (const QString &alias : languageAliases) {
+            placeholders << QStringLiteral("?");
+            values << alias;
+        }
+        conditions << QStringLiteral("(language_lc LIKE ? ESCAPE '\\' OR language_lc IN (%1))").arg(placeholders.join(QLatin1Char(',')));
+    }
 
     // Genre: exact codes from the drop-down, and/or free text matched against the codes
     // and (via genreTextCodes, filled by the UI from translated names) human names.

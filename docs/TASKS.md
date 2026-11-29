@@ -88,7 +88,7 @@ On btrfs, per-file zstd compression stores it in ≈ 236 MB (`btrfs property set
 | Library catalog e-book | done | `LibraryCatalog`: by author / series / genre, annotations, ≤ 2,000 covers; FB2 → EPUB/KEPUB/AZW3/MOBI; Tools, Devices menu, `--catalog` CLI; 50k books ≈ 1 s without covers |
 | Collection picker in the Collections menu | done | the toolbar combo is gone; with several collections the button reads "Collections: <active>" |
 | Location and Opened in details only | done | no longer table columns (still sortable internally for the reading history) |
-| Language filter lists the library's languages | done | editable list: "ru — русский (400 704)", most books first, counts of every shown collection; variants folded into their code (rus, ru-ru → ru); typing still works |
+| Language filter lists the library's languages | done | editable list: "ru — русский (400 704)", most books first, counts of every shown collection; other spellings folded into their code (rus, ru-ru, ру → ru; sp → es; ua → uk; bul, български → bg; `LanguageCodes`), and the filter finds them too; typing still works |
 | Window icon | done | PNGs built into the program (`qt_add_resources`), so `./build/libkeeper` shows it too |
 | Renamed fb2lib → LibKeeper | done | settings copied from the old folder, `FB2LIB_*` variables and `fb2lib-userdata` backups still accepted — [packaging.md](packaging.md) |
 
@@ -113,6 +113,7 @@ On btrfs, per-file zstd compression stores it in ≈ 236 MB (`btrfs property set
 | W14 | Convert to EPUB / KEPUB / AZW3 / MOBI on the web and in OPDS (`libkeeper --convert`); the Docker image includes the desktop binary | done; 72/72 random real books converted, ≈ 0.13 s each |
 | W15 | Send to Kindle from the web (`[kindle]`, configured addresses only, FB2 → EPUB) | done; checked end to end against a local SMTP sink |
 | W16 | Copy books to a reader plugged into the browser's computer (Chrome/Edge File System Access API; HTTPS or localhost) | done |
+| W17 | Export list: add books from searches and book pages, then export them as they are or converted, in one zip or as separate files | done |
 
 v4 → v5 migration on the real DB (471k books): 1.3 s. Showing a second collection next to Librusec
 costs ≈ 0.25 s per whole-library sort (sort keys for the merge).
