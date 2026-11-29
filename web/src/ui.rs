@@ -540,6 +540,9 @@ fn kindle_note(l: Lang, result: &Result<String, AppError>) -> Markup {
     }
 }
 
+/// Amazon's Send to Kindle page (upload from the browser instead of e-mail).
+const KINDLE_UPLOAD_URL: &str = "https://www.amazon.com/sendtokindle";
+
 fn detail_markup(l: Lang, base: &str, d: &BookDetail, extras: &Extras) -> Markup {
     let home = home_of(base);
     let formats: Vec<String> = d.files.iter().map(|f| f.format.clone()).collect();
@@ -589,6 +592,13 @@ fn detail_markup(l: Lang, base: &str, d: &BookDetail, extras: &Extras) -> Markup
                 }
             }
             (device_markup(l, base, Some(b.id), extras.convert))
+            @if extras.convert && crate::convert::source_format(&formats).is_some() {
+                p.actions.kindle-upload title=(l.t("web.kindle_upload_hint")) {
+                    a.button href={ (base) "/api/books/" (b.id) "/convert/kindle" } download { (l.t("web.kindle_epub")) }
+                    " → "
+                    a href=(KINDLE_UPLOAD_URL) rel="noopener noreferrer" target="_blank" { (l.t("web.kindle_upload")) }
+                }
+            }
             @if let Some(addresses) = kindle {
                 form.kindle method="post" action={ (base) "/book/" (b.id) "/kindle" }
                     hx-post={ (base) "/book/" (b.id) "/kindle" } hx-target="find output" hx-disabled-elt="find button" {
@@ -721,23 +731,35 @@ pub struct NextParam {
     pub next: Option<String>,
 }
 
-fn login_markup(ctx: &PageCtx, next: &str, error: bool) -> Markup {
-    let l = ctx.lang;
-    let body = html! {
-        form.login method="post" action="/login" {
-            h1 { (l.t("web.login")) }
-            @if error { p.error { (l.t("web.wrong_password")) } }
-            input type="hidden" name="next" value=(next);
-            label { (l.t("web.password")) input type="password" name="password" autocomplete="current-password" autofocus required; }
-            button type="submit" { (l.t("web.login")) }
+/// The login page tells nothing about the server: no library name, collections, menu or scripts;
+/// only the password form.
+fn login_markup(l: Lang, next: &str, error: bool) -> Markup {
+    html! {
+        (DOCTYPE)
+        html lang=(l.code()) {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                meta name="robots" content="noindex";
+                title { (l.t("web.login")) }
+                link rel="stylesheet" href="/static/app.css";
+            }
+            body {
+                main {
+                    form.login method="post" action="/login" {
+                        @if error { p.error { (l.t("web.wrong_password")) } }
+                        input type="hidden" name="next" value=(next);
+                        label { (l.t("web.password")) input type="password" name="password" autocomplete="current-password" autofocus required; }
+                        button type="submit" { (l.t("web.login")) }
+                    }
+                }
+            }
         }
-    };
-    layout(ctx, l.t("web.login"), "/login", body)
+    }
 }
 
-pub async fn login_form(State(state): State<AppState>, headers: HeaderMap, Query(p): Query<NextParam>) -> AppResult<Response> {
-    let ctx = page_ctx(&state, &headers).await?;
-    Ok(html_response(login_markup(&ctx, &auth::safe_next(p.next.as_deref()), false)))
+pub async fn login_form(headers: HeaderMap, Query(p): Query<NextParam>) -> Response {
+    html_response(login_markup(Lang::from_headers(&headers), &auth::safe_next(p.next.as_deref()), false))
 }
 
 #[derive(Deserialize)]
@@ -771,8 +793,7 @@ pub async fn login(
         Ok(r)
     } else {
         state.auth.record_failure(ip);
-        let ctx = page_ctx(&state, &headers).await?;
-        let mut r = html_response(login_markup(&ctx, &next, true));
+        let mut r = html_response(login_markup(Lang::from_headers(&headers), &next, true));
         *r.status_mut() = StatusCode::UNAUTHORIZED;
         Ok(r)
     }

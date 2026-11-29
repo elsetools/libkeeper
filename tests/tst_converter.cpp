@@ -2,7 +2,9 @@
 // When Calibre is installed (ebook-meta / ebook-convert in PATH) the outputs are also read back
 // with Calibre; otherwise those checks are skipped.
 
+#include "apnx.h"
 #include "book_files.h"
+#include "ebook_cleanup.h"
 #include "ebook_converter.h"
 #include "ebook_model.h"
 #include "epub_reader.h"
@@ -283,6 +285,9 @@ private slots:
     void typography_notes_authorSort();
     void epub_obfuscatedFonts();
     void hyphenation();
+    void epub_cleanup();
+    void kindle_pageList_contents();
+    void apnx();
     void realBooks();
 };
 
@@ -1389,6 +1394,311 @@ void TestConverter::hyphenation()
 
 // Manual check on real books: LIBKEEPER_CONVERTER_SAMPLES="a.fb2|b.zip|..." (zip: every .fb2 inside,
 // up to LIBKEEPER_CONVERTER_LIMIT books), LIBKEEPER_CONVERTER_OUT=<folder> keeps the outputs.
+namespace {
+
+// A small EPUB: documents (name, body XHTML), extra OPF manifest items, a NCX TOC of (title, href).
+QByteArray testEpub(const QList<QPair<QString, QString>> &documents, const QList<QPair<QString, QString>> &toc,
+                    const QString &css = {}, const QList<QPair<QString, QByteArray>> &images = {}, const QString &nav = {})
+{
+    QString manifest;
+    QString spine;
+    QList<ZipWriter::Entry> entries{
+        {QStringLiteral("mimetype"), "application/epub+zip", true},
+        {QStringLiteral("META-INF/container.xml"),
+         "<?xml version=\"1.0\"?><container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">"
+         "<rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>"}};
+    for (int i = 0; i < documents.size(); ++i) {
+        manifest += QStringLiteral("<item id=\"d%1\" href=\"%2\" media-type=\"application/xhtml+xml\"/>").arg(i).arg(documents.at(i).first);
+        spine += QStringLiteral("<itemref idref=\"d%1\"/>").arg(i);
+        entries.append({QStringLiteral("OEBPS/") + documents.at(i).first,
+                        (QStringLiteral("<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>%1</title>"
+                                        "<link rel=\"stylesheet\" href=\"s.css\"/></head>")
+                             .arg(i == 1 ? QString() : documents.at(i).first)
+                         + documents.at(i).second + QStringLiteral("</html>"))
+                            .toUtf8()});
+    }
+    for (int i = 0; i < images.size(); ++i) {
+        manifest += QStringLiteral("<item id=\"i%1\" href=\"%2\" media-type=\"image/png\"/>").arg(i).arg(images.at(i).first);
+        entries.append({QStringLiteral("OEBPS/") + images.at(i).first, images.at(i).second});
+    }
+    manifest += QStringLiteral("<item id=\"css\" href=\"s.css\" media-type=\"text/css\"/>");
+    entries.append({QStringLiteral("OEBPS/s.css"), css.toUtf8()});
+    QString points;
+    for (int i = 0; i < toc.size(); ++i) {
+        points += QStringLiteral("<navPoint id=\"n%1\"><navLabel><text>%2</text></navLabel><content src=\"%3\"/></navPoint>")
+                      .arg(i)
+                      .arg(toc.at(i).first, toc.at(i).second);
+    }
+    manifest += QStringLiteral("<item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/>");
+    entries.append({QStringLiteral("OEBPS/toc.ncx"),
+                    (QStringLiteral("<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\"><navMap>") + points
+                     + QStringLiteral("</navMap></ncx>"))
+                        .toUtf8()});
+    if (!nav.isEmpty()) {
+        manifest += QStringLiteral("<item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>");
+        entries.append({QStringLiteral("OEBPS/nav.xhtml"),
+                        (QStringLiteral("<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">"
+                                        "<head><title>nav</title></head><body>")
+                         + nav + QStringLiteral("</body></html>"))
+                            .toUtf8()});
+    }
+    entries.insert(2, {QStringLiteral("OEBPS/content.opf"),
+                       (QStringLiteral("<?xml version=\"1.0\"?><package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" "
+                                       "unique-identifier=\"id\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
+                                       "<dc:identifier id=\"id\">test-book</dc:identifier><dc:title>Книга</dc:title>"
+                                       "<dc:language>ru</dc:language></metadata><manifest>")
+                        + manifest + QStringLiteral("</manifest><spine toc=\"ncx\">") + spine
+                        + QStringLiteral("</spine></package>"))
+                           .toUtf8()});
+    QString error;
+    return ZipWriter::archive(entries, &error);
+}
+
+QString zipText(const QByteArray &epub, const QString &name)
+{
+    ZipReader zip;
+    QString error;
+    return zip.openData(epub, &error) ? QString::fromUtf8(zip.read(name, &error)) : QString();
+}
+
+QString paragraphs(int count, const QString &word = QStringLiteral("слово"))
+{
+    QString out;
+    for (int i = 0; i < count; ++i) {
+        out += QStringLiteral("<p>") + QStringList(40, word).join(QLatin1Char(' ')) + QStringLiteral("</p>");
+    }
+    return out;
+}
+
+} // namespace
+
+void TestConverter::epub_cleanup()
+{
+    const QByteArray png = imageBytes("PNG", 4, 4, Qt::red);
+    const QString css = QStringLiteral(
+        "p {\n  margin-top: 0\n  text-indent: 1em;\n}\n"
+        "h1 { magrin-top: 2em; size: A5; src: url(x.ttf); font-size: 1.2em }\n"
+        "@page { size: A5; margin: 1em }\n"
+        "@font-face { font-family: X; src: url(x.ttf) }\n"
+        ".hid { font-size: 0 }\n"
+        "a:hover { color: red }\n");
+    const QByteArray epub = testEpub(
+        {{QStringLiteral("jacket.xhtml"), QStringLiteral("<body><h1>Книга</h1><p>calibre</p></body>")},
+         {QStringLiteral("ch1.xhtml"),
+          QStringLiteral("<body amzn-src-id=\"7\"><h1>Глава 1</h1><p>Текст \u2009и <img src=\"a.png\" style=\"width: 100%; max-width: 50%\"/></p>"
+                         "<p><a href=\"watermark.xhtml\">знак</a></p>"
+                         "<div style=\"font-size: 1px !important\">a1b2c3d4e5f6</div></body>")},
+         {QStringLiteral("ch2.xhtml"), QStringLiteral("<body><h1>Глава 2</h1><p>Ещё</p><span class=\"hid\">x9y8z7w6v5</span></body>")},
+         {QStringLiteral("ch3.xhtml"), QStringLiteral("<body><h1>Глава 3</h1><p>Конец</p></body>")},
+         {QStringLiteral("watermark.xhtml"), QStringLiteral("<body><p>Plik jest zabezpieczony znakiem wodnym</p></body>")},
+         {QStringLiteral("info.xhtml"),
+          QStringLiteral("<body><table><tr><td>Zakupiono w sklepie:</td><td>X</td></tr><tr><td>Identyfikator transakcji:</td>"
+                         "<td>1</td></tr><tr><td>Znak wodny:</td><td>2</td></tr></table></body>")},
+         {QStringLiteral("fund.xhtml"), QStringLiteral("<body><div class=\"fundraising\"><p>Wesprzyj</p></div></body>")},
+         {QStringLiteral("support.xhtml"), QStringLiteral("<body><p>Wesprzyj Wolne Lektury!</p><img src=\"jedenprocent.png\"/></body>")}},
+        {{QStringLiteral("Обложка"), QStringLiteral("jacket.xhtml")},
+         {QStringLiteral("Глава 1"), QStringLiteral("ch1.xhtml")},
+         {QString(), QStringLiteral("ch2.xhtml")},  // no title: dropped
+         {QStringLiteral("Глава 3"), QStringLiteral("ch3.xhtml")},
+         {QStringLiteral("Wesprzyj"), QStringLiteral("support.xhtml")}},
+        css, {{QStringLiteral("a.png"), png}, {QStringLiteral("jedenprocent.png"), png}});
+    QVERIFY(!epub.isEmpty());
+
+    Ebook::Book book;
+    QString error;
+    QVERIFY2(EpubReader::read(epub, &book, &error), qPrintable(error));
+    QCOMPARE(book.toc.size(), 4);  // the entry without a title is gone
+    QCOMPARE(EbookCleanup::removeJunkPages(&book), 5);
+    QStringList hrefs;
+    for (const Ebook::Document &d : std::as_const(book.documents)) {
+        hrefs << d.href;
+    }
+    QCOMPARE(hrefs, (QStringList{QStringLiteral("ch1.xhtml"), QStringLiteral("ch2.xhtml"), QStringLiteral("ch3.xhtml")}));
+    QCOMPARE(book.toc.size(), 2);
+    QCOMPARE(book.images.size(), 1);  // jedenprocent.png went with its page
+    QCOMPARE(book.images.first().href, QStringLiteral("a.png"));
+    QCOMPARE(EbookCleanup::removeHiddenWatermarks(&book), 2);  // inline 1px and the .hid class
+    QVERIFY(!book.documents.at(0).html.plainText().contains(QLatin1String("a1b2c3")));
+    QVERIFY(!book.documents.at(1).html.plainText().contains(QLatin1String("x9y8z7")));
+    QCOMPARE(EbookCleanup::repairMarkup(&book), 3);  // amzn-src-id, thin space, img width
+    const QString ch1 = Ebook::serialized(book.documents.at(0).html);
+    QVERIFY2(!ch1.contains(QLatin1String("amzn-")) && ch1.contains(QStringLiteral("Текст и")), qPrintable(ch1));
+    QVERIFY2(ch1.contains(QLatin1String("style=\"max-width: 50%\"")), qPrintable(ch1));
+    QVERIFY2(!ch1.contains(QLatin1String("watermark.xhtml")), "the link to the removed page lost its target");
+
+    int repairs = 0;
+    const QString fixed = EbookCleanup::repairedCss(css, &repairs);
+    QVERIFY2(fixed.contains(QStringLiteral("margin-top: 0;\n  text-indent: 1em;")), qPrintable(fixed));
+    QVERIFY2(fixed.contains(QStringLiteral("h1 { margin-top: 2em; font-size: 1.2em }")), qPrintable(fixed));
+    QVERIFY2(fixed.contains(QStringLiteral("@page { size: A5; margin: 1em }")), qPrintable(fixed));
+    QVERIFY2(fixed.contains(QStringLiteral("@font-face { font-family: X; src: url(x.ttf) }")), qPrintable(fixed));
+    QVERIFY2(fixed.contains(QStringLiteral("a:hover { color: red }")), qPrintable(fixed));
+    QCOMPARE(repairs, 5);  // nbsp, semicolon, typo, size, src
+    QCOMPARE(EbookCleanup::repairedCss(fixed, &repairs), fixed);
+    QCOMPARE(repairs, 0);
+
+    // The whole conversion: the empty <title> of ch1 gets the book title.
+    const QByteArray out = EbookConverter::convert(epub, QStringLiteral("epub"), QStringLiteral("epub"), nullptr, &error);
+    QVERIFY2(!out.isEmpty(), qPrintable(error));
+    ZipReader zip;
+    QVERIFY(zip.openData(out, &error));
+    QVERIFY(!zip.findEntry(QStringLiteral("OEBPS/jacket.xhtml")));
+    QVERIFY(!zip.findEntry(QStringLiteral("OEBPS/jedenprocent.png")));
+    QVERIFY2(zipText(out, QStringLiteral("OEBPS/ch1.xhtml")).contains(QStringLiteral("<title>Книга</title>")),
+             qPrintable(zipText(out, QStringLiteral("OEBPS/ch1.xhtml"))));
+}
+
+void TestConverter::kindle_pageList_contents()
+{
+    // A book with its own table of contents page: found, kept, marked as the "toc" landmark.
+    const QString contents = QStringLiteral(
+        "<body><h1>Содержание</h1><p><a href=\"c1.xhtml\">Один</a></p><p><a href=\"c2.xhtml\">Два</a></p>"
+        "<p><a href=\"c3.xhtml#x\">Три</a></p></body>");
+    QList<QPair<QString, QString>> docs{{QStringLiteral("toc-page.xhtml"), contents},
+                                        {QStringLiteral("c1.xhtml"), QStringLiteral("<body>") + paragraphs(40) + QStringLiteral("</body>")},
+                                        {QStringLiteral("c2.xhtml"), QStringLiteral("<body>") + paragraphs(3) + QStringLiteral("</body>")},
+                                        {QStringLiteral("c3.xhtml"), QStringLiteral("<body><p id=\"x\">Три</p>") + paragraphs(2) + QStringLiteral("</body>")}};
+    const QList<QPair<QString, QString>> toc{{QStringLiteral("Один"), QStringLiteral("c1.xhtml")},
+                                             {QStringLiteral("Два"), QStringLiteral("c2.xhtml")},
+                                             {QStringLiteral("Три"), QStringLiteral("c3.xhtml#x")}};
+    QString error;
+    EbookConverter::Options kindle;
+    kindle.forKindle = true;
+    const QByteArray own = EbookConverter::convert(testEpub(docs, toc), QStringLiteral("epub"), QStringLiteral("epub"), nullptr, &error, kindle);
+    QVERIFY2(!own.isEmpty(), qPrintable(error));
+    const QString opf = zipText(own, QStringLiteral("OEBPS/content.opf"));
+    QVERIFY2(opf.contains(QLatin1String("<reference type=\"toc\" title=\"Contents\" href=\"toc-page.xhtml\"/>")), qPrintable(opf));
+    QVERIFY(!opf.contains(QLatin1String("contents.xhtml")));
+    const QString nav = zipText(own, QStringLiteral("OEBPS/nav.xhtml"));
+    QVERIFY2(nav.contains(QLatin1String("<a epub:type=\"toc\" href=\"toc-page.xhtml\">")), qPrintable(nav));
+
+    // Approximate pages: every document starts one; 40 paragraphs of 40 words (≈ 5 lines each)
+    // are about 7 pages.
+    QVERIFY(nav.contains(QLatin1String("<nav epub:type=\"page-list\"")));
+    const QRegularExpression pageLink(QStringLiteral("<li><a href=\"([^\"]+)\">(\\d+)</a></li>"));
+    QStringList pages;
+    for (auto it = pageLink.globalMatch(nav.mid(nav.indexOf(QLatin1String("page-list")))); it.hasNext();) {
+        const auto m = it.next();
+        pages << m.captured(1);
+        QCOMPARE(m.captured(2).toInt(), pages.size());
+    }
+    QVERIFY2(pages.size() >= 9 && pages.size() <= 12, qPrintable(pages.join(QLatin1Char(' '))));
+    QCOMPARE(pages.at(0), QStringLiteral("toc-page.xhtml"));
+    QCOMPARE(pages.at(1), QStringLiteral("c1.xhtml"));
+    QCOMPARE(pages.at(2), QStringLiteral("c1.xhtml#lk-page-3"));
+    QCOMPARE(pages.last(), QStringLiteral("c3.xhtml"));
+    const QString c1 = zipText(own, QStringLiteral("OEBPS/c1.xhtml"));
+    QVERIFY2(c1.contains(QStringLiteral("<span id=\"lk-page-3\"></span>сло\u00ADво")), "the marker is before a word");
+    const QString ncx = zipText(own, QStringLiteral("OEBPS/toc.ncx"));
+    QVERIFY(ncx.contains(QStringLiteral("<meta name=\"dtb:totalPageCount\" content=\"%1\"/>").arg(pages.size())));
+    QVERIFY(ncx.contains(QLatin1String("<pageTarget id=\"page3\" type=\"normal\" value=\"3\"")));
+    // Read back: the page list survives, and a second conversion does not add another.
+    Ebook::Book back;
+    QVERIFY(EpubReader::read(own, &back, &error));
+    QCOMPARE(back.pages.size(), pages.size());
+    QCOMPARE(back.tocPageHref, QStringLiteral("toc-page.xhtml"));
+    QCOMPARE(EbookCleanup::addPageList(&back), 0);
+
+    // Without a contents page: one is generated at the end, in the book's language.
+    docs.removeFirst();
+    const QByteArray generated =
+        EbookConverter::convert(testEpub(docs, toc), QStringLiteral("epub"), QStringLiteral("epub"), nullptr, &error, kindle);
+    const QString page = zipText(generated, QStringLiteral("OEBPS/contents.xhtml"));
+    QVERIFY2(page.contains(QStringLiteral("<h1>Содержание</h1>")) && page.contains(QStringLiteral("<a href=\"c3.xhtml#x\">Три</a>")),
+             qPrintable(page));
+    QVERIFY(zipText(generated, QStringLiteral("OEBPS/content.opf")).contains(QLatin1String("type=\"toc\" title=\"Contents\" href=\"contents.xhtml\"")));
+    const QString generatedNav = zipText(generated, QStringLiteral("OEBPS/nav.xhtml"));
+    QVERIFY2(!generatedNav.mid(generatedNav.indexOf(QLatin1String("page-list"))).contains(QLatin1String("contents.xhtml")),
+             "no page numbers in the generated contents");
+
+    // A plain EPUB download gets none of it.
+    const QByteArray plain = EbookConverter::convert(testEpub(docs, toc), QStringLiteral("epub"), QStringLiteral("epub"), nullptr, &error);
+    QVERIFY(!zipText(plain, QStringLiteral("OEBPS/nav.xhtml")).contains(QLatin1String("page-list")));
+    QVERIFY(zipText(plain, QStringLiteral("OEBPS/contents.xhtml")).isEmpty());
+    QVERIFY(!zipText(plain, QStringLiteral("OEBPS/c1.xhtml")).contains(QChar(0x00AD)));
+    QVERIFY(zipText(generated, QStringLiteral("OEBPS/c1.xhtml")).contains(QChar(0x00AD)));  // hyphenated for Kindle
+
+    // A publisher's page list (EPUB 3 nav) is kept as it is.
+    const QString pageNav = QStringLiteral(
+        "<nav epub:type=\"toc\"><ol><li><a href=\"c1.xhtml\">Один</a></li></ol></nav>"
+        "<nav epub:type=\"page-list\"><ol><li><a href=\"c1.xhtml\">i</a></li><li><a href=\"c3.xhtml#x\">7</a></li></ol></nav>");
+    const QByteArray printed =
+        EbookConverter::convert(testEpub(docs, toc, {}, {}, pageNav), QStringLiteral("epub"), QStringLiteral("epub"), nullptr, &error, kindle);
+    const QString printedNav = zipText(printed, QStringLiteral("OEBPS/nav.xhtml"));
+    QVERIFY2(printedNav.contains(QLatin1String("<li><a href=\"c3.xhtml#x\">7</a></li>")) && !printedNav.contains(QLatin1String("lk-page")),
+             qPrintable(printedNav));
+
+    // AZW3: the book's own contents page is the guide's "toc", no generated one is added.
+    Ebook::Book azw;
+    docs.prepend({QStringLiteral("toc-page.xhtml"), contents});
+    QVERIFY(EpubReader::read(testEpub(docs, toc), &azw, &error));
+    azw.tocPageHref = EbookCleanup::findContentsPage(azw);
+    QCOMPARE(azw.tocPageHref, QStringLiteral("toc-page.xhtml"));
+    const QByteArray kf8 = Kf8Writer::write(azw, &error);
+    QVERIFY(!mobiText(readPdb(kf8)).contains("calibre_generated_inline_toc"));
+
+    // A page that links to every chapter but is mostly prose is not a table of contents.
+    Ebook::Book prose;
+    docs.first().second = QStringLiteral("<body><p>") + QStringList(200, QStringLiteral("предисловие")).join(QLatin1Char(' '))
+                          + QStringLiteral(" <a href=\"c1.xhtml\">1</a> <a href=\"c2.xhtml\">2</a> <a href=\"c3.xhtml\">3</a></p></body>");
+    QVERIFY(EpubReader::read(testEpub(docs, toc), &prose, &error));
+    QCOMPARE(EbookCleanup::findContentsPage(prose), QString());
+}
+
+void TestConverter::apnx()
+{
+    // The page model on markup: a page every 29 lines of 68 characters; every <body> starts one.
+    QByteArray html = "<html><head><style>p { x: y }</style></head><body>";
+    const QByteArray paragraph = "<p>" + QByteArray("abcdefg ").repeated(17) + "</p>";  // 136 chars: 2 lines
+    for (int i = 0; i < 30; ++i) {
+        html += paragraph;
+    }
+    html += "</body></html><html><body><p>second</p></body></html>";
+    const QList<quint32> pages = Apnx::pagePositions(html);
+    QCOMPARE(pages.size(), 4);  // start, line 29, line 58, the second body
+    QCOMPARE(pages.at(0), 0u);
+    const qsizetype first = html.indexOf("<body>") + 6;
+    // Line 29 starts in paragraph 15 (after 68 characters): the page starts at the next word.
+    QCOMPARE(pages.at(1), quint32(first + 14 * paragraph.size() + 3 + 72));
+    QCOMPARE(pages.at(3), quint32(html.indexOf("<body>", first)));
+    QCOMPARE(Apnx::pagePositions("<p>a\xC2\xAD" "b &shy;c</p>").size(), 1);
+
+    // A converted book: header, page count, offsets in the text.
+    Ebook::Book book;
+    QString error;
+    QVERIFY(Fb2ToEbook::convert(richFb2(300), &book, &error));
+    const QByteArray azw3 = Kf8Writer::write(book, &error);
+    const QByteArray file = Apnx::build(azw3, &error);
+    QVERIFY2(!file.isEmpty(), qPrintable(error));
+    QCOMPARE(u32(file, 0), 65537u);
+    const quint32 contentLength = u32(file, 8);
+    const QByteArray content = file.mid(12, contentLength);
+    QVERIFY2(content.startsWith("{\"contentGuid\":\"") && content.contains("\"format\":\"MOBI_8\"") && content.contains("\"cdeType\":\"EBOK\""),
+             content.constData());
+    const qsizetype at = 12 + contentLength;
+    QCOMPARE(u16(file, at), 1);
+    const int headerLength = u16(file, at + 2);
+    const int count = u16(file, at + 4);
+    QVERIFY2(file.mid(at + 8, headerLength).endsWith("\"pageMap\":\"(1,a,1)\"}"), file.mid(at + 8, headerLength).constData());
+    QCOMPARE(file.size(), at + 8 + headerLength + 4 * count);
+    QVERIFY2(count > 5, qPrintable(QString::number(count)));
+    const QByteArray text = mobiText(readPdb(azw3));
+    quint32 previous = 0;
+    for (int i = 0; i < count; ++i) {
+        const quint32 position = u32(file, at + 8 + headerLength + 4 * i);
+        QVERIFY(i == 0 || position > previous);
+        QVERIFY(position < quint32(text.size()));
+        previous = position;
+    }
+    QCOMPARE(Apnx::build(azw3), file);  // the same book, the same file
+    QVERIFY(Apnx::build(Mobi6Writer::write(book, &error)).size() > 100);
+    QVERIFY(Apnx::build("not a book", &error).isEmpty());
+
+    QCOMPARE(Apnx::sidecarPath(QStringLiteral("/k/documents/A. B. - Title.azw3"), true),
+             QStringLiteral("/k/documents/A. B. - Title.sdr/A. B. - Title.apnx"));
+    QCOMPARE(Apnx::sidecarPath(QStringLiteral("/k/documents/T.mobi"), false), QStringLiteral("/k/documents/T.apnx"));
+}
+
 void TestConverter::realBooks()
 {
     const QString samples = qEnvironmentVariable("LIBKEEPER_CONVERTER_SAMPLES");

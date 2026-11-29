@@ -542,6 +542,15 @@ async fn auth_basic_and_cookie() {
     assert_eq!(send(&app, req("s3cret")).await.status, StatusCode::OK);
     assert_eq!(send(&app, req("wrong")).await.status, StatusCode::UNAUTHORIZED);
 
+    // The login page shows the password form and nothing about the library.
+    let page = get(&app, "/login").await;
+    assert_eq!(page.status, StatusCode::OK);
+    let html = page.text();
+    assert!(html.contains(r#"name="password""#));
+    for leak in ["/opds", "/groups", "/lang/", "brand", "collections", "<script", "LibKeeper"] {
+        assert!(!html.contains(leak), "login page shows {leak}: {html}");
+    }
+
     // Browser: redirect to the login form, log in, use the cookie.
     let r = send(&app, Request::get("/?q=x").header(header::ACCEPT, "text/html").body(Body::empty()).unwrap()).await;
     assert_eq!(r.status, StatusCode::SEE_OTHER);

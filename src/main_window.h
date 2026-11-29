@@ -194,6 +194,8 @@ private:
     // Send to Kindle (main_window_kindle.cpp)
     bool editKindleSettings();
     void sendSelectedToKindle();
+    void saveSelectedForKindleUpload();  // EPUBs for Amazon's Send to Kindle page
+    void kindleSelected(bool upload);
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dropEvent(QDropEvent *event) override;
     void fillLibraryFilter(BookFilter &filter) const;

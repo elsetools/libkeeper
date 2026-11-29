@@ -277,7 +277,8 @@ void kepubify(Ebook::Node *html)
     }
 }
 
-QByteArray documentXhtml(const Ebook::Document &document, const QString &language, const Options &options)
+QByteArray documentXhtml(const Ebook::Document &document, const QString &language, const QString &bookTitle,
+                         const Options &options)
 {
     Ebook::Node html = document.html;
     html.name = QStringLiteral("html");
@@ -306,9 +307,16 @@ QByteArray documentXhtml(const Ebook::Document &document, const QString &languag
         html.children.insert(html.children.begin(), Ebook::Node(QStringLiteral("head")));
     }
     Ebook::Node &head = html.children.front();
-    if (!head.find(u"title")) {
+    // An empty <title> is invalid: the document's title, else the book's.
+    const QString titleText = document.title.simplified().isEmpty() ? bookTitle : document.title;
+    if (Ebook::Node *existing = head.find(u"title")) {
+        if (existing->plainText().trimmed().isEmpty()) {
+            existing->children.clear();
+            existing->text = titleText;
+        }
+    } else {
         Ebook::Node title(QStringLiteral("title"));
-        title.text = document.title;
+        title.text = titleText;
         head.children.insert(head.children.begin(), title);
     }
     bool hasBody = false;
@@ -445,7 +453,7 @@ QByteArray write(const Ebook::Book &book, QString *error, const Options &options
         } else if (firstTextHref.isEmpty()) {
             firstTextHref = document.href;
         }
-        entries.append({QStringLiteral("OEBPS/") + document.href, documentXhtml(document, language, options), false});
+        entries.append({QStringLiteral("OEBPS/") + document.href, documentXhtml(document, language, title, options), false});
     }
     for (int i = 0; i < book.stylesheets.size(); ++i) {
         const Ebook::Stylesheet &sheet = book.stylesheets.at(i);
@@ -473,11 +481,16 @@ QByteArray write(const Ebook::Book &book, QString *error, const Options &options
         entries.append({QStringLiteral("OEBPS/") + resource.href, resource.data, false});
     }
     opf += QStringLiteral("  </manifest>\n  <spine toc=\"ncx\">\n") + spine + QStringLiteral("  </spine>\n");
-    if (!coverPageHref.isEmpty() || !firstTextHref.isEmpty()) {
+    const QString tocPageHref = book.documentIndex(book.tocPageHref) >= 0 ? book.tocPageHref : QString();
+    if (!coverPageHref.isEmpty() || !firstTextHref.isEmpty() || !tocPageHref.isEmpty()) {
         opf += QStringLiteral("  <guide>\n");
         if (!coverPageHref.isEmpty()) {
             opf += QStringLiteral("    <reference type=\"cover\" title=\"Cover\" href=\"%1\"/>\n")
                        .arg(escapeAttribute(Ebook::encodeHref(coverPageHref)));
+        }
+        if (!tocPageHref.isEmpty()) {
+            opf += QStringLiteral("    <reference type=\"toc\" title=\"Contents\" href=\"%1\"/>\n")
+                       .arg(escapeAttribute(Ebook::encodeHref(tocPageHref)));
         }
         if (!firstTextHref.isEmpty()) {
             opf += QStringLiteral("    <reference type=\"text\" title=\"Start\" href=\"%1\"/>\n")
@@ -497,15 +510,29 @@ QByteArray write(const Ebook::Book &book, QString *error, const Options &options
                       .arg(escapeAttribute(language), escapeText(title));
     navList(toc, navHref, nav, 0);
     nav += QStringLiteral("</nav>\n");
-    if (!coverPageHref.isEmpty() || !firstTextHref.isEmpty()) {
+    if (!coverPageHref.isEmpty() || !firstTextHref.isEmpty() || !tocPageHref.isEmpty()) {
         nav += QStringLiteral("<nav epub:type=\"landmarks\" id=\"landmarks\" hidden=\"hidden\">\n<ol>\n");
         if (!coverPageHref.isEmpty()) {
             nav += QStringLiteral("  <li><a epub:type=\"cover\" href=\"%1\">Cover</a></li>\n")
                        .arg(escapeAttribute(Ebook::encodeHref(Ebook::relativeHref(navHref, coverPageHref))));
         }
+        if (!tocPageHref.isEmpty()) {
+            // Kindle's "Go to → Contents" of an EPUB 3 book.
+            nav += QStringLiteral("  <li><a epub:type=\"toc\" href=\"%1\">Contents</a></li>\n")
+                       .arg(escapeAttribute(Ebook::encodeHref(Ebook::relativeHref(navHref, tocPageHref))));
+        }
         if (!firstTextHref.isEmpty()) {
             nav += QStringLiteral("  <li><a epub:type=\"bodymatter\" href=\"%1\">Start</a></li>\n")
                        .arg(escapeAttribute(Ebook::encodeHref(Ebook::relativeHref(navHref, firstTextHref))));
+        }
+        nav += QStringLiteral("</ol>\n</nav>\n");
+    }
+    if (!book.pages.isEmpty()) {
+        // Kindle ignores `hidden`: display: none too.
+        nav += QStringLiteral("<nav epub:type=\"page-list\" id=\"page-list\" hidden=\"hidden\" style=\"display: none\">\n<ol>\n");
+        for (const Ebook::TocEntry &page : book.pages) {
+            nav += QStringLiteral("  <li><a href=\"%1\">%2</a></li>\n")
+                       .arg(escapeAttribute(Ebook::encodeHref(Ebook::relativeHref(navHref, page.href))), escapeText(page.title));
         }
         nav += QStringLiteral("</ol>\n</nav>\n");
     }
@@ -518,12 +545,13 @@ QByteArray write(const Ebook::Book &book, QString *error, const Options &options
                                  "  <head>\n"
                                  "    <meta name=\"dtb:uid\" content=\"%2\"/>\n"
                                  "    <meta name=\"dtb:depth\" content=\"%3\"/>\n"
-                                 "    <meta name=\"dtb:totalPageCount\" content=\"0\"/>\n"
-                                 "    <meta name=\"dtb:maxPageNumber\" content=\"0\"/>\n"
+                                 "    <meta name=\"dtb:totalPageCount\" content=\"%4\"/>\n"
+                                 "    <meta name=\"dtb:maxPageNumber\" content=\"%4\"/>\n"
                                  "  </head>\n"
-                                 "  <docTitle><text>%4</text></docTitle>\n")
+                                 "  <docTitle><text>%5</text></docTitle>\n")
                       .arg(escapeAttribute(language), escapeAttribute(identifier))
                       .arg(qMax(1, tocDepth(toc)))
+                      .arg(book.pages.size())
                       .arg(escapeText(title));
     for (const QString &author : meta.authors) {
         ncx += QStringLiteral("  <docAuthor><text>%1</text></docAuthor>\n").arg(escapeText(author.simplified()));
@@ -531,7 +559,21 @@ QByteArray write(const Ebook::Book &book, QString *error, const Options &options
     ncx += QStringLiteral("  <navMap>\n");
     int playOrder = 0;
     ncxPoints(toc, ncxHref, ncx, playOrder, 2);
-    ncx += QStringLiteral("  </navMap>\n</ncx>\n");
+    ncx += QStringLiteral("  </navMap>\n");
+    if (!book.pages.isEmpty()) {
+        ncx += QStringLiteral("  <pageList>\n    <navLabel><text>Pages</text></navLabel>\n");
+        for (int i = 0; i < book.pages.size(); ++i) {
+            const Ebook::TocEntry &page = book.pages.at(i);
+            ncx += QStringLiteral("    <pageTarget id=\"page%1\" type=\"normal\" value=\"%2\" playOrder=\"%3\">"
+                                  "<navLabel><text>%4</text></navLabel><content src=\"%5\"/></pageTarget>\n")
+                       .arg(i + 1)
+                       .arg(page.title.toInt() > 0 ? QString::number(page.title.toInt()) : QString::number(i + 1))
+                       .arg(++playOrder)
+                       .arg(escapeText(page.title), escapeAttribute(Ebook::encodeHref(Ebook::relativeHref(ncxHref, page.href))));
+        }
+        ncx += QStringLiteral("  </pageList>\n");
+    }
+    ncx += QStringLiteral("</ncx>\n");
     entries.append({QStringLiteral("OEBPS/") + ncxHref, ncx.toUtf8(), false});
 
     QString zipError;

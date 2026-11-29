@@ -189,7 +189,7 @@ bool exportBook(const BookRecord &record, const QString &destinationPath, const 
         // Native conversion: library metadata goes straight into the converted book.
         const QByteArray converted = EbookConverter::convert(data, isEpub ? QStringLiteral("epub") : QStringLiteral("fb2"),
                                                              options.format, options.writeMetadata ? &record : nullptr,
-                                                             errorMessage, EbookConverter::Options{options.hyphenation});
+                                                             errorMessage, EbookConverter::Options{options.hyphenation, options.forKindle});
         if (converted.isEmpty()) {
             return false;
         }

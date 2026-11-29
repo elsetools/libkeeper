@@ -130,11 +130,11 @@ source offered to them).
 | Unscramble obfuscated fonts (`encryption.xml`, IDPF and Adobe; the other algorithm and every identifier are tried) | done; a real Adobe-obfuscated book from the library came out with valid fonts |
 | Send to Kindle: EPUBs go through the converter (fonts, metadata, typography), as they are if it fails or the book is fixed-layout; FB2 before PDF/DOCX on the desktop as on the web | done |
 | Hyphenation with soft hyphens + `hyphens: manual` (Liang, LibreOffice patterns for ru/be/uk/pl built in; `--hyphenate auto\|yes\|no`): AZW3 by default, Send to Kindle EPUBs always; EPUB/KEPUB downloads not (those readers hyphenate themselves) | done; 22 MB FB2 → AZW3 in ≈ 1 s either way. Not tried on a device. epubQTools' trick of removing `lang` from the text (KFX Kindles hyphenate only languages they have a dictionary for) is not done: it was observed for Polish only |
-| Approximate page list (EPUB `page-list`, APNX for USB Kindles) | idea |
-| Remove shop pages, hidden watermarks, calibre `jacket.xhtml` | idea |
-| "Contents" landmark for Send to Kindle ("Go to → Contents") | idea |
-| CSS / empty `<title>` / empty TOC entry / `amzn-*` attribute repairs | idea |
-| Amazon's upload page as an alternative to e-mail | idea |
+| Approximate page list: EPUB `page-list` + NCX `pageList` for Send to Kindle (a page every 29 lines of 68 characters, every document starts one; the publisher's page list is kept), APNX for USB Kindles (desktop copy, web copy, `libkeeper --apnx`) | done; APNX from the browser and the desktop byte-identical on real Amazon MOBI/AZW3 files. Not tried on a device |
+| Remove shop pages (calibre `jacket.xhtml`, empty / watermark info pages, purchase-details tables, Wolne Lektury fundraising and 1% pages) and hidden watermarks at the end of a page | done (EPUB input, every output); none found in 69 books of this library |
+| "Contents" landmark for Send to Kindle ("Go to → Contents"): the EPUB's own contents page (guide / landmarks, else a page of mostly links to ≥ 80 % of the TOC's documents), else a generated one; AZW3 uses the own page instead of adding an inline TOC | done; found in most of 69 library EPUBs, prefaces linking to every chapter are not taken |
+| CSS repairs (unusual spaces, missing semicolons, `size`/`marks` outside `@page`, `src` outside `@font-face`, property typos), empty `<title>`, TOC entries without a title, `amzn-*` attributes, thin space after a space, image `width: 100%` with `max-width` | done |
+| Amazon's upload page as an alternative to e-mail: desktop "Save for Amazon's upload page…" (prepared files to a folder, opens the page), web "EPUB for Kindle" + link | done |
 
 ## Ideas from calibre (not done)
 

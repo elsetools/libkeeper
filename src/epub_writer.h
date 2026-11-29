@@ -20,8 +20,10 @@ struct Options {
 // Empty array (with *error) on failure.
 QByteArray write(const Ebook::Book &book, QString *error, const Options &options = {});
 
-// One document as a standalone XHTML file (XML declaration, doctype, XHTML namespace, lang).
-QByteArray documentXhtml(const Ebook::Document &document, const QString &language, const Options &options = {});
+// One document as a standalone XHTML file (XML declaration, doctype, XHTML namespace, lang). An
+// empty <title> gets the document's title, else bookTitle.
+QByteArray documentXhtml(const Ebook::Document &document, const QString &language, const QString &bookTitle = {},
+                         const Options &options = {});
 
 // Kobo markup on an <html> tree: text of every block (p, h1-h6, li, td, ...) split into
 // sentences, each wrapped in <span class="koboSpan" id="kobo.P.S"> (P = paragraph counter of the

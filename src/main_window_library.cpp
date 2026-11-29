@@ -1009,6 +1009,7 @@ void MainWindow::showTableContextMenu(const QPoint &position)
     }
     menu.addAction(tr2("menu.toggle_export"), this, &MainWindow::toggleSelectedRowsForExport);
     menu.addAction(tr2("kindle.send"), this, &MainWindow::sendSelectedToKindle);
+    menu.addAction(tr2("kindle.save_upload"), this, &MainWindow::saveSelectedForKindleUpload);
     addDeviceActions(menu);
     QMenu *exportMenu = menu.addMenu(tr2("menu.export_as"));
     const QList<QPair<QString, QString>> formats{

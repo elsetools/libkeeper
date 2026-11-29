@@ -71,7 +71,7 @@ ul.groups { line-height: 1.8; }
 }
 /* Book page: converted downloads and Send to Kindle */
 p.convert .label { color: var(--muted, inherit); margin-right: 4px; }
-p.convert a.button { background: transparent; color: var(--accent); }
+p.convert a.button, p.kindle-upload a.button { background: transparent; color: var(--accent); }
 form.kindle { margin: 0 0 1em; }
 form.kindle .htmx-indicator { display: none; }
 form.kindle.htmx-request .htmx-indicator { display: inline; }

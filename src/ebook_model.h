@@ -113,6 +113,12 @@ struct Book {
     QList<Resource> resources;
     QList<TocEntry> toc;
     QString coverImageHref;  // href of the cover in images (empty = no cover)
+    // The book's own HTML table of contents (a document), "" when none: the "toc" landmark /
+    // guide reference ("Go to → Contents" on a Kindle).
+    QString tocPageHref;
+    // Page list: entry title = page number ("12"), href = where the page starts
+    // ("ch3.xhtml#lk-page-12"). Written as the EPUB page-list / NCX pageList.
+    QList<TocEntry> pages;
 
     const Image *image(const QString &href) const;
     int documentIndex(const QString &href) const;  // -1 when not a document

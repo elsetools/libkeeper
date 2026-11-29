@@ -80,7 +80,7 @@ wins over `--db` / `LIBKEEPER_DB` / `library_root` (so the Docker image's defaul
 | `GET /api/books` | filtered, sorted, keyset-paginated list (see below) |
 | `GET /api/books/{id}` | details: annotation, authors (ids), genre codes, location, `format`, `added_date`, `lib_rate`, `librusec_url`, `book_key`, `user` (rating/read/read_date/review or `null`), `groups`, `cover_url`, `formats`, `page_count`, `files` (`[{id, format, size, page_count?, download_url}]`, main file first; `format_of` on another format's row) |
 | `GET /api/books/{id}/download[?format=…]` | the book file, byte-identical to the archive member, with the MIME type of its format (fb2, epub, pdf, djvu, mobi, azw3, rtf, doc, docx, chm — see `schema.md`); plain files are streamed. `format=<fmt>` serves that file of a multi-format book (`400` if it has none); `format=zip` builds an `.fb2.zip` on the fly from the FB2 file |
-| `GET /api/books/{id}/convert/{epub,kepub,azw3,mobi}` | the book converted from its EPUB (else FB2) file by the desktop converter, with the library metadata; `.kepub.epub` for KEPUB. `400` when the book has neither file, `422` when the converter rejects it, `404` without `converter` |
+| `GET /api/books/{id}/convert/{epub,kepub,azw3,mobi,kindle}` | the book converted from its EPUB (else FB2) file by the desktop converter, with the library metadata; `.kepub.epub` for KEPUB; `kindle` is the EPUB Send to Kindle gets (`--for-kindle`), for Amazon's upload page. `400` when the book has neither file, `422` when the converter rejects it, `404` without `converter` |
 | `POST /api/books/{id}/kindle` | form `to=<n>` (index into `[kindle] to`, default 0) → `{"sent_to": "…"}`; `404` without `[kindle]`, `422` for formats Amazon does not take, `502` when sending fails |
 | `GET /books/{id}/cover`, `/api/books/{id}/cover` | cover image (JPEG/PNG/GIF/WebP only), `404` when the book has none. `Cache-Control: private, max-age=86400`, `ETag` (`"cover-<id>-<book_size>-<format>"`), `If-None-Match` → `304` without reading the file |
 | `GET /api/groups` | user groups `[{id, name, builtin, books}]` (books of the library in the group; orphaned keys not counted) |
@@ -219,13 +219,19 @@ still writes nothing to the databases or the library.
 * **Send to Kindle**: a `[kindle]` section (see
   [`libkeeper-web.example.toml`](../web/deploy/libkeeper-web.example.toml)) adds a button to book
   pages with an EPUB, FB2, PDF, DOCX, DOC or RTF file. FB2 is converted to EPUB; an EPUB is
-  written again by the converter (unscrambled fonts, library metadata, typography, soft hyphens
-  for ru/be/uk/pl; as it is when that fails or the book is fixed-layout); other files are sent as
+  written again by the converter (unscrambled fonts, shop pages and hidden watermarks removed,
+  library metadata, typography; as it is when that fails or the book is fixed-layout). Both get
+  `--for-kindle`: soft hyphens for ru/be/uk/pl, approximate page numbers (a page list, when the
+  book has none) and a "Contents" page as the `toc` landmark (the book's own, else a generated
+  one) for "Go to → Contents". Other files are sent as
   they are (Amazon does not take MOBI, AZW3, DjVu or CHM;
   50 MB per mail). The file is written to a private temporary folder, sent with
   `libkeeper --send-mail` (password in `LIBKEEPER_SMTP_PASSWORD`) and deleted. Books go only to
   the addresses in `to`, chosen from a list when there are several; the page never takes an
   address. One mail at a time.
+* **Amazon's upload page**: with a converter, book pages with an EPUB or FB2 file also offer
+  "EPUB for Kindle" (`/api/books/{id}/convert/kindle`, the same file Send to Kindle mails) and a
+  link to <https://www.amazon.com/sendtokindle>, where it can be uploaded without e-mail settings.
 
 ## Copy to a connected reader (W16)
 
@@ -243,7 +249,9 @@ the browser remembers it (IndexedDB) and asks for permission again in a new sess
 * Conversions come from `/api/books/{id}/convert/{target}` (without a converter only files as they
   are). File names as in the desktop app: `Author - Series N - Title.ext`, safe on FAT/exFAT.
 * Kindle: the cover thumbnail for the home screen is written to `system/thumbnails/` (when the
-  drive itself, not only `documents`, was chosen).
+  drive itself, not only `documents`, was chosen), and approximate page numbers ("Go to page") to
+  `<name>.sdr/<name>.apnx` (next to the book when the Kindle has no `.sdr` folders), computed in
+  the browser exactly as the desktop app does (`Apnx::build`). An existing `.apnx` is kept.
 * Chrome refuses some folders in its picker (on Windows possibly a drive's top folder): choose the
   books folder (Kindle `documents`) and set the kind, or drag the drive from Explorer onto the button.
 * **HTTPS or localhost only.** Browsers offer the API only on secure pages. On plain

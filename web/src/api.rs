@@ -844,17 +844,25 @@ fn convert_error(e: convert::ConvertError) -> AppError {
 }
 
 /// `GET /api/books/{id}/convert/{target}`: the book converted to `epub`, `kepub`, `azw3` or
-/// `mobi` from its EPUB or FB2 file (desktop converter; needs `converter`).
+/// `mobi` from its EPUB or FB2 file (desktop converter; needs `converter`). `kindle` is the EPUB
+/// Send to Kindle gets, for Amazon's upload page.
 pub async fn convert(State(state): State<AppState>, Path((id, target)): Path<(i64, String)>) -> AppResult<Response> {
     let converter = state.converter.clone().ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "converting is not configured"))?;
-    let t = convert::target(&target).ok_or_else(|| AppError::bad_request(format!("unknown format {target:?}")))?;
+    let for_kindle = target == "kindle";
+    let t = convert::target(if for_kindle { "epub" } else { &target })
+        .ok_or_else(|| AppError::bad_request(format!("unknown format {target:?}")))?;
     let Some(src) = convert_source(&state, id, &["epub", "fb2"]).await? else {
         return Err(AppError::bad_request("the book has no EPUB or FB2 file to convert"));
     };
     let name = library::download_basename(src.file.author.as_deref(), &src.file.title, id);
     let from = src.file.format.clone();
     let book = load_book(&state, src.file).await?;
-    let data = converter.convert(book.data, &from, t.name, &src.meta).await.map_err(convert_error)?;
+    let data = if for_kindle {
+        converter.convert_for_kindle(book.data, &from, &src.meta).await
+    } else {
+        converter.convert(book.data, &from, t.name, &src.meta).await
+    }
+    .map_err(convert_error)?;
     Ok(file_response(data, t.mime, &format!("{name}.{}", t.ext), &format!("{id}.{}", t.ext)))
 }
 

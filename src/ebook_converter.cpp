@@ -3,6 +3,7 @@
 #include "epub_reader.h"
 #include "epub_writer.h"
 #include "fb2_to_ebook.h"
+#include "ebook_cleanup.h"
 #include "hyphenator.h"
 #include "kf8_writer.h"
 #include "mobi6_writer.h"
@@ -215,7 +216,7 @@ bool cleanEpubFile(const QString &source, const QString &target, const BookRecor
     }
     QString error;
     Options options;
-    options.hyphenation = Options::Hyphenation::Yes;  // Kindle hyphenates only at soft hyphens
+    options.forKindle = true;
     const QByteArray out = convert(epub, QStringLiteral("epub"), QStringLiteral("epub"), &metadata, &error, options);
     if (out.isEmpty()) {
         return false;
@@ -231,8 +232,9 @@ bool hyphenates(const QString &outputFormat, const Options &options)
     case Options::Hyphenation::No: return false;
     case Options::Hyphenation::Auto: break;
     }
-    // MOBI 6 drops soft hyphens; Kobo, PocketBook, KOReader hyphenate EPUBs themselves.
-    return outputFormat == QLatin1String("azw3");
+    // MOBI 6 drops soft hyphens; Kobo, PocketBook, KOReader hyphenate EPUBs themselves, a Kindle
+    // only at soft hyphens.
+    return outputFormat == QLatin1String("azw3") || (options.forKindle && outputFormat == QLatin1String("epub"));
 }
 
 QByteArray convert(const QByteArray &input, const QString &inputFormat, const QString &outputFormat,
@@ -245,12 +247,22 @@ QByteArray convert(const QByteArray &input, const QString &inputFormat, const QS
     if (!load(input, inputFormat, &book, error)) {
         return {};
     }
+    if (inputFormat == QLatin1String("epub")) {
+        EbookCleanup::cleanEpubBook(&book);
+        if (book.tocPageHref.isEmpty()) {
+            book.tocPageHref = EbookCleanup::findContentsPage(book);
+        }
+    }
     if (metadata) {
         applyMetadata(&book, *metadata);
     }
     bindShortWords(&book);
     if (hyphenates(outputFormat, options)) {
         Hyphenator::hyphenateBook(&book);
+    }
+    if (options.forKindle && outputFormat == QLatin1String("epub")) {
+        EbookCleanup::addPageList(&book);
+        EbookCleanup::addContentsPage(&book);  // after the page list: no page numbers in it
     }
     return write(book, outputFormat, error);
 }

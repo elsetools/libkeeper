@@ -122,10 +122,11 @@ impl Converter {
         self.run(data, from, to, meta, &[]).await
     }
 
-    /// An EPUB for Send to Kindle: hyphenated with soft hyphens (Kindle breaks Russian,
-    /// Belarusian, Ukrainian and Polish words only there).
+    /// An EPUB for Send to Kindle: soft hyphens (Kindle breaks Russian, Belarusian, Ukrainian
+    /// and Polish words only there), an approximate page list, a "Contents" page; shop pages and
+    /// watermarks removed.
     pub async fn convert_for_kindle(&self, data: Vec<u8>, from: &str, meta: &Meta) -> Result<Vec<u8>, ConvertError> {
-        self.run(data, from, "epub", meta, &["--hyphenate", "yes"]).await
+        self.run(data, from, "epub", meta, &["--for-kindle"]).await
     }
 
     async fn run(&self, data: Vec<u8>, from: &str, to: &str, meta: &Meta, extra: &[&str]) -> Result<Vec<u8>, ConvertError> {

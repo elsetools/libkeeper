@@ -7,6 +7,7 @@
 #include "archive_scanner.h"
 #include "genre_catalog.h"
 #include "book_database.h"
+#include "apnx.h"
 #include "ebook_converter.h"
 #include "fulltext_index.h"
 #include "inpx_catalog.h"
@@ -35,7 +36,7 @@ const QStringList kCommands{QStringLiteral("--update"), QStringLiteral("--rebuil
                             QStringLiteral("--verify-inpx"), QStringLiteral("--vacuum"), QStringLiteral("--sync-inpx"), QStringLiteral("--genres-json"),
                             QStringLiteral("--send-mail"), QStringLiteral("--convert"), QStringLiteral("--fulltext-index"),
                             QStringLiteral("--fulltext-search"), QStringLiteral("--catalog"), QStringLiteral("--licenses"),
-                            QStringLiteral("--help")};
+                            QStringLiteral("--apnx"), QStringLiteral("--help")};
 
 QTextStream &out()
 {
@@ -65,7 +66,9 @@ int usage()
              "  libkeeper --convert <in.fb2|.fb2.zip|.epub|-> <out.epub|.kepub.epub|.azw3|.mobi|-> [--from fb2|epub]\n"
              "         [--to epub|kepub|azw3|mobi] [--title T] [--author A]... [--series S] [--series-number N]\n"
              "         [--language L] [--year Y] [--genre G]... [--annotation A]   (- = stdin / stdout)\n"
-             "         [--hyphenate auto|yes|no]   soft hyphens for ru/be/uk/pl (auto: AZW3 only)\n"
+             "         [--hyphenate auto|yes|no]   soft hyphens for ru/be/uk/pl (auto: AZW3, --for-kindle)\n"
+             "         [--for-kindle]   EPUB for Send to Kindle: soft hyphens, page list, \"Contents\" page\n"
+             "  libkeeper --apnx <book.azw3|.mobi> <out.apnx>   (approximate page numbers for a USB Kindle)\n"
              "  libkeeper --fulltext-index <db.sqlite> [--formats pdf,djvu,...] [--threads N] [--retry-failed]\n"
              "         [--pdf auto|qtpdf|pdftotext]   (index file: <db>.fulltext.sqlite)\n"
              "  libkeeper --fulltext-search <db.sqlite> <query...> [--limit N] [--per-book N] [--ids]\n"
@@ -268,6 +271,8 @@ int convertBook(const QStringList &args)
             } else {
                 record.annotation = value;
             }
+        } else if (arg == QStringLiteral("--for-kindle")) {
+            options.forKindle = true;
         } else if (arg == QStringLiteral("-") || !arg.startsWith(QStringLiteral("--"))) {
             files << arg;
         } else {
@@ -652,6 +657,25 @@ int Cli::run(const QStringList &args)
     }
     if (command == QStringLiteral("--convert")) {
         return convertBook(args);
+    }
+    if (command == QStringLiteral("--apnx")) {
+        if (args.size() != 4) {
+            return usage();
+        }
+        QFile book(args.at(2));
+        if (!book.open(QIODevice::ReadOnly)) {
+            return fail(QStringLiteral("cannot read %1").arg(args.at(2)));
+        }
+        QString error;
+        const QByteArray apnx = Apnx::build(book.readAll(), &error);
+        if (apnx.isEmpty()) {
+            return fail(error);
+        }
+        QFile target(args.at(3));
+        if (!target.open(QIODevice::WriteOnly) || target.write(apnx) != apnx.size()) {
+            return fail(QStringLiteral("cannot write %1").arg(args.at(3)));
+        }
+        return 0;
     }
     const QStringList params = positional(args);
 

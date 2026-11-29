@@ -657,7 +657,14 @@ void Kf8Builder::buildSpine()
     if (!m_spine.isEmpty()) {
         m_guide.append({QStringLiteral("text"), QStringLiteral("Start"), m_spine.first().href});
     }
-    if (m_options.inlineToc && countToc(m_toc) > 1) {
+    bool ownContents = false;
+    for (const SpineItem &item : std::as_const(m_spine)) {
+        ownContents = ownContents || (!m_book.tocPageHref.isEmpty() && item.href == m_book.tocPageHref);
+    }
+    if (ownContents) {
+        // The book's own table of contents ("Go to → Contents"), not a generated one.
+        m_guide.append({QStringLiteral("toc"), QStringLiteral("Table of Contents"), m_book.tocPageHref});
+    } else if (m_options.inlineToc && countToc(m_toc) > 1) {
         QString href = QStringLiteral("contents.xhtml");
         for (int n = 2; m_book.documentIndex(href) >= 0; ++n) {
             href = QStringLiteral("contents%1.xhtml").arg(n);

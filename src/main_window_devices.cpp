@@ -450,10 +450,12 @@ void MainWindow::sendBooksToDevice(const ReaderDevice &device, const QList<BookR
                 continue;
             }
             ++result.copied;
+            const QString onDevice = finalPath.isEmpty() ? destination : finalPath;
             if (kindleCovers && (extension == QStringLiteral("azw3") || extension == QStringLiteral("mobi"))) {
                 const QByteArray cover = BookFiles::coverBytes(job.source, 600);
-                ReaderDevices::writeKindleThumbnail(device, finalPath.isEmpty() ? destination : finalPath, cover, nullptr);
+                ReaderDevices::writeKindleThumbnail(device, onDevice, cover, nullptr);
             }
+            ReaderDevices::writeKindlePageNumbers(device, onDevice);  // "Go to page" on a Kindle
         }
         return result;
     }));

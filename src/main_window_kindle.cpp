@@ -2,6 +2,7 @@
 // service). FB2 and other formats Amazon does not take are converted to EPUB first.
 #include "main_window.h"
 
+#include "archive_scanner.h"
 #include "book_files.h"
 #include "book_table_model.h"
 #include "ebook_converter.h"
@@ -13,8 +14,10 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
+#include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QFutureWatcher>
@@ -27,6 +30,7 @@
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -54,12 +58,33 @@ bool MainWindow::editKindleSettings()
 
 void MainWindow::sendSelectedToKindle()
 {
+    kindleSelected(false);
+}
+
+void MainWindow::saveSelectedForKindleUpload()
+{
+    kindleSelected(true);
+}
+
+// upload: the files are saved to a folder for Amazon's Send to Kindle page instead of e-mailed.
+void MainWindow::kindleSelected(bool upload)
+{
     const QList<BookRecord> selected = selectedBooks();
     if (selected.isEmpty()) {
         return;
     }
-    if (m_settings.uiValue(QStringLiteral("kindle/address")).toString().isEmpty()
-        || m_settings.uiValue(QStringLiteral("kindle/smtpHost")).toString().isEmpty()) {
+    QString folder;
+    if (upload) {
+        const QString last = m_settings.uiValue(QStringLiteral("kindle/uploadFolder")).toString();
+        folder = QFileDialog::getExistingDirectory(
+            this, tr2("kindle.upload_folder"),
+            last.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::DownloadLocation) : last);
+        if (folder.isEmpty()) {
+            return;
+        }
+        m_settings.setUiValue(QStringLiteral("kindle/uploadFolder"), folder);
+    } else if (m_settings.uiValue(QStringLiteral("kindle/address")).toString().isEmpty()
+               || m_settings.uiValue(QStringLiteral("kindle/smtpHost")).toString().isEmpty()) {
         if (!editKindleSettings()) {
             return;
         }
@@ -120,7 +145,8 @@ void MainWindow::sendSelectedToKindle()
         return;
     }
 
-    auto *progress = new QProgressDialog(tr2("kindle.sending").arg(1).arg(jobs.size()), tr2("settings.cancel"), 0,
+    const QString labelKey = upload ? QStringLiteral("kindle.preparing") : QStringLiteral("kindle.sending");
+    auto *progress = new QProgressDialog(tr2(upload ? "kindle.preparing" : "kindle.sending").arg(1).arg(jobs.size()), tr2("settings.cancel"), 0,
                                          int(jobs.size()) * 100, this);
     progress->setWindowTitle(tr2("kindle.title"));
     progress->setWindowModality(Qt::WindowModal);
@@ -134,16 +160,29 @@ void MainWindow::sendSelectedToKindle()
     options.format = QStringLiteral("epub");
     options.writeMetadata = m_settings.writeMetadataOnExport();
     options.converterCommand = m_settings.converterCommand();
-    // Kindle hyphenates Russian, Belarusian, Ukrainian and Polish only at soft hyphens.
-    options.hyphenation = EbookConverter::Options::Hyphenation::Yes;
+    // Soft hyphens (Kindle hyphenates Russian, Belarusian, Ukrainian and Polish only there), page
+    // list, "Contents".
+    options.forKindle = true;
     auto *watcher = new QFutureWatcher<QStringList>(this);
-    connect(watcher, &QFutureWatcher<QStringList>::finished, this, [this, watcher, guard, jobs]() {
+    connect(watcher, &QFutureWatcher<QStringList>::finished, this, [this, watcher, guard, jobs, upload, folder]() {
         const QStringList errors = watcher->result();
         watcher->deleteLater();
         if (guard) {
             guard->close();
         }
         const int sent = int(jobs.size()) - int(errors.size());
+        if (upload) {
+            if (sent > 0) {
+                updateStatus(tr2("kindle.saved").arg(sent).arg(QDir::toNativeSeparators(folder)));
+                QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
+                QDesktopServices::openUrl(QUrl(QStringLiteral("https://www.amazon.com/sendtokindle")));
+            }
+            if (!errors.isEmpty()) {
+                QMessageBox::warning(this, tr2("kindle.title"),
+                                     tr2("kindle.save_failed").arg(sent).arg(errors.join(QStringLiteral("\n\n"))));
+            }
+            return;
+        }
         if (errors.isEmpty()) {
             updateStatus(tr2("kindle.sent").arg(sent));
         } else {
@@ -151,16 +190,16 @@ void MainWindow::sendSelectedToKindle()
                                  tr2("kindle.failed").arg(sent).arg(errors.join(QStringLiteral("\n\n"))));
         }
     });
-    watcher->setFuture(QtConcurrent::run([jobs, smtp, kindleAddress, convertPdf, options, cancel, guard,
+    watcher->setFuture(QtConcurrent::run([jobs, smtp, kindleAddress, convertPdf, options, cancel, guard, upload, folder, labelKey,
                                           language = m_settings.language()]() {
         QStringList errors;
         QTemporaryDir temp;
         for (int i = 0; i < jobs.size() && !cancel->load(); ++i) {
             const auto &job = jobs.at(i);
             const auto report = [&](int percent) {
-                QMetaObject::invokeMethod(qApp, [guard, i, total = int(jobs.size()), percent, language]() {
+                QMetaObject::invokeMethod(qApp, [guard, i, total = int(jobs.size()), percent, language, labelKey]() {
                     if (guard) {
-                        guard->setLabelText(Strings::text(QStringLiteral("kindle.sending"), language).arg(i + 1).arg(total));
+                        guard->setLabelText(Strings::text(labelKey, language).arg(i + 1).arg(total));
                         guard->setValue(i * 100 + percent);
                     }
                 });
@@ -195,6 +234,14 @@ void MainWindow::sendSelectedToKindle()
             if (QFileInfo(path).size() > Kindle::kMaxMailBytes) {
                 errors << QStringLiteral("%1: %2").arg(job.file.title,
                                                        Strings::text(QStringLiteral("kindle.too_big"), language));
+                continue;
+            }
+            if (upload) {
+                const QString target = ArchiveScanner::uniqueFilePath(QDir(folder).filePath(attachmentName));
+                if (!QFile::copy(path, target)) {
+                    errors << QStringLiteral("%1: %2").arg(job.file.title, QDir::toNativeSeparators(target));
+                }
+                report(100);
                 continue;
             }
             const Mail mail = Kindle::makeMail(kindleAddress, path, convertPdf, attachmentName);

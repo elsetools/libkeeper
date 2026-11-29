@@ -21,8 +21,9 @@ struct ExportOptions {
     // external command with "%in" / "%out" placeholders (e.g. "ebook-convert %in %out").
     QString converterCommand;
     int converterTimeoutMs = 120000;
-    // Built-in converter: soft hyphens (default: AZW3 only).
+    // Built-in converter: soft hyphens (default: AZW3 only), an EPUB for Send to Kindle.
     EbookConverter::Options::Hyphenation hyphenation = EbookConverter::Options::Hyphenation::Auto;
+    bool forKindle = false;
 };
 
 // Exports one book to destinationPath (extension adjusted to the result; unique name if

@@ -89,5 +89,9 @@ QStringList filesOnDevice(const ReaderDevice &device, int limit = 20000);
 // often show a blank cover after a while.
 bool writeKindleThumbnail(const ReaderDevice &device, const QString &bookFileOnDevice, const QByteArray &coverImage,
                           QString *errorMessage);
+// Kindle only: approximate page numbers for a sideloaded AZW3/MOBI (Apnx), in "<name>.sdr/" when
+// the Kindle keeps its sidecar folders there, else next to the book. An existing file (Amazon's
+// real page numbers) is kept. False when nothing was written.
+bool writeKindlePageNumbers(const ReaderDevice &device, const QString &bookFileOnDevice);
 
 } // namespace ReaderDevices

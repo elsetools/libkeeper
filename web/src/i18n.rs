@@ -290,6 +290,13 @@ const STRINGS: &[Row] = &[
         "Адпраўлена на %1. Кніга з’явіцца на Kindle праз некалькі хвілін.",
     ]),
     ("web.kindle_failed", ["Not sent: %1", "Не отправлено: %1", "Не адпраўлена: %1"]),
+    ("web.kindle_epub", ["EPUB for Kindle", "EPUB для Kindle", "EPUB для Kindle"]),
+    ("web.kindle_upload", ["Amazon's upload page", "Страница загрузки Amazon", "Старонка загрузкі Amazon"]),
+    ("web.kindle_upload_hint", [
+        "Download the EPUB prepared for Kindle (hyphenation, page numbers, contents) and upload it on Amazon's Send to Kindle page.",
+        "Скачайте EPUB, подготовленный для Kindle (переносы, номера страниц, содержание), и загрузите его на странице Send to Kindle от Amazon.",
+        "Спампуйце EPUB, падрыхтаваны для Kindle (пераносы, нумары старонак, змест), і загрузіце яго на старонцы Send to Kindle ад Amazon.",
+    ]),
     ("web.device_copy", ["Copy to reader", "Скопировать на ридер", "Скапіяваць на чытанку"]),
     ("web.device_change", ["choose another", "выбрать другой", "выбраць іншую"]),
     ("web.device_pick_hint", [

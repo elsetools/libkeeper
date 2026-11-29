@@ -87,6 +87,18 @@ async fn converted_downloads() {
         assert!(page.contains(&format!("/api/books/{war}/convert/{t}\"")), "{t}: {page}");
     }
     assert!(!get(&app, &format!("/book/{pdf}")).await.text().contains("/convert/"));
+
+    // The EPUB Send to Kindle would get, for Amazon's upload page.
+    assert!(page.contains(&format!("/api/books/{war}/convert/kindle\"")), "{page}");
+    assert!(page.contains("href=\"https://www.amazon.com/sendtokindle\""), "{page}");
+    let r = get(&app, &format!("/api/books/{war}/convert/kindle")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.header("content-type").as_deref(), Some(libkeeper_web::api::EPUB_MIME));
+    assert!(r.header("content-disposition").unwrap().contains(&format!("filename=\"{war}.epub\"")));
+    let args = args_log(&f);
+    let line = args.lines().last().unwrap();
+    assert!(line.starts_with("--convert - - --from fb2 --to epub ") && line.ends_with("--for-kindle"), "{line}");
+
     let opds = get(&app, "/opds/search?q=%D0%92%D0%BE%D0%B9%D0%BD%D0%B0").await.text();
     assert!(opds.contains(&format!("href=\"/api/books/{war}/convert/azw3\"")), "{opds}");
     assert!(opds.contains("type=\"application/kepub+zip\""), "{opds}");
@@ -94,7 +106,8 @@ async fn converted_downloads() {
     // Without a converter: nothing offered, the URL answers 404.
     let plain = app_without_converter(&f);
     assert_eq!(get(&plain, &format!("/api/books/{war}/convert/epub")).await.status, StatusCode::NOT_FOUND);
-    assert!(!get(&plain, &format!("/book/{war}")).await.text().contains("/convert/"));
+    let plain_page = get(&plain, &format!("/book/{war}")).await.text();
+    assert!(!plain_page.contains("/convert/") && !plain_page.contains("sendtokindle"));
     assert!(!get(&plain, "/opds/search?q=%D0%92%D0%BE%D0%B9%D0%BD%D0%B0").await.text().contains("/convert/"));
 }
 
@@ -166,7 +179,7 @@ async fn send_to_kindle() {
     let attached = std::fs::read_to_string(out.join("path")).unwrap();
     assert!(attached.ends_with(".epub"), "{attached}");
     let convert = args.lines().find(|l| l.starts_with("--convert - - --from fb2 --to epub")).expect("converted");
-    assert!(convert.ends_with("--hyphenate yes"), "Send to Kindle EPUBs are hyphenated: {convert}");
+    assert!(convert.ends_with("--for-kindle"), "Send to Kindle EPUBs are prepared for Kindle: {convert}");
     assert!(!Path::new(&attached).exists(), "temporary file removed");
     let name = Path::new(&attached).file_name().unwrap().to_owned();
     let mut expected = b"CONVERTED:".to_vec();
@@ -284,7 +297,7 @@ async fn kindle_epub_goes_through_converter() {
         assert_eq!(r.status, StatusCode::OK, "{}", r.text());
         let args = args_log(&f);
         let line = args.lines().find(|l| l.starts_with("--convert - - --from epub --to epub")).expect("converted");
-        assert!(line.ends_with("--hyphenate yes"), "{line}");
+        assert!(line.ends_with("--for-kindle"), "{line}");
         let mut expected = if cleaned { b"CONVERTED:".to_vec() } else { Vec::new() };
         expected.extend(&original);
         assert_eq!(sent(), expected, "cleaned: {cleaned}");

@@ -1,5 +1,7 @@
 #include "reader_devices.h"
 
+#include "apnx.h"
+
 #include <QBuffer>
 #include <QDir>
 #include <QDirIterator>
@@ -994,6 +996,34 @@ bool writeKindleThumbnail(const ReaderDevice &device, const QString &bookFileOnD
     const QString path = QDir(folder).filePath(QStringLiteral("thumbnail_%1_%2_portrait.jpg")
                                                    .arg(QString::fromLatin1(asin), QString::fromLatin1(type)));
     return image.save(path, "JPEG", 90);
+}
+
+bool writeKindlePageNumbers(const ReaderDevice &device, const QString &bookFileOnDevice)
+{
+    static const QStringList formats{QStringLiteral("azw3"), QStringLiteral("azw"), QStringLiteral("mobi"), QStringLiteral("prc")};
+    const QFileInfo book(bookFileOnDevice);
+    if (device.kind != QStringLiteral("kindle") || !formats.contains(book.suffix().toLower())) {
+        return false;
+    }
+    bool sidecar = false;
+    QDirIterator folders(book.path(), QDir::Dirs | QDir::NoDotAndDotDot);
+    while (folders.hasNext() && !sidecar) {
+        sidecar = folders.next().endsWith(QStringLiteral(".sdr"), Qt::CaseInsensitive);
+    }
+    const QString path = Apnx::sidecarPath(bookFileOnDevice, sidecar);
+    if (QFileInfo::exists(path)) {
+        return false;
+    }
+    QFile file(bookFileOnDevice);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    const QByteArray apnx = Apnx::build(file.readAll());
+    if (apnx.isEmpty() || !QDir().mkpath(QFileInfo(path).path())) {
+        return false;
+    }
+    QFile out(path);
+    return out.open(QIODevice::WriteOnly) && out.write(apnx) == apnx.size();
 }
 
 } // namespace ReaderDevices

@@ -42,11 +42,13 @@ Interface in English, Russian and Belarusian.
 - Open in the system reader or a command per format.
 - Export with a file-name template, as `.fb2`, `.fb2.zip`, or converted with the **built-in
   converter** to EPUB 3, KEPUB (Kobo), AZW3 or MOBI (Kindle) — no Calibre needed (Calibre's
-  `ebook-convert` still works if you prefer it). Pop-up notes, unscrambled shop fonts, and for
-  Kindle hyphenation of Russian, Belarusian, Ukrainian and Polish text (soft hyphens).
-- Send to Kindle by e-mail (SMTP).
+  `ebook-convert` still works if you prefer it). Pop-up notes, unscrambled shop fonts, shop
+  pages and hidden watermarks removed, and for Kindle hyphenation of Russian, Belarusian,
+  Ukrainian and Polish text (soft hyphens), page numbers and a "Contents" page.
+- Send to Kindle by e-mail (SMTP), or save the prepared EPUBs for Amazon's upload page.
 - Connected readers (Kindle, Kobo, PocketBook, Nook and others, recognised by USB ids like
-  calibre): status, send marked books in the format each device wants.
+  calibre): status, send marked books in the format each device wants (Kindle: with cover
+  thumbnails and page numbers).
 - Library catalog as an e-book (by author, series or genre, with covers and annotations).
 
 ### Web and OPDS
@@ -58,7 +60,8 @@ See [docs/web.md](docs/web.md); the server is in `web/`.
 - One server for all your collections (switch between them on the page; `/opds` lists them).
 - Read-only: the desktop app stays the only writer. Password required when not on localhost.
 - Convert to EPUB, KEPUB (Kobo), AZW3 or MOBI (Kindle) on download, also from OPDS readers, and
-  Send to Kindle by e-mail — with the desktop app's converter (included in the Docker image).
+  Send to Kindle by e-mail or Amazon's upload page — with the desktop app's converter (included
+  in the Docker image).
 - Copy books to a reader plugged into your computer, in the format it reads (Chrome or Edge;
   the page must be HTTPS or localhost).
 - Can start a library update through the desktop app's command line.
@@ -100,6 +103,7 @@ libkeeper --import-inpx library.sqlite lib.inpx /path/to/books
 libkeeper --catalog library.sqlite catalog.epub --group author
 libkeeper --convert book.fb2 book.kepub.epub              # one book: EPUB, KEPUB, AZW3 or MOBI
 libkeeper --licenses                                  # licenses of built-in hyphenation patterns
+libkeeper --apnx book.azw3 book.apnx                  # approximate page numbers for a USB Kindle
 libkeeper --help                                      # all commands
 ```
 

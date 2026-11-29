@@ -474,14 +474,19 @@ bool read(const QByteArray &epub, Ebook::Book *book, QString *error)
         }
     }
 
-    // --- guide: cover page / cover image
+    // --- guide: cover page / cover image, HTML table of contents
     QString guideCoverHref;
+    QString guideTocHref;
     if (const Node *guide = childNamed(package, u"guide")) {
         for (const Node &c : guide->children) {
             const QString type = c.attribute(u"type").toLower();
-            if (c.name == QLatin1String("reference") && (type == QLatin1String("cover") || type == QLatin1String("title-page"))
-                && guideCoverHref.isEmpty() && type == QLatin1String("cover")) {
+            if (c.name != QLatin1String("reference")) {
+                continue;
+            }
+            if (type == QLatin1String("cover") && guideCoverHref.isEmpty()) {
                 guideCoverHref = Ebook::resolveHref(opfName, c.attribute(u"href"));
+            } else if (type == QLatin1String("toc") && guideTocHref.isEmpty()) {
+                guideTocHref = Ebook::resolveHref(opfName, c.attribute(u"href"));
             }
         }
     }
@@ -508,27 +513,45 @@ bool read(const QByteArray &epub, Ebook::Book *book, QString *error)
         }
     }
 
-    // --- TOC: EPUB 3 nav, else NCX
+    // --- TOC: EPUB 3 nav, else NCX; the page list and the "toc" landmark from the nav too
+    QString landmarkTocHref;
     for (const Item &item : itemOrder) {
         if (!item.properties.contains(QStringLiteral("nav"))) {
             continue;
         }
         const Node nav = parseMember(zip, item.zipPath, nullptr);
-        std::function<const Node *(const Node &)> findToc = [&](const Node &n) -> const Node * {
-            if (n.name == QLatin1String("nav") && n.attribute(u"epub:type").split(QLatin1Char(' ')).contains(QStringLiteral("toc"))) {
+        std::function<const Node *(const Node &, const QString &)> findNav = [&](const Node &n, const QString &type) -> const Node * {
+            if (n.name == QLatin1String("nav") && n.attribute(u"epub:type").split(QLatin1Char(' ')).contains(type)) {
                 return &n;
             }
             for (const Node &c : n.children) {
-                if (const Node *found = findToc(c)) {
+                if (const Node *found = findNav(c, type)) {
                     return found;
                 }
             }
             return nullptr;
         };
-        if (const Node *tocNav = findToc(nav)) {
+        if (const Node *tocNav = findNav(nav, QStringLiteral("toc"))) {
             if (const Node *ol = tocNav->find(u"ol")) {
                 collectNavList(*ol, item.href, &book->toc);
             }
+        }
+        if (const Node *pageNav = findNav(nav, QStringLiteral("page-list"))) {
+            if (const Node *ol = pageNav->find(u"ol")) {
+                collectNavList(*ol, item.href, &book->pages);
+            }
+        }
+        if (const Node *landmarks = findNav(nav, QStringLiteral("landmarks"))) {
+            std::function<void(const Node &)> findTocLink = [&](const Node &n) {
+                if (n.name == QLatin1String("a") && landmarkTocHref.isEmpty()
+                    && n.attribute(u"epub:type").split(QLatin1Char(' ')).contains(QStringLiteral("toc"))) {
+                    landmarkTocHref = Ebook::resolveHref(item.href, n.attribute(u"href"));
+                }
+                for (const Node &c : n.children) {
+                    findTocLink(c);
+                }
+            };
+            findTocLink(*landmarks);
         }
         break;
     }
@@ -547,13 +570,33 @@ bool read(const QByteArray &epub, Ebook::Book *book, QString *error)
             if (const Node *navMap = root.find(u"navMap")) {
                 collectNcxPoints(*navMap, ncx.href, &book->toc);
             }
+            if (const Node *pageList = book->pages.isEmpty() ? root.find(u"pageList") : nullptr) {
+                for (const Node &target : pageList->children) {
+                    const Node *label = childNamed(target, u"navLabel");
+                    const Node *content = childNamed(target, u"content");
+                    if (target.name == QLatin1String("pageTarget") && label && content) {
+                        book->pages.append({label->plainText().simplified(),
+                                            Ebook::resolveHref(ncx.href, content->attribute(u"src"), true), {}});
+                    }
+                }
+            }
         }
     }
-    // Drop TOC entries that point outside the spine documents.
+    for (const QString &href : {landmarkTocHref, guideTocHref}) {
+        if (book->tocPageHref.isEmpty() && book->documentIndex(href) >= 0) {
+            book->tocPageHref = href;
+        }
+    }
+    // Drop TOC entries that point outside the spine documents, and entries without a title (and
+    // without subentries).
     std::function<void(QList<Ebook::TocEntry> &)> prune = [&](QList<Ebook::TocEntry> &entries) {
         for (qsizetype i = entries.size() - 1; i >= 0; --i) {
             Ebook::TocEntry &entry = entries[i];
             prune(entry.children);
+            if (entry.title.isEmpty() && entry.children.isEmpty()) {
+                entries.removeAt(i);
+                continue;
+            }
             const QString path = entry.href.section(QLatin1Char('#'), 0, 0);
             if (book->documentIndex(path) < 0) {
                 if (entry.children.isEmpty()) {
@@ -565,6 +608,13 @@ bool read(const QByteArray &epub, Ebook::Book *book, QString *error)
         }
     };
     prune(book->toc);
+    // Pages: in the spine; entries without a page number are dropped.
+    for (qsizetype i = book->pages.size() - 1; i >= 0; --i) {
+        const Ebook::TocEntry &page = book->pages.at(i);
+        if (page.title.isEmpty() || book->documentIndex(page.href.section(QLatin1Char('#'), 0, 0)) < 0) {
+            book->pages.removeAt(i);
+        }
+    }
 
     if (book->documents.isEmpty()) {
         if (error) {

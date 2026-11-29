@@ -175,6 +175,194 @@
     await out.close();
   }
 
+  // ---- Kindle page numbers: the .apnx file (Apnx::build in the desktop app, same page model):
+  // every document starts a page, then a page every 29 lines, a block taking ceil(chars / 68) lines.
+  function palmdoc(src, out, at) {
+    var i = 0;
+    while (i < src.length) {
+      var c = src[i++];
+      if (c >= 1 && c <= 8) { for (var k = 0; k < c && i < src.length; k++) out[at++] = src[i++]; }
+      else if (c < 0x80) out[at++] = c;
+      else if (c >= 0xC0) { out[at++] = 32; out[at++] = c ^ 0x80; }
+      else if (i < src.length) {
+        c = (c << 8) | src[i++];
+        var dist = (c >> 3) & 0x7FF, n = (c & 7) + 3;
+        for (var j = 0; j < n; j++) { out[at] = out[at - dist]; at++; }
+      }
+    }
+    return at;
+  }
+  function trailingSize(rec, flags) {
+    var size = rec.length;
+    for (var f = flags >> 1; f; f >>= 1) {
+      if (!(f & 1)) continue;
+      var v = 0;
+      for (var i = Math.max(0, size - 4); i < size; i++) { if (rec[i] & 0x80) v = 0; v = (v << 7) | (rec[i] & 0x7F); }
+      size -= Math.min(size, v);
+    }
+    if ((flags & 1) && size > 0) size -= Math.min(size, (rec[size - 1] & 3) + 1);
+    return rec.length - size;
+  }
+  var BLOCK = /^(p|h[1-6]|li|div|blockquote|tr|br|dt|dd|pre|aside|section|figcaption|hr)$/;
+  function pagePositions(t) {
+    var pages = [0], lines = 0, chars = 0, next = 29, pending = false, afterSpace = true, inSpace = false;
+    var nav = 0, skip = "", depth = 0, seenBody = false, n = t.length, i = 0;
+    var boundary = function () {
+      afterSpace = true;
+      if (chars > 0) { lines += Math.ceil(chars / 68); chars = 0; if (lines >= next) { pending = true; next += 29; } }
+    };
+    var add = function (at) { if (pages[pages.length - 1] < at) pages.push(at); };
+    while (i < n) {
+      var ch = t[i];
+      if (ch === 60) {  // <
+        var end;
+        if (t[i + 1] === 33 && t[i + 2] === 45 && t[i + 3] === 45) {  // <!--
+          end = i + 4;
+          while (end < n && !(t[end] === 45 && t[end + 1] === 45 && t[end + 2] === 62)) end++;
+          end = Math.min(n, end + 3);
+        } else {
+          end = i + 1;
+          var q = 0;
+          while (end < n && (q || t[end] !== 62)) {
+            if (q && t[end] === q) q = 0; else if (!q && (t[end] === 34 || t[end] === 39)) q = t[end];
+            end++;
+          }
+          end = Math.min(n, end + 1);
+        }
+        var j = i + 1, closing = t[j] === 47;
+        if (closing) j++;
+        var from = j;
+        while (j < end && ((t[j] >= 48 && t[j] <= 58) || (t[j] >= 65 && t[j] <= 90) || (t[j] >= 97 && t[j] <= 122) || t[j] === 45)) j++;
+        var name = String.fromCharCode.apply(null, t.subarray(from, j)).toLowerCase();
+        name = name.slice(name.lastIndexOf(":") + 1);
+        var selfClosing = end >= 2 && t[end - 2] === 47;
+        if (skip) {
+          if (name === skip && !selfClosing) { depth += closing ? -1 : 1; if (!depth) skip = ""; }
+        } else if (/^(script|style|svg|math)$/.test(name) && !closing && !selfClosing) {
+          skip = name; depth = 1;
+        } else if (name === "nav" && !selfClosing) {
+          nav = Math.max(0, nav + (closing ? -1 : 1));
+        } else if (name === "body" && !closing) {
+          if (seenBody) { lines = 0; chars = 0; next = 29; pending = false; add(i); }
+          seenBody = true; afterSpace = true;
+        } else if (BLOCK.test(name)) {
+          boundary();
+        }
+        inSpace = false;
+        i = end;
+        continue;
+      }
+      if (skip) { i++; continue; }
+      if (ch === 32 || ch === 9 || ch === 13 || ch === 10) {
+        if (!inSpace && chars > 0) chars++;
+        inSpace = true; afterSpace = true; i++;
+        continue;
+      }
+      var len = 1, soft = false;
+      if (ch === 38) {  // &
+        var semi = t.indexOf(59, i);
+        if (semi > i && semi - i <= 10) {
+          len = semi - i + 1;
+          var ent = String.fromCharCode.apply(null, t.subarray(i, i + len)).toLowerCase();
+          soft = ent === "&shy;" || ent === "&#173;" || ent === "&#xad;";
+        }
+      } else if (ch >= 0xC0) {
+        while (i + len < n && (t[i + len] & 0xC0) === 0x80) len++;
+        soft = ch === 0xC2 && len === 2 && t[i + 1] === 0xAD;
+      }
+      inSpace = false;
+      if (!soft) {
+        if (lines + Math.floor(chars / 68) >= next) { pending = true; next += 29; }
+        if (pending && afterSpace && !nav) { add(i); pending = false; }
+        chars++;
+        afterSpace = false;
+      }
+      i += len;
+    }
+    return pages;
+  }
+  async function buildApnx(bytes) {
+    var v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    var u32 = function (at) { return at + 4 <= bytes.length ? v.getUint32(at) : 0; };
+    var u16 = function (at) { return at + 2 <= bytes.length ? v.getUint16(at) : 0; };
+    if (bytes.length < 86 || String.fromCharCode.apply(null, bytes.subarray(60, 68)) !== "BOOKMOBI") return null;
+    var count = u16(76);
+    var rec = function (k) {
+      if (k >= count) return null;
+      var a = u32(78 + 8 * k), b = k + 1 < count ? u32(78 + 8 * (k + 1)) : bytes.length;
+      return a <= b && b <= bytes.length ? bytes.subarray(a, b) : null;
+    };
+    var r0 = rec(0);
+    if (!r0 || r0.length < 24) return null;
+    var o = u32(78);
+    var compression = u16(o), textLength = u32(o + 4), textRecords = u16(o + 8);
+    var headerLength = u32(o + 20), version = u32(o + 36);
+    var flags = headerLength >= 0xE4 ? u16(o + 16 + 0xE2) : 0;
+    var pages = [];
+    if (compression === 1 || compression === 2) {
+      var text = new Uint8Array(textLength + 8 * 4096), at = 0;
+      for (var k = 1; k <= textRecords; k++) {
+        var r = rec(k);
+        if (!r) return null;
+        r = r.subarray(0, r.length - trailingSize(r, flags));
+        if (at + 2 * r.length + 4096 > text.length) { var bigger = new Uint8Array(text.length * 2 + 2 * r.length); bigger.set(text); text = bigger; }
+        if (compression === 2) at = palmdoc(r, text, at); else { text.set(r, at); at += r.length; }
+      }
+      text = text.subarray(0, at);
+      if (version >= 8 && headerLength >= 0xC8 && u32(o + 0xC4) > 1) {
+        var fdst = rec(u32(o + 0xC0));
+        if (fdst && fdst.length >= 20 && String.fromCharCode.apply(null, fdst.subarray(0, 4)) === "FDST") {
+          var flowEnd = new DataView(fdst.buffer, fdst.byteOffset, fdst.byteLength).getUint32(16);
+          if (flowEnd > 0 && flowEnd < text.length) text = text.subarray(0, flowEnd);
+        }
+      }
+      pages = pagePositions(text);
+    } else {
+      for (var p = 0; p < textLength; p += 2300) pages.push(p);
+    }
+    if (!pages.length) return null;
+    pages = pages.slice(0, 0xFFFF);
+    var asin = exth(bytes, 113) || exth(bytes, 504) || "";
+    var cde = exth(bytes, 501) || "EBOK";
+    var name0 = bytes.subarray(0, 32), z = name0.indexOf(0);
+    var acr = String.fromCharCode.apply(null, z >= 0 ? name0.subarray(0, z) : name0);
+    // Strings from the file are bytes as Latin-1 characters: back to the same bytes.
+    var latin1 = function (s) { var b = new Uint8Array(s.length); for (var x = 0; x < s.length; x++) b[x] = s.charCodeAt(x) & 0xFF; return b; };
+    var json = function (s) { return s.replace(/[\x00-\x1f]/g, "").replace(/["\\]/g, "\\$&"); };
+    var seed = latin1(asin + acr + textLength);
+    var hash = new Uint8Array(await crypto.subtle.digest("SHA-1", seed));
+    var guid = Array.prototype.map.call(hash.subarray(0, 4), function (b) { return (b < 16 ? "0" : "") + b.toString(16); }).join("");
+    var content = '{"contentGuid":"' + guid + '","asin":"' + json(asin) + '","cdeType":"' + json(cde) + '",' +
+      (version === 8 ? '"format":"MOBI_8","fileRevisionId":"1","acr":"' + json(acr) + '"}' : '"fileRevisionId":"1"}');
+    var pageHeader = '{"asin":"' + json(asin) + '","pageMap":"(1,a,1)"}';
+    var c = latin1(content), ph = latin1(pageHeader);
+    var out = new Uint8Array(12 + c.length + 8 + ph.length + 4 * pages.length);
+    var w = new DataView(out.buffer);
+    w.setUint32(0, 65537); w.setUint32(4, 12 + c.length); w.setUint32(8, c.length);
+    out.set(c, 12);
+    var q2 = 12 + c.length;
+    w.setUint16(q2, 1); w.setUint16(q2 + 2, ph.length); w.setUint16(q2 + 4, pages.length); w.setUint16(q2 + 6, 32);
+    out.set(ph, q2 + 8);
+    q2 += 8 + ph.length;
+    pages.forEach(function (pos, x) { w.setUint32(q2 + 4 * x, pos); });
+    return out;
+  }
+  // Next to the book, or in "<name>.sdr/" when the Kindle keeps its sidecar folders there.
+  async function kindlePages(dir, bookName, bytes) {
+    var apnx = await buildApnx(bytes);
+    if (!apnx) return;
+    var base = bookName.replace(/\.[^.]+$/, "");
+    var sidecar = false;
+    for await (var entry of dir.values()) {
+      if (entry.kind === "directory" && /\.sdr$/i.test(entry.name)) { sidecar = true; break; }
+    }
+    var target = sidecar ? await dir.getDirectoryHandle(base + ".sdr", { create: true }) : dir;
+    try { await target.getFileHandle(base + ".apnx"); return; } catch (e) { /* none yet */ }  // keep Amazon's own
+    var out = await (await target.getFileHandle(base + ".apnx", { create: true })).createWritable();
+    await out.write(apnx);
+    await out.close();
+  }
+
   // ---- UI
   function msgs(box) {
     try { return JSON.parse(box.getAttribute("data-msgs") || "{}"); } catch (e) { return {}; }
@@ -291,8 +479,11 @@
           var out = await (await dir.getFileHandle(name, { create: true })).createWritable();
           await out.write(bytes);
           await out.close();
-          if (dev.kind === "kindle" && (job.format === "azw3" || job.format === "mobi") && dir !== dev.handle) {
-            try { await kindleThumbnail(dev.handle, bytes, book.cover_url); } catch (e) { /* cover is optional */ }
+          if (dev.kind === "kindle" && (job.format === "azw3" || job.format === "mobi")) {
+            if (dir !== dev.handle) {
+              try { await kindleThumbnail(dev.handle, bytes, book.cover_url); } catch (e) { /* cover is optional */ }
+            }
+            try { await kindlePages(dir, name, bytes); } catch (e) { /* page numbers are optional */ }
           }
           copied.push(name);
         } catch (e) {
