@@ -196,6 +196,7 @@ const STRINGS: &[Row] = &[
     ]),
     ("web.series", ["Series", "Серия", "Серыя"]),
     ("web.filters", ["Filters", "Фильтры", "Фільтры"]),
+    ("filter.more", ["More filters", "Ещё фильтры", "Яшчэ фільтры"]),
     ("web.all_languages", ["All languages", "Все языки", "Усе мовы"]),
     ("web.sort", ["Sort by", "Сортировка", "Сартаванне"]),
     ("web.order_asc", ["Ascending", "По возрастанию", "Па ўзрастанні"]),

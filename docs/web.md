@@ -266,7 +266,9 @@ Server-rendered HTML (maud) + vendored htmx 2.0.4 (no build step): one "search e
 plus the desktop app's filters — title, author, series, genre (drop-down or name), language,
 format, years published / added, added in the last N days, read / unread / opened in the app,
 user and Librusec rating, group, folder of the library, annotation, keywords, text inside books
-(full-text index), also in another collection, hide duplicates. Debounced live filter, except the
+(full-text index), also in another collection, hide duplicates. As in the desktop app, two rows are
+always shown (title, author, series, genre, language; years published / added, read state, hide
+duplicates) and the rest is under "More filters". Debounced live filter, except the
 slow ones without an index (annotation, keywords, text inside books), which search on Enter as in
 the desktop app; filters a collection has no data for (Librusec rating, folders, full-text index,
 other collections) are not shown;

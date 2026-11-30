@@ -201,8 +201,7 @@ fn filter_form(ctx: &PageCtx, p: &BookParams, facets: &Facets, groups: &[GroupIt
     let sort = p.sort.as_deref().unwrap_or("author");
     let order = p.order.as_deref().unwrap_or("asc");
     let more_open = [
-        &p.title, &p.author, &p.series, &p.genre, &p.genre_code, &p.lang, &p.year_from, &p.year_to, &p.added_from,
-        &p.added_to, &p.read, &p.rating_min, &p.group, &p.format, &p.annotation, &p.keywords, &p.added_days,
+        &p.genre, &p.rating_min, &p.group, &p.format, &p.annotation, &p.keywords, &p.added_days,
         &p.lib_rate_min, &p.folder, &p.fulltext, &p.also_in,
     ]
     .iter()
@@ -226,15 +225,13 @@ fn filter_form(ctx: &PageCtx, p: &BookParams, facets: &Facets, groups: &[GroupIt
                     aria-label=(l.t("web.search")) autofocus;
                 button type="submit" { (l.t("web.search")) }
             }
-            details.more open[more_open] {
-                summary { (l.t("web.filters")) }
-                div.grid {
-                    label { (l.t("filter.title")) input type="text" name="title" value=(val(&p.title)); }
-                    label { (l.t("filter.author")) input type="text" name="author" value=(val(&p.author)); }
-                    label { (l.t("filter.series")) input type="text" name="series" value=(val(&p.series)); }
-                    label { (l.t("web.genre_text")) input type="text" name="genre" value=(val(&p.genre)); }
-                    label { (l.t("table.genre"))
-                        select name="genre_code" {
+            div.base {
+                div.baserow {
+                    input type="text" name="title" value=(val(&p.title)) placeholder=(l.t("filter.title")) aria-label=(l.t("filter.title"));
+                    input type="text" name="author" value=(val(&p.author)) placeholder=(l.t("filter.author")) aria-label=(l.t("filter.author"));
+                    input type="text" name="series" value=(val(&p.series)) placeholder=(l.t("filter.series")) aria-label=(l.t("filter.series"));
+                    label.sel {
+                        select name="genre_code" aria-label=(l.t("table.genre")) {
                             option value="" { (l.t("filter.genre_all")) }
                             @for (cat, items) in genres::grouped(&genre_items, l, l.t("web.genre_other")) {
                                 optgroup label=(cat) {
@@ -252,32 +249,41 @@ fn filter_form(ctx: &PageCtx, p: &BookParams, facets: &Facets, groups: &[GroupIt
                             }
                         }
                     }
-                    label { (l.t("table.language"))
-                        select name="lang" {
+                    label.sel {
+                        select name="lang" aria-label=(l.t("table.language")) {
                             option value="" { (l.t("web.all_languages")) }
                             @for g in &facets.languages {
                                 option value=(g.value) selected[val(&p.lang) == g.value] { (crate::languages::label(&g.value)) " (" (g.count) ")" }
                             }
                         }
                     }
+                }
+                div.baserow {
+                    input type="number" name="year_from" value=(val(&p.year_from)) inputmode="numeric" placeholder=(l.t("filter.year_pub_from")) aria-label=(l.t("filter.year_pub_from"));
+                    input type="number" name="year_to" value=(val(&p.year_to)) inputmode="numeric" placeholder=(l.t("filter.year_pub_to")) aria-label=(l.t("filter.year_pub_to"));
+                    input type="number" name="added_from" value=(val(&p.added_from)) inputmode="numeric" placeholder=(l.t("filter.year_added_from")) aria-label=(l.t("filter.year_added_from"));
+                    input type="number" name="added_to" value=(val(&p.added_to)) inputmode="numeric" placeholder=(l.t("filter.year_added_to")) aria-label=(l.t("filter.year_added_to"));
+                    label.sel {
+                        select name="read" aria-label=(l.t("web.read_status")) {
+                            option value="" { (l.t("web.read_any")) }
+                            option value="1" selected[val(&p.read) == "1"] { (l.t("web.read_yes")) }
+                            option value="0" selected[val(&p.read) == "0"] { (l.t("web.unread")) }
+                            option value="opened" selected[val(&p.read) == "opened"] { (l.t("filter.read_opened")) }
+                        }
+                    }
+                    label.check title=(l.t("filter.hide_duplicates_tooltip")) { input type="checkbox" name="hide_dups" value="1" checked[!val(&p.hide_dups).is_empty()]; " " (l.t("filter.hide_duplicates")) }
+                }
+            }
+            details.more open[more_open] {
+                summary { (l.t("filter.more")) }
+                div.grid {
+                    label { (l.t("web.genre_text")) input type="text" name="genre" value=(val(&p.genre)); }
                     label { (l.t("web.format"))
                         select name="format" {
                             option value="" { (l.t("web.all_formats")) }
                             @for f in crate::formats::ALL {
                                 option value=(f) selected[val(&p.format).eq_ignore_ascii_case(f)] { (f.to_ascii_uppercase()) }
                             }
-                        }
-                    }
-                    label { (l.t("filter.year_pub_from")) input type="number" name="year_from" value=(val(&p.year_from)) inputmode="numeric"; }
-                    label { (l.t("filter.year_pub_to")) input type="number" name="year_to" value=(val(&p.year_to)) inputmode="numeric"; }
-                    label { (l.t("filter.year_added_from")) input type="number" name="added_from" value=(val(&p.added_from)) inputmode="numeric"; }
-                    label { (l.t("filter.year_added_to")) input type="number" name="added_to" value=(val(&p.added_to)) inputmode="numeric"; }
-                    label { (l.t("web.read_status"))
-                        select name="read" {
-                            option value="" { (l.t("web.read_any")) }
-                            option value="1" selected[val(&p.read) == "1"] { (l.t("web.read_yes")) }
-                            option value="0" selected[val(&p.read) == "0"] { (l.t("web.unread")) }
-                            option value="opened" selected[val(&p.read) == "opened"] { (l.t("filter.read_opened")) }
                         }
                     }
                     label { (l.t("table.year_added"))
@@ -353,7 +359,6 @@ fn filter_form(ctx: &PageCtx, p: &BookParams, facets: &Facets, groups: &[GroupIt
                 }
             }
             div.optrow {
-                label.check title=(l.t("filter.hide_duplicates_tooltip")) { input type="checkbox" name="hide_dups" value="1" checked[!val(&p.hide_dups).is_empty()]; " " (l.t("filter.hide_duplicates")) }
                 label { (l.t("web.sort")) " "
                     select name="sort" {
                         @for (k, label) in sorts {

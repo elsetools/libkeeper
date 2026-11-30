@@ -114,7 +114,7 @@ pub fn genre_counts(conn: &Connection) -> Result<Vec<Count>> {
 }
 
 pub fn language_counts(conn: &Connection) -> Result<Vec<Count>> {
-    let mut v = counts_without_hidden(
+    let v = counts_without_hidden(
         conn,
         "SELECT language_lc, count(*) FROM books WHERE language_lc IS NOT NULL AND language_lc <> '' {H} \
          GROUP BY language_lc",

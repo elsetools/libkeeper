@@ -27,6 +27,16 @@ a.button { display: inline-block; padding: 6px 12px; border-radius: 6px; }
 button:disabled { opacity: .5; cursor: default; }
 .searchrow { display: flex; gap: 8px; }
 .searchrow input { flex: 1; min-width: 0; }
+/* Base filters as in the desktop app: two rows always shown, the rest under "More filters". */
+.base { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.baserow { display: grid; grid-template-columns: 3fr 3fr 2fr 3fr 2fr; gap: 6px; align-items: center; }
+.baserow + .baserow { grid-template-columns: repeat(4, minmax(0, 1fr)) 2fr auto; }
+.baserow input, .baserow select { width: 100%; min-width: 0; }
+.baserow label.sel { display: block; min-width: 0; }
+.baserow label.check { white-space: nowrap; }
+@media (max-width: 700px) {
+  .baserow, .baserow + .baserow { grid-template-columns: 1fr 1fr; }
+}
 details.more { margin: 8px 0; }
 details.more summary { cursor: pointer; color: var(--accent); }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; margin-top: 8px; }
