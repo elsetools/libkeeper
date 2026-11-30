@@ -4,7 +4,8 @@
 #   cp <repo>/web/deploy/compose.example.yaml compose.yaml                         # edit the paths
 #   cp <repo>/web/deploy/libkeeper-web.collections.example.toml libkeeper-web.toml   # one entry per collection
 #   printf 'LIBKEEPER_PASSWORD=%s\n' "$(openssl rand -base64 12)" > .env && chmod 600 .env
-#   docker build -f <repo>/web/Dockerfile -t libkeeper-web <repo>
+#   (image: the published ghcr.io/elsetools/libkeeper-web, or build your own with
+#    `docker build -f <repo>/web/Dockerfile -t libkeeper-web <repo>` and put libkeeper-web:latest below)
 #   docker compose up -d
 #
 # Each collection needs its database file and its library folder (the folder chosen for the
@@ -18,7 +19,7 @@
 
 services:
   libkeeper-web:
-    image: libkeeper-web:latest
+    image: ghcr.io/elsetools/libkeeper-web:latest
     restart: unless-stopped
     ports: ["8090:8080"]          # host port : container port
     environment:

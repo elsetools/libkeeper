@@ -302,14 +302,17 @@ Unknown codes and free-text genres are shown unchanged. Layout adapts to phone w
 
 * systemd: [`web/deploy/libkeeper-web.service`](../web/deploy/libkeeper-web.service) with
   [`libkeeper-web.example.toml`](../web/deploy/libkeeper-web.example.toml).
-* Docker (DB and library mounted read-only):
+* Docker (DB and library mounted read-only). Ready-made images for linux/amd64 and linux/arm64
+  are published on GitHub as `ghcr.io/elsetools/libkeeper-web` (`:latest` and `:0.2.0`-style
+  tags for each release, built by `.github/workflows/docker.yml`); or build it yourself:
 
   ```sh
-  docker build -f web/Dockerfile -t libkeeper-web .   # repo root: needs docs/genres.json and src/
+  docker pull ghcr.io/elsetools/libkeeper-web:latest
+  # or: docker build -f web/Dockerfile -t libkeeper-web .   # repo root: needs docs/genres.json and src/
   docker run -d -p 8080:8080 \
     -v /path/to/books.sqlite:/data/libkeeper.sqlite:ro -v /path/to/library/folder:/library:ro \
     -e LIBKEEPER_PASSWORD=change-me -e LIBKEEPER_IMMUTABLE=1 \
-    libkeeper-web
+    ghcr.io/elsetools/libkeeper-web:latest
   ```
 
   The image (Debian trixie, ≈ 210 MB) also contains the desktop `libkeeper` binary, built
@@ -342,8 +345,9 @@ cargo build --release --target aarch64-unknown-linux-gnu
 Alternatives: `cargo install cross && cross build --release --target aarch64-unknown-linux-gnu`
 (Docker-based, no local toolchain), a static binary with `--target aarch64-unknown-linux-musl`
 via `cross`, or a multi-arch image with
-`docker buildx build --platform linux/amd64,linux/arm64 -f web/Dockerfile -t libkeeper-web .`. For CI, a
-matrix job running `cross build` for `aarch64-unknown-linux-gnu` covers W8.
+`docker buildx build --platform linux/amd64,linux/arm64 -f web/Dockerfile -t libkeeper-web .`. The
+published image (`ghcr.io/elsetools/libkeeper-web`) already has an arm64 variant, built on GitHub's
+native arm64 runners.
 
 ## Tests
 

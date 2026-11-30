@@ -104,7 +104,7 @@ On btrfs, per-file zstd compression stores it in ≈ 236 MB (`btrfs property set
 | W5 | HTML UI (htmx), en/ru/be | done |
 | W6 | OPDS 1.2 catalog | done (not yet tried in a real e-reader app) |
 | W7 | Auth, rate limit (per visitor behind a trusted proxy via X-Forwarded-For), CSRF, security headers | done |
-| W8 | Dockerfile, systemd unit | done; image built and run against the real collections (Compose, everything read-only) |
+| W8 | Dockerfile, systemd unit, published image | done; image built and run against the real collections (Compose, everything read-only); published to ghcr.io/elsetools/libkeeper-web (amd64 + arm64) by `.github/workflows/docker.yml` on version tags |
 | W9 | Contract tests | done |
 | W10 | "Update library" from the browser via the CLI | done |
 | W11 | Several collections in one server (`[[collections]]` / repeated `--db`, `/c/<id>/…`, switcher, `/opds` lists them) | done |
