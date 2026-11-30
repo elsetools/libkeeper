@@ -103,7 +103,7 @@ On btrfs, per-file zstd compression stores it in ≈ 236 MB (`btrfs property set
 | W4 | Facets: genres, languages, authors, series | done |
 | W5 | HTML UI (htmx), en/ru/be | done |
 | W6 | OPDS 1.2 catalog | done (not yet tried in a real e-reader app) |
-| W7 | Auth, rate limit, CSRF, security headers | done |
+| W7 | Auth, rate limit (per visitor behind a trusted proxy via X-Forwarded-For), CSRF, security headers | done |
 | W8 | Dockerfile, systemd unit | done; image built and run against the real collections (Compose, everything read-only) |
 | W9 | Contract tests | done |
 | W10 | "Update library" from the browser via the CLI | done |

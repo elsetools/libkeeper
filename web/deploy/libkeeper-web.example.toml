@@ -29,6 +29,10 @@ bind = "127.0.0.1:8080"
 
 # pool_size = 8
 
+# Reverse proxies (IPs or CIDRs) whose X-Forwarded-For gives the visitor's address, so the
+# failed-login limit is per visitor, not shared by everyone coming through the proxy.
+# trusted_proxies = ["127.0.0.1", "172.16.0.0/12"]
+
 # Send to Kindle (a button on each book page; needs `converter`). Books are sent only to the
 # addresses listed in `to`. `from` must be on Amazon's "Approved Personal Document E-mail List"
 # (Manage Your Content and Devices → Preferences → Personal Document Settings). Gmail, Yandex,

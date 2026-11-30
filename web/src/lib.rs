@@ -119,7 +119,7 @@ impl AppState {
             base: collections[0].base.as_str().into(),
             current: 0,
             root_alias: false,
-            auth: Arc::new(auth::Auth::new(config.password.clone())),
+            auth: Arc::new(auth::Auth::new(config.password.clone()).with_trusted_proxies(config.trusted_proxies.clone())),
             converter: config.converter.clone().map(|b| Arc::new(convert::Converter::new(b))),
             kindle: match (&config.converter, &config.kindle) {
                 (Some(bin), Some(k)) => Some(Arc::new(kindle::Kindle::new(bin.clone(), k.clone())?)),

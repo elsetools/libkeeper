@@ -792,7 +792,7 @@ pub async fn login(
     req_ext: axum::http::Extensions,
     axum::Form(f): axum::Form<LoginForm>,
 ) -> AppResult<Response> {
-    let ip = auth::client_ip(&req_ext);
+    let ip = state.auth.client_ip(&req_ext, &headers);
     if state.auth.rate_limited(ip) {
         return Ok(auth::too_many());
     }

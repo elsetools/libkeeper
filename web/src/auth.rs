@@ -32,6 +32,47 @@ pub struct Auth {
     password: Option<String>,
     sessions: Mutex<HashSet<String>>,
     failures: Mutex<HashMap<IpAddr, (Instant, u32)>>,
+    trusted_proxies: Vec<IpNet>,
+}
+
+/// An address range: an IP with a prefix length ("10.0.0.0/8"; a bare IP is one address).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IpNet {
+    addr: IpAddr,
+    prefix: u8,
+}
+
+impl std::str::FromStr for IpNet {
+    type Err = String;
+    fn from_str(s: &str) -> Result<IpNet, String> {
+        let (ip, prefix) = match s.split_once('/') {
+            Some((ip, p)) => (ip, Some(p)),
+            None => (s, None),
+        };
+        let addr: IpAddr = ip.trim().parse().map_err(|_| "not an IP address".to_owned())?;
+        let max = if addr.is_ipv4() { 32 } else { 128 };
+        let prefix = match prefix {
+            Some(p) => p.trim().parse::<u8>().ok().filter(|p| *p <= max).ok_or("bad prefix length")?,
+            None => max,
+        };
+        Ok(IpNet { addr: addr.to_canonical(), prefix })
+    }
+}
+
+impl IpNet {
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        match (self.addr, ip.to_canonical()) {
+            (IpAddr::V4(net), IpAddr::V4(ip)) => {
+                let mask = u32::MAX.checked_shl(32 - u32::from(self.prefix)).unwrap_or(0);
+                u32::from(net) & mask == u32::from(ip) & mask
+            }
+            (IpAddr::V6(net), IpAddr::V6(ip)) => {
+                let mask = u128::MAX.checked_shl(128 - u32::from(self.prefix)).unwrap_or(0);
+                u128::from(net) & mask == u128::from(ip) & mask
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Constant-time byte comparison.
@@ -60,13 +101,41 @@ pub fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(|(_, v)| v.to_owned())
 }
 
-pub fn client_ip(req_ext: &axum::http::Extensions) -> Option<IpAddr> {
-    req_ext.get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip())
-}
-
 impl Auth {
     pub fn new(password: Option<String>) -> Auth {
-        Auth { password, sessions: Mutex::new(HashSet::new()), failures: Mutex::new(HashMap::new()) }
+        Auth {
+            password,
+            sessions: Mutex::new(HashSet::new()),
+            failures: Mutex::new(HashMap::new()),
+            trusted_proxies: Vec::new(),
+        }
+    }
+
+    pub fn with_trusted_proxies(mut self, proxies: Vec<IpNet>) -> Auth {
+        self.trusted_proxies = proxies;
+        self
+    }
+
+    fn trusted(&self, ip: IpAddr) -> bool {
+        self.trusted_proxies.iter().any(|n| n.contains(ip))
+    }
+
+    /// The client's address: the connection's peer, or, when the peer is a trusted proxy, the
+    /// last X-Forwarded-For hop that is not itself a trusted proxy (earlier hops can be forged).
+    pub fn client_ip(&self, req_ext: &axum::http::Extensions, headers: &HeaderMap) -> Option<IpAddr> {
+        let peer = req_ext.get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip().to_canonical())?;
+        if !self.trusted(peer) {
+            return Some(peer);
+        }
+        let hops: Vec<IpAddr> = headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .filter_map(|h| h.trim().parse::<IpAddr>().ok())
+            .map(|ip| ip.to_canonical())
+            .collect();
+        Some(hops.iter().rev().copied().find(|ip| !self.trusted(*ip)).or(hops.first().copied()).unwrap_or(peer))
     }
 
     pub fn enabled(&self) -> bool {
@@ -95,6 +164,7 @@ impl Auth {
 
     pub fn record_failure(&self, ip: Option<IpAddr>) {
         let Some(ip) = ip else { return };
+        tracing::warn!("failed login from {ip}");
         let mut f = self.failures.lock().unwrap();
         if f.len() > 10_000 {
             f.retain(|_, (start, _)| start.elapsed() < FAILURE_WINDOW);
@@ -192,7 +262,7 @@ pub async fn require_auth(State(state): State<AppState>, req: Request, next: Nex
     if !auth.enabled() || is_public(req.uri().path()) {
         return next.run(req).await;
     }
-    let ip = client_ip(req.extensions());
+    let ip = auth.client_ip(req.extensions(), req.headers());
     if req.headers().contains_key(header::AUTHORIZATION) && auth.rate_limited(ip) {
         return too_many();
     }
@@ -268,4 +338,48 @@ pub fn session_cookie(token: &str) -> String {
 
 pub fn clear_session_cookie() -> String {
     format!("{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ip_for(auth: &Auth, peer: &str, xff: Option<&str>) -> IpAddr {
+        let mut ext = axum::http::Extensions::new();
+        ext.insert(ConnectInfo::<SocketAddr>(format!("{peer}:1234").parse().unwrap()));
+        let mut headers = HeaderMap::new();
+        if let Some(x) = xff {
+            headers.insert("x-forwarded-for", HeaderValue::from_str(x).unwrap());
+        }
+        auth.client_ip(&ext, &headers).unwrap()
+    }
+
+    #[test]
+    fn forwarded_for_only_from_trusted_proxies() {
+        let auth = Auth::new(None)
+            .with_trusted_proxies(vec!["10.250.0.1".parse().unwrap(), "172.16.0.0/12".parse().unwrap()]);
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        // Not a proxy: the header is ignored.
+        assert_eq!(ip_for(&auth, "203.0.113.5", Some("1.2.3.4")), ip("203.0.113.5"));
+        // Through the proxy: the visitor.
+        assert_eq!(ip_for(&auth, "10.250.0.1", Some("198.51.100.7")), ip("198.51.100.7"));
+        // A forged first hop is skipped; the rightmost untrusted hop counts.
+        assert_eq!(ip_for(&auth, "172.17.0.1", Some("1.1.1.1, 198.51.100.7, 10.250.0.1")), ip("198.51.100.7"));
+        // Proxy without the header: the proxy itself.
+        assert_eq!(ip_for(&auth, "10.250.0.1", None), ip("10.250.0.1"));
+        // No proxies configured: always the peer.
+        assert_eq!(ip_for(&Auth::new(None), "10.250.0.1", Some("198.51.100.7")), ip("10.250.0.1"));
+    }
+
+    #[test]
+    fn ip_net_contains() {
+        let n: IpNet = "172.16.0.0/12".parse().unwrap();
+        assert!(n.contains("172.31.255.1".parse().unwrap()));
+        assert!(!n.contains("172.32.0.1".parse().unwrap()));
+        assert!(n.contains("::ffff:172.17.0.1".parse().unwrap()));
+        let all: IpNet = "0.0.0.0/0".parse().unwrap();
+        assert!(all.contains("8.8.8.8".parse().unwrap()));
+        assert!("10.0.0.0/33".parse::<IpNet>().is_err());
+        assert!("fd00::/8".parse::<IpNet>().unwrap().contains("fd12::1".parse().unwrap()));
+    }
 }

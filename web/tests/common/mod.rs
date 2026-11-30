@@ -474,6 +474,7 @@ pub fn config(f: &Fixture) -> Config {
         kindle: None,
         immutable: false,
         pool_size: 2,
+        trusted_proxies: Vec::new(),
         collections: Vec::new(),
     }
 }

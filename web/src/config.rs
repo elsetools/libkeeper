@@ -45,6 +45,10 @@ pub struct Cli {
     /// Number of pooled SQLite connections.
     #[arg(long, env = "LIBKEEPER_POOL_SIZE")]
     pub pool_size: Option<usize>,
+    /// Reverse proxies (IPs or CIDRs, comma-separated) whose X-Forwarded-For is believed, so the
+    /// failed-login limit counts each visitor instead of the proxy.
+    #[arg(long = "trusted-proxy", env = "LIBKEEPER_TRUSTED_PROXIES", value_delimiter = ',')]
+    pub trusted_proxies: Vec<String>,
 }
 
 #[derive(Deserialize, Debug, Default)]
@@ -59,6 +63,8 @@ struct FileConfig {
     libkeeper_bin: Option<PathBuf>,
     immutable: Option<bool>,
     pool_size: Option<usize>,
+    #[serde(default)]
+    trusted_proxies: Vec<String>,
     converter: Option<PathBuf>,
     kindle: Option<crate::kindle::KindleConfig>,
     #[serde(default)]
@@ -93,6 +99,8 @@ pub struct Config {
     pub kindle: Option<crate::kindle::KindleConfig>,
     pub immutable: bool,
     pub pool_size: usize,
+    /// Proxies whose X-Forwarded-For gives the client address.
+    pub trusted_proxies: Vec<crate::auth::IpNet>,
     /// All collections when there are several (`[[collections]]` or repeated `--db`); empty =
     /// just `db` / `library_root` / `immutable`.
     pub collections: Vec<CollectionConfig>,
@@ -156,6 +164,13 @@ impl Config {
             }
         }
         let password = password.filter(|p| !p.is_empty());
+        let proxies = if cli.trusted_proxies.is_empty() { file.trusted_proxies } else { cli.trusted_proxies };
+        let trusted_proxies = proxies
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.parse::<crate::auth::IpNet>().map_err(|e| anyhow::anyhow!("trusted proxy {s:?}: {e}")))
+            .collect::<Result<Vec<_>>>()?;
         let config = Config {
             db,
             bind,
@@ -166,6 +181,7 @@ impl Config {
             kindle: file.kindle,
             immutable: cli.immutable || file.immutable.unwrap_or(false),
             pool_size: cli.pool_size.or(file.pool_size).unwrap_or(8).clamp(1, 64),
+            trusted_proxies,
             collections,
         };
         config.validate()?;
@@ -231,5 +247,14 @@ mod tests {
             assert_eq!(Cli::try_parse_from(["libkeeper-web"]).unwrap().immutable, expected, "{value}");
         }
         std::env::remove_var("LIBKEEPER_IMMUTABLE");
+    }
+
+    #[test]
+    fn trusted_proxies_parsed() {
+        let cli = Cli::try_parse_from(["libkeeper-web", "--db", "x.sqlite", "--trusted-proxy", "10.250.0.1, 172.16.0.0/12"]).unwrap();
+        let c = Config::from_cli(cli).unwrap();
+        assert_eq!(c.trusted_proxies.len(), 2);
+        let cli = Cli::try_parse_from(["libkeeper-web", "--db", "x.sqlite", "--trusted-proxy", "10.0.0.0/40"]).unwrap();
+        assert!(Config::from_cli(cli).is_err());
     }
 }

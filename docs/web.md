@@ -28,9 +28,15 @@ cargo build --release
 | | `LIBKEEPER_SMTP_PASSWORD` | `[kindle]` | none (see "Converting and Send to Kindle") |
 | `--immutable` | `LIBKEEPER_IMMUTABLE` | `immutable` | false |
 | `--pool-size N` | `LIBKEEPER_POOL_SIZE` | `pool_size` | 8 |
+| `--trusted-proxy IP[/N],…` | `LIBKEEPER_TRUSTED_PROXIES` | `trusted_proxies = [...]` | none |
 | `--config FILE` | `LIBKEEPER_CONFIG` | | none |
 
 CLI/env values override the TOML file. Logging: `RUST_LOG=debug`.
+
+Behind a reverse proxy (Caddy, nginx) list the proxy's address in `trusted_proxies`: the
+failed-login limit (10 per minute per address) then counts each visitor from `X-Forwarded-For`
+instead of locking everyone out together. The header is believed only from those addresses; the
+rightmost hop that is not a trusted proxy is the client. Failed logins are logged with the address.
 
 ### Several collections
 
