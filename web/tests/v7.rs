@@ -394,3 +394,26 @@ async fn export_list() {
     assert!(page.contains("value=\"\"") && !page.contains("value=\"kepub\""), "{page}");
     assert_eq!(send(&plain, export_post("/export/download", "format=epub&zip=1", Some(&cookie), false)).await.status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn language_spellings_folded() {
+    let f = fixture();
+    let conn = writable(&f.db);
+    for (title, lang) in [("Uno", "es"), ("Dos", "sp"), ("Tres", "SPA"), ("Cuatro", "es-ES"), ("Raz", "ру"), ("Odin", "bul")] {
+        let title: &'static str = Box::leak(title.to_owned().into_boxed_str());
+        let lang: &'static str = Box::leak(lang.to_owned().into_boxed_str());
+        insert(&conn, &B { title, authors: &["X"], language: Some(lang), archive: format!("plain/{title}.fb2"), ..Default::default() });
+    }
+    drop(conn);
+    let app = app(&f);
+    let langs = get(&app, "/api/languages").await.json();
+    let count = |code: &str| langs.as_array().unwrap().iter().find(|c| c["value"] == code).map(|c| c["count"].as_i64().unwrap());
+    assert_eq!(count("es"), Some(4), "{langs}");
+    assert_eq!(count("sp"), None);
+    assert_eq!(count("bg"), Some(1));
+    let es = all_ids(&app, "lang=es", 100).await;
+    assert_eq!(es.len(), 4);
+    assert_eq!(all_ids(&app, "lang=sp", 100).await.len(), 4);
+    let page = get(&app, "/").await.text();
+    assert!(page.contains(">es — español (4)<"), "{page}");
+}

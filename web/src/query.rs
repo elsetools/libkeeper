@@ -458,7 +458,21 @@ fn filter_sql(f: &Filter, fts_valid: bool, plan: Plan) -> Sql {
         text_cond(&mut sql, "language_lc", v, fts_valid, plan);
     }
     if let Some(v) = &f.lang {
-        sql.cond("b.language_lc = ?", [Value::Text(search_key(v))]);
+        // The language and its other spellings ("es": sp, spa…, es-es), as the list folds them.
+        let code = crate::languages::canonical(&search_key(v));
+        let mut params = vec![Value::Text(code.clone())];
+        params.extend(crate::languages::aliases(&code).iter().map(|a| Value::Text((*a).to_owned())));
+        let marks = vec!["?"; params.len()].join(",");
+        if code.len() == 2 && code.chars().all(|c| c.is_ascii_lowercase()) {
+            params.push(Value::Text(format!("{code}-%")));
+            params.push(Value::Text(format!("{code}\\_%")));
+            sql.cond(
+                format!("(b.language_lc IN ({marks}) OR b.language_lc LIKE ? ESCAPE '\\' OR b.language_lc LIKE ? ESCAPE '\\')"),
+                params,
+            );
+        } else {
+            sql.cond(format!("b.language_lc IN ({marks})"), params);
+        }
     }
     if let Some(v) = &f.genre_code {
         // "cat:<category>" = every code of that category (e.g. all detectives and thrillers).

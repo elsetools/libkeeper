@@ -1,6 +1,7 @@
 #include "language_codes.h"
 
 #include <QHash>
+#include <QRegularExpression>
 
 namespace LanguageCodes {
 namespace {
@@ -61,7 +62,10 @@ QString canonical(const QString &languageLc)
             return it.key();
         }
     }
-    return value;
+    // "ru-ru", "en_us": the two-letter code with a region.
+    static const QRegularExpression withRegion(QStringLiteral("^([a-z]{2})[-_].+$"));
+    const auto match = withRegion.match(value);
+    return match.hasMatch() ? match.captured(1) : value;
 }
 
 QStringList aliases(const QString &code)

@@ -8,8 +8,8 @@
 // language_lc column.
 namespace LanguageCodes {
 
-// The usual two-letter code for a known other spelling ("sp" → "es", "български" → "bg"), else
-// the value itself.
+// The usual two-letter code for a known other spelling ("sp" → "es", "български" → "bg", "ru-ru"
+// → "ru"), else the value itself. Same table as the web server's web/src/languages.rs.
 QString canonical(const QString &languageLc);
 
 // The other spellings of a two-letter code ("es" → sp, spa, esp, исп…); empty when none.

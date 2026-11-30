@@ -50,3 +50,26 @@ fn shared_ui_strings_match_desktop_catalog() {
     }
     assert!(checked >= 30, "only {checked} shared keys");
 }
+
+/// The language spellings table is the desktop's `src/language_codes.cpp`, entry for entry.
+#[test]
+fn language_aliases_match_desktop_table() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/language_codes.cpp");
+    let cpp = std::fs::read_to_string(path).expect("src/language_codes.cpp");
+    let body = &cpp[cpp.find("codes{").expect("table")..];
+    let body = &body[..body.find("};").expect("table end")];
+    let literal = |s: &str| -> Vec<String> {
+        s.split("QStringLiteral(\"").skip(1).map(|p| p[..p.find('"').unwrap()].to_owned()).collect()
+    };
+    let mut desktop: Vec<(String, Vec<String>)> = Vec::new();
+    for entry in body.split("}},").filter(|e| e.contains("QStringLiteral")) {
+        let mut words = literal(entry);
+        let code = words.remove(0);
+        desktop.push((code, words));
+    }
+    let web: Vec<(String, Vec<String>)> = libkeeper_web::languages::ALIASES
+        .iter()
+        .map(|(c, a)| ((*c).to_owned(), a.iter().map(|s| (*s).to_owned()).collect()))
+        .collect();
+    assert_eq!(web, desktop);
+}

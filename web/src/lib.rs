@@ -15,6 +15,7 @@ pub mod genres;
 pub mod i18n;
 pub mod insights;
 pub mod kindle;
+pub mod languages;
 pub mod library;
 pub mod opds;
 pub mod query;

@@ -256,7 +256,7 @@ fn filter_form(ctx: &PageCtx, p: &BookParams, facets: &Facets, groups: &[GroupIt
                         select name="lang" {
                             option value="" { (l.t("web.all_languages")) }
                             @for g in &facets.languages {
-                                option value=(g.value) selected[val(&p.lang) == g.value] { (g.value) " (" (g.count) ")" }
+                                option value=(g.value) selected[val(&p.lang) == g.value] { (crate::languages::label(&g.value)) " (" (g.count) ")" }
                             }
                         }
                     }

@@ -120,8 +120,17 @@ pub fn language_counts(conn: &Connection) -> Result<Vec<Count>> {
          GROUP BY language_lc",
         "id",
     )?;
-    v.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value)));
-    Ok(v)
+    // Other spellings counted under their code ("sp" → "es", "ru-ru" → "ru"), as `lang=` finds them.
+    let mut folded: Vec<Count> = Vec::new();
+    for c in v {
+        let code = crate::languages::canonical(&c.value);
+        match folded.iter_mut().find(|f| f.value == code) {
+            Some(f) => f.count += c.count,
+            None => folded.push(Count { value: code, count: c.count }),
+        }
+    }
+    folded.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value)));
+    Ok(folded)
 }
 
 /// Upper bound for a BINARY-collation prefix range `[key, upper)`.
