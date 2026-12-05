@@ -190,4 +190,10 @@ Triggered by `v*` tags and manually (`workflow_dispatch`). Qt is installed with
 - **macos** (`macos-latest`): universal build (`arm64;x86_64`), optional signing identity from
   the `MACOS_CODESIGN_IDENTITY` secret (importing the certificate into a keychain is left as
   an extra step), upload dmg.
-- **release** (tags only): a draft GitHub release with all artifacts.
+- **release** (tags only): publishes the GitHub release with all artifacts. Its text comes from
+  `packaging/release-notes.sh <tag>`: `docs/releases/<tag>.md` if that file exists, else the commit
+  subjects since the previous tag, followed by the downloads table, the Docker image and the
+  full-changelog link. To release: write `docs/releases/vX.Y.Z.md` (optional), bump the version in
+  `CMakeLists.txt` and `web/Cargo.toml`, then push the tag. Preview: `packaging/release-notes.sh vX.Y.Z`.
+
+The Docker image of the web server is built by `.github/workflows/docker.yml` on the same tags.

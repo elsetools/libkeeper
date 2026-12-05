@@ -1,6 +1,7 @@
 # Builds the Linux AppImage, Windows zip/installer and macOS dmg with the scripts in packaging/
-# (see docs/packaging.md). Runs on version tags (v*) and manually; a tag run also creates a
-# draft GitHub release with the three packages attached.
+# (see docs/packaging.md). Runs on version tags (v*) and manually; a tag run also publishes the
+# GitHub release with the three packages attached. Release text: docs/releases/<tag>.md if it
+# exists, else the commit subjects since the previous tag (packaging/release-notes.sh).
 # Manual run: Actions → release → Run workflow, or `gh workflow run release.yml -R elsetools/libkeeper`.
 name: release
 
@@ -123,11 +124,22 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # tags and history for the release text
+
+      - name: Release text
+        run: packaging/release-notes.sh "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/notes.md"
+
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
+
       - uses: softprops/action-gh-release@v3
         with:
-          draft: true
+          name: LibKeeper ${{ github.ref_name }}
+          body_path: ${{ runner.temp }}/notes.md
+          draft: false
+          make_latest: true
           files: artifacts/*
