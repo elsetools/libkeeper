@@ -5,6 +5,8 @@
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QStyle>
+#include <QStyleFactory>
+#include <QStyleHints>
 
 namespace {
 
@@ -350,32 +352,97 @@ void AppSettings::setTheme(AppTheme theme)
     m_settings.setValue(QStringLiteral("theme"), Strings::themeCode(theme));
 }
 
+namespace {
+
+struct ThemeColors {
+    QColor window, windowText, base, alternateBase, text, button, buttonText, highlight, highlightedText,
+        link, linkVisited, placeholder, disabledText, light, midlight, mid, dark, shadow, toolTipBase, toolTipText;
+};
+
+QPalette paletteFrom(const ThemeColors &c)
+{
+    QPalette p;
+    const auto all = [&p](QPalette::ColorRole role, const QColor &color) { p.setColor(QPalette::All, role, color); };
+    all(QPalette::Window, c.window);
+    all(QPalette::WindowText, c.windowText);
+    all(QPalette::Base, c.base);
+    all(QPalette::AlternateBase, c.alternateBase);
+    all(QPalette::Text, c.text);
+    all(QPalette::Button, c.button);
+    all(QPalette::ButtonText, c.buttonText);
+    all(QPalette::BrightText, Qt::white);
+    all(QPalette::Highlight, c.highlight);
+    all(QPalette::HighlightedText, c.highlightedText);
+    all(QPalette::Link, c.link);
+    all(QPalette::LinkVisited, c.linkVisited);
+    all(QPalette::PlaceholderText, c.placeholder);
+    all(QPalette::Light, c.light);
+    all(QPalette::Midlight, c.midlight);
+    all(QPalette::Mid, c.mid);
+    all(QPalette::Dark, c.dark);
+    all(QPalette::Shadow, c.shadow);
+    all(QPalette::ToolTipBase, c.toolTipBase);
+    all(QPalette::ToolTipText, c.toolTipText);
+    for (QPalette::ColorRole role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText}) {
+        p.setColor(QPalette::Disabled, role, c.disabledText);
+    }
+    p.setColor(QPalette::Disabled, QPalette::Highlight, c.mid);
+    p.setColor(QPalette::Disabled, QPalette::HighlightedText, c.disabledText);
+    // Selected rows stay readable when the window is not active.
+    p.setColor(QPalette::Inactive, QPalette::Highlight, c.highlight);
+    p.setColor(QPalette::Inactive, QPalette::HighlightedText, c.highlightedText);
+    return p;
+}
+
+QPalette lightPalette()
+{
+    return paletteFrom({QColor(239, 240, 241), QColor(35, 38, 41), QColor(255, 255, 255), QColor(246, 247, 248),
+                        QColor(35, 38, 41), QColor(246, 247, 248), QColor(35, 38, 41), QColor(61, 174, 233),
+                        QColor(255, 255, 255), QColor(0, 102, 204), QColor(122, 60, 170), QColor(136, 139, 142),
+                        QColor(160, 163, 166), QColor(255, 255, 255), QColor(227, 229, 231), QColor(188, 190, 192),
+                        QColor(160, 162, 164), QColor(118, 118, 118), QColor(255, 255, 225), QColor(35, 38, 41)});
+}
+
+QPalette darkPalette()
+{
+    // Fields and lists a little lighter than the window: Fusion draws their borders darker than the
+    // window, so they stay visible.
+    return paletteFrom({QColor(30, 31, 34), QColor(222, 224, 227), QColor(39, 41, 45), QColor(45, 47, 52),
+                        QColor(222, 224, 227), QColor(50, 53, 58), QColor(222, 224, 227), QColor(42, 110, 187),
+                        QColor(255, 255, 255), QColor(110, 170, 255), QColor(190, 140, 255), QColor(120, 123, 128),
+                        QColor(105, 108, 113), QColor(70, 73, 78), QColor(55, 57, 62), QColor(38, 40, 44),
+                        QColor(15, 16, 18), QColor(0, 0, 0), QColor(43, 45, 49), QColor(222, 224, 227)});
+}
+
+} // namespace
+
+// Light and Dark: the Fusion style with a full palette of our own, so the native style (Breeze,
+// Windows 11) cannot mix in the system's colour scheme (dark menus in Light, a dark-on-dark Dark).
+// System: the native style and the system's colours.
 void AppSettings::applyTheme(QApplication &app) const
 {
+    static const QString nativeStyle = app.style()->name();
     const AppTheme currentTheme = theme();
-    if (currentTheme == AppTheme::Dark) {
-        QPalette palette;
-        palette.setColor(QPalette::Window, QColor(32, 34, 39));
-        palette.setColor(QPalette::WindowText, QColor(236, 239, 244));
-        palette.setColor(QPalette::Base, QColor(26, 28, 33));
-        palette.setColor(QPalette::AlternateBase, QColor(42, 45, 52));
-        palette.setColor(QPalette::ToolTipBase, QColor(236, 239, 244));
-        palette.setColor(QPalette::ToolTipText, QColor(236, 239, 244));
-        palette.setColor(QPalette::Text, QColor(236, 239, 244));
-        palette.setColor(QPalette::Button, QColor(49, 54, 63));
-        palette.setColor(QPalette::ButtonText, QColor(236, 239, 244));
-        palette.setColor(QPalette::BrightText, QColor(255, 99, 71));
-        palette.setColor(QPalette::Highlight, QColor(88, 166, 255));
-        palette.setColor(QPalette::HighlightedText, QColor(15, 17, 22));
-        app.setPalette(palette);
-        app.setStyleSheet(QStringLiteral(
-            "QToolTip { color: #eceff4; background-color: #202227; border: 1px solid #58a6ff; }"
-            "QTableView { gridline-color: #3b4252; }"
-            "QHeaderView::section { background: #31363f; color: #eceff4; padding: 4px; }"
-        ));
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    // Native parts (Windows title bar and menus, GTK/KDE dialogs) follow this too.
+    app.styleHints()->setColorScheme(currentTheme == AppTheme::Dark    ? Qt::ColorScheme::Dark
+                                     : currentTheme == AppTheme::Light ? Qt::ColorScheme::Light
+                                                                       : Qt::ColorScheme::Unknown);
+#endif
+    if (currentTheme == AppTheme::System) {
+        if (app.style()->name().compare(nativeStyle, Qt::CaseInsensitive) != 0) {
+            app.setStyle(QStyleFactory::create(nativeStyle));
+        }
+        app.setPalette(app.style()->standardPalette());
+        app.setStyleSheet(QString());
         return;
     }
-
-    app.setPalette(app.style()->standardPalette());
-    app.setStyleSheet(QString());
+    if (app.style()->name().compare(QStringLiteral("fusion"), Qt::CaseInsensitive) != 0) {
+        app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    }
+    const bool dark = currentTheme == AppTheme::Dark;
+    app.setPalette(dark ? darkPalette() : lightPalette());
+    app.setStyleSheet(dark ? QStringLiteral("QTableView { gridline-color: #34363b; }"
+                                            "QToolTip { color: #dee0e3; background-color: #2b2d31; border: 1px solid #46494e; }")
+                           : QStringLiteral("QToolTip { color: #232629; background-color: #ffffe1; border: 1px solid #bcbec0; }"));
 }
